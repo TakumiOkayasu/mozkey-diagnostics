@@ -16,35 +16,19 @@ foreach ($definition in $ast.EndBlock.Statements) {
 $root = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 $utf8 = [Text.UTF8Encoding]::new($false)
-$controller = Join-Path $root 'controller.ps1'
+$controller = Join-Path $PSScriptRoot 'fixtures/Fake-MozkeyTraceControl.ps1'
 $decoder = Join-Path $root 'decoder.exe'
 [IO.File]::WriteAllText($decoder, '')
-$controllerCalls = Join-Path $root 'controller-calls.txt'
-[IO.File]::WriteAllText($controller, @'
-param($Command, $Session, $Trace)
-Add-Content -LiteralPath $controllerCalls $Command
-switch ($Command) {
-  'start' {
-    [IO.File]::WriteAllText($Trace, 'fixture')
-    'start_status=0', 'mozkey_enable=0', 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0'
-    exit 0
-  }
-  'stop' {
-    if ($stopCode -eq 0) { 'control_status=0', 'events_lost=3', 'log_buffers_lost=2' }
-    else { "control_status=$stopCode" }
-    exit $stopCode
-  }
-  'query' { exit 4201 }
-}
-'@)
 
+$fakeControllerCalls = [Collections.Generic.List[string]]::new()
 $exported = [Collections.Generic.List[string]]::new()
 $failures = [Collections.Generic.List[string]]::new()
-$stopCode = 0
+$fakeStopCode = 0
 $clock = [uint64] 0
 function Initialize-NativeQueries {}
 function Get-ActiveTime { $script:clock += 600000001; return $script:clock }
 function Run-Case($Name, [scriptblock] $Test) {
+  $fakeControllerCalls.Clear()
   try {
     & $Test
     Write-Host "PASS $Name"
@@ -97,27 +81,25 @@ try {
   }
   Run-Case 'truncated start log still stops and exports the trace' {
     $fixture = New-Fixture 'truncated-start' 'mozkey_enable=0'
-    $previous = @(Get-Content $controllerCalls).Count
     Complete-Capture $fixture
-    $calls = @(Get-Content $controllerCalls | Select-Object -Skip $previous)
-    Assert-True ($calls -contains 'stop') 'No stop was attempted after the incomplete launch.'
+    Assert-True ($fakeControllerCalls -contains 'stop') 'No stop was attempted after the incomplete launch.'
     Assert-True ($exported.Contains($fixture.Path)) 'The trace was not exported.'
   }
   Run-Case 'stop with unavailable counters still exports' {
     $fixture = New-Fixture 'stop-more-data' 'start_status=0'
-    $stopCode = 234
+    $fakeStopCode = 234
     Complete-Capture $fixture 3>$null
     Assert-True ($exported.Contains($fixture.Path)) 'STOP ended the session but did not export.'
   }
   Run-Case 'already stopped after interrupted start still exports' {
     $fixture = New-Fixture 'interrupted-start' $null
-    $stopCode = 4201
+    $fakeStopCode = 4201
     Complete-Capture $fixture 3>$null
     Assert-True ($exported.Contains($fixture.Path)) 'The existing ETL was not exported.'
   }
   Run-Case 'stop retry preserves the final loss counters' {
     $fixture = New-Fixture 'stop-retry' 'start_status=0'
-    $stopCode = 4201
+    $fakeStopCode = 4201
     $stopLog = Join-Path $fixture.Path 'etw-stop.txt'
     [IO.File]::WriteAllLines($stopLog, @('control_status=0', 'events_lost=3', 'log_buffers_lost=2'))
     Complete-Capture $fixture
@@ -125,7 +107,7 @@ try {
   }
   Run-Case 'unconfirmed stop leaves the capture recoverable and exits in error' {
     $fixture = New-Fixture 'stop-denied' 'start_status=0'
-    $stopCode = 5
+    $fakeStopCode = 5
     $failed = $false
     try { Complete-Capture $fixture 3>$null } catch { $failed = $true }
     Assert-True ($failed -and -not (Test-Path (Join-Path $fixture.Path 'complete.txt'))) 'Stop failure was reported as completion.'
