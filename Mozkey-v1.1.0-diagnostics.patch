@@ -1,0 +1,711 @@
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index 2d7ad872..97921507 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -249,12 +249,25 @@ mozc_cc_library(
+     deps = ["@com_microsoft_wil//:wil"],
+ )
+ 
++mozc_cc_library(
++    name = "tip_diagnostic_trace",
++    srcs = ["tip_diagnostic_trace.cc"],
++    hdrs = ["tip_diagnostic_trace.h"],
++    tags = MOZC_TAGS.WIN_ONLY,
++    target_compatible_with = ["@platforms//os:windows"],
++    deps = [
++        "//bazel/win32:advapi32",
++        "//bazel/win32:user32",
++    ],
++)
++
+ mozc_cc_library(
+     name = "tip_text_service_impl",
+     srcs = ["tip_text_service.cc"],
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":tip_diagnostic_trace",
+         ":tip_display_attributes",
+         ":tip_dll_module",
+         ":tip_edit_session",
+@@ -413,6 +426,7 @@ mozc_cc_library(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":tip_diagnostic_trace",
+         ":tip_edit_session",
+         ":tip_input_mode_manager",
+         ":tip_mode_indicator_key",
+@@ -452,6 +466,7 @@ mozc_cc_library(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":tip_diagnostic_trace",
+         ":tip_dll_module",
+         ":tip_lang_bar_callback",
+         ":tip_resource",
+@@ -831,6 +846,7 @@ mozc_cc_library(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":tip_diagnostic_trace",
+         ":tip_composition_util",
+         ":tip_display_attributes",
+         ":tip_dll_module",
+diff --git a/src/win32/tip/tip_diagnostic_trace.cc b/src/win32/tip/tip_diagnostic_trace.cc
+new file mode 100644
+index 00000000..f217b131
+--- /dev/null
++++ b/src/win32/tip/tip_diagnostic_trace.cc
+@@ -0,0 +1,77 @@
++// Copyright 2026 Mozkey contributors.
++// Use of this source code is governed by the BSD-style license in LICENSE.
++
++#include "win32/tip/tip_diagnostic_trace.h"
++
++#include <evntprov.h>
++#include <ime.h>
++#include <windows.h>
++
++#include <cstddef>
++#include <cwchar>
++#include <iterator>
++
++namespace mozc::win32::tsf {
++namespace {
++
++constexpr GUID kProviderId = {0xfc708a42,
++                              0x33fe,
++                              0x4a89,
++                              {0xa4, 0xb3, 0x89, 0x6a, 0x34, 0xa3, 0x7f, 0xe9}};
++constexpr UCHAR kInformational = 4;
++constexpr ULONGLONG kInputDiagnostic = 0x1;
++constexpr LPARAM kAltContextBit = LPARAM{1} << 29;
++REGHANDLE g_registration = 0;
++
++}  // namespace
++
++void RegisterTipDiagnosticTrace() {
++  ::EventRegister(&kProviderId, nullptr, nullptr, &g_registration);
++}
++
++void UnregisterTipDiagnosticTrace() {
++  ::EventUnregister(g_registration);
++  g_registration = 0;
++}
++
++bool TipDiagnosticTraceEnabled() {
++  return g_registration != 0 &&
++         ::EventProviderEnabled(g_registration, kInformational,
++                                kInputDiagnostic);
++}
++
++void TraceTipDiagnostic(const wchar_t* event,
++                        std::initializer_list<TipDiagnosticField> fields) {
++  if (!TipDiagnosticTraceEnabled()) {
++    return;
++  }
++
++  const DWORD last_error = ::GetLastError();
++  wchar_t line[384];
++  int written = ::swprintf_s(line, std::size(line), L"%ls", event);
++  if (written < 0) {
++    ::SetLastError(last_error);
++    return;
++  }
++  size_t size = static_cast<size_t>(written);
++  for (const TipDiagnosticField& field : fields) {
++    written = ::swprintf_s(line + size, std::size(line) - size, L" %ls=%lld",
++                           field.name, static_cast<long long>(field.value));
++    if (written < 0) {
++      ::SetLastError(last_error);
++      return;
++    }
++    size += static_cast<size_t>(written);
++  }
++
++  ::EventWriteString(g_registration, kInformational, kInputDiagnostic, line);
++  ::SetLastError(last_error);
++}
++
++bool IsTipDiagnosticToggleKey(WPARAM key, LPARAM key_data) {
++  return key == VK_KANJI || key == VK_DBE_DBCSCHAR || key == VK_DBE_SBCSCHAR ||
++         (key == VK_OEM_3 && ((key_data & kAltContextBit) != 0 ||
++                              (::GetKeyState(VK_MENU) & 0x8000) != 0));
++}
++
++}  // namespace mozc::win32::tsf
+diff --git a/src/win32/tip/tip_diagnostic_trace.h b/src/win32/tip/tip_diagnostic_trace.h
+new file mode 100644
+index 00000000..92043ebf
+--- /dev/null
++++ b/src/win32/tip/tip_diagnostic_trace.h
+@@ -0,0 +1,34 @@
++// Copyright 2026 Mozkey contributors.
++// Use of this source code is governed by the BSD-style license in LICENSE.
++
++#ifndef MOZC_WIN32_TIP_TIP_DIAGNOSTIC_TRACE_H_
++#define MOZC_WIN32_TIP_TIP_DIAGNOSTIC_TRACE_H_
++
++#include <windows.h>
++
++#include <cstdint>
++#include <initializer_list>
++
++namespace mozc::win32::tsf {
++
++struct TipDiagnosticField {
++  const wchar_t* name;
++  int64_t value;
++};
++
++// One registration per TIP module. No manifest or enable callback is used.
++void RegisterTipDiagnosticTrace();
++void UnregisterTipDiagnosticTrace();
++bool TipDiagnosticTraceEnabled();
++
++// The event and field names must be literals without whitespace or '='.
++// Do not include arbitrary keystrokes, text, window handles or paths.
++void TraceTipDiagnostic(const wchar_t* event,
++                        std::initializer_list<TipDiagnosticField> fields = {});
++
++// Check only the virtual keys that Windows can use for the IME toggle.
++bool IsTipDiagnosticToggleKey(WPARAM key, LPARAM key_data);
++
++}  // namespace mozc::win32::tsf
++
++#endif  // MOZC_WIN32_TIP_TIP_DIAGNOSTIC_TRACE_H_
+diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
+index c90be0ab..6dcd15e5 100644
+--- a/src/win32/tip/tip_edit_session.cc
++++ b/src/win32/tip/tip_edit_session.cc
+@@ -51,6 +51,7 @@
+ #include "win32/base/input_state.h"
+ #include "win32/tip/tip_composition_util.h"
+ #include "win32/tip/tip_dll_module.h"
++#include "win32/tip/tip_diagnostic_trace.h"
+ #include "win32/tip/tip_edit_session_impl.h"
+ #include "win32/tip/tip_input_mode_manager.h"
+ #include "win32/tip/tip_private_context.h"
+@@ -211,6 +212,11 @@ class AsyncSwitchInputModeEditSessionImpl final
+   STDMETHODIMP DoEditSession(TfEditCookie write_cookie) override {
+     TipPrivateContext* private_context =
+         text_service_->GetPrivateContext(context_.get());
++    if (text_service_->CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(
++          L"tip.mode.edit_session",
++          {{L"open", open_}, {L"managed", private_context != nullptr}});
++    }
+     if (!private_context) {
+       // This is an unmanaged context. It's OK. Nothing to do.
+       return S_OK;
+@@ -224,13 +230,21 @@ class AsyncSwitchInputModeEditSessionImpl final
+       return E_FAIL;
+     }
+     Output output;
++    const auto send_command = [&](const SessionCommand& command) {
++      const bool sent =
++          private_context->GetClient()->SendCommand(command, &output);
++      if (text_service_->CanTraceInputDiagnostic()) {
++        TraceTipDiagnostic(L"tip.mode.server_command", {{L"sent", sent}});
++      }
++      return sent;
++    };
+     if (!open_) {
+       // The next on/off mode is OFF. Send TURN_OFF_IME to update the converter
+       // state.
+       SessionCommand command;
+       command.set_type(commands::SessionCommand::TURN_OFF_IME);
+       command.set_composition_mode(mozc_mode);
+-      if (!private_context->GetClient()->SendCommand(command, &output)) {
++      if (!send_command(command)) {
+         return E_FAIL;
+       }
+     } else if (!input_mode_manager->GetEffectiveOpenClose()) {
+@@ -239,7 +253,7 @@ class AsyncSwitchInputModeEditSessionImpl final
+       SessionCommand command;
+       command.set_type(commands::SessionCommand::TURN_ON_IME);
+       command.set_composition_mode(mozc_mode);
+-      if (!private_context->GetClient()->SendCommand(command, &output)) {
++      if (!send_command(command)) {
+         return E_FAIL;
+       }
+     } else {
+@@ -248,12 +262,16 @@ class AsyncSwitchInputModeEditSessionImpl final
+       SessionCommand command;
+       command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
+       command.set_composition_mode(mozc_mode);
+-      if (!private_context->GetClient()->SendCommand(command, &output)) {
++      if (!send_command(command)) {
+         return E_FAIL;
+       }
+     }
+-    return TipEditSessionImpl::UpdateContext(
++    const HRESULT result = TipEditSessionImpl::UpdateContext(
+         text_service_.get(), context_.get(), write_cookie, output);
++    if (text_service_->CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.mode.edit_result", {{L"hr", result}});
++    }
++    return result;
+   }
+ 
+  private:
+@@ -272,6 +290,11 @@ bool OnSwitchInputModeAsync(TipTextService* text_service, ITfContext* context,
+   const HRESULT hr = context->RequestEditSession(
+       text_service->GetClientID(), edit_session.get(),
+       TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &edit_session_result);
++  if (text_service->CanTraceInputDiagnostic()) {
++    TraceTipDiagnostic(
++        L"tip.mode.edit_request",
++        {{L"hr", hr}, {L"session_hr", edit_session_result}, {L"open", open}});
++  }
+   return SUCCEEDED(hr) && SUCCEEDED(edit_session_result);
+ }
+ 
+@@ -1075,7 +1098,12 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
+   }
+ 
+   wil::com_ptr_nothrow<ITfDocumentMgr> document;
+-  if (FAILED(thread_mgr->GetFocus(&document))) {
++  const HRESULT focus_hr = thread_mgr->GetFocus(&document);
++  if (text_service->CanTraceInputDiagnostic()) {
++    TraceTipDiagnostic(L"tip.mode.focus",
++                       {{L"hr", focus_hr}, {L"document", document != nullptr}});
++  }
++  if (FAILED(focus_hr)) {
+     return false;
+   }
+   if (document == nullptr) {
+@@ -1084,7 +1112,15 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
+   }
+ 
+   wil::com_ptr_nothrow<ITfContext> context;
+-  if (FAILED(document->GetBase(&context))) {
++  const HRESULT base_hr = document->GetBase(&context);
++  if (text_service->CanTraceInputDiagnostic()) {
++    TraceTipDiagnostic(L"tip.mode.context",
++                       {{L"hr", base_hr},
++                        {L"context", context != nullptr},
++                        {L"managed", text_service->GetPrivateContext(
++                                         context.get()) != nullptr}});
++  }
++  if (FAILED(base_hr)) {
+     return false;
+   }
+ 
+diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
+index b364111b..0af93a81 100644
+--- a/src/win32/tip/tip_keyevent_handler.cc
++++ b/src/win32/tip/tip_keyevent_handler.cc
+@@ -48,6 +48,7 @@
+ #include "win32/base/keyboard.h"
+ #include "win32/base/keyevent_handler.h"
+ #include "win32/base/surrogate_pair_observer.h"
++#include "win32/tip/tip_diagnostic_trace.h"
+ #include "win32/tip/tip_edit_session.h"
+ #include "win32/tip/tip_input_mode_manager.h"
+ #include "win32/tip/tip_mode_indicator_key.h"
+@@ -677,6 +678,15 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+         behavior, ime_state, mozc_context, private_context->GetClient(),
+         keyboard.get(), &next_state, &temporal_output);
+ 
++    if (text_service->CanTraceInputDiagnostic() &&
++        IsTipDiagnosticToggleKey(wparam, lparam)) {
++      TraceTipDiagnostic(
++          L"tip.keyboard.process_result",
++          {{L"key", static_cast<int64_t>(wparam)},
++           {L"succeeded", result.succeeded},
++           {L"server_requested", result.should_be_sent_to_server},
++           {L"eaten", result.should_be_eaten}});
++    }
+     if (!result.succeeded) {
+       // no message generated.
+       *eaten = FALSE;
+diff --git a/src/win32/tip/tip_lang_bar_callback.h b/src/win32/tip/tip_lang_bar_callback.h
+index 6588b849..ecd92e14 100644
+--- a/src/win32/tip/tip_lang_bar_callback.h
++++ b/src/win32/tip/tip_lang_bar_callback.h
+@@ -65,6 +65,7 @@ class TipLangBarCallback : public IUnknown {
+ 
+   virtual STDMETHODIMP OnMenuSelect(ItemId menu_id) = 0;
+   virtual STDMETHODIMP OnItemClick(const wchar_t* description) = 0;
++  virtual bool CanTraceInputDiagnostic() const { return false; }
+ };
+ 
+ }  // namespace mozc::win32::tsf
+diff --git a/src/win32/tip/tip_lang_bar_menu.cc b/src/win32/tip/tip_lang_bar_menu.cc
+index 899b7668..544ce5b7 100644
+--- a/src/win32/tip/tip_lang_bar_menu.cc
++++ b/src/win32/tip/tip_lang_bar_menu.cc
+@@ -32,6 +32,7 @@
+ #include <atlbase.h>
+ #include <atltypes.h>
+ #include <commctrl.h>
++#include <ctffunc.h>
+ #include <ctfutb.h>
+ #include <ole2.h>
+ #include <olectl.h>
+@@ -54,6 +55,7 @@
+ #include "base/win32/com_implements.h"
+ #include "win32/base/text_icon.h"
+ #include "win32/base/tsf_profile.h"
++#include "win32/tip/tip_diagnostic_trace.h"
+ #include "win32/tip/tip_dll_module.h"
+ #include "win32/tip/tip_lang_bar_callback.h"
+ #include "win32/tip/tip_resource.h"
+@@ -446,6 +448,14 @@ STDMETHODIMP TipLangBarButton::GetTooltipString(BSTR* tooltip) {
+ // This function is not used for a button menu.
+ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
+                                        const RECT* rect) {
++  const bool trace = lang_bar_callback_ &&
++                     lang_bar_callback_->CanTraceInputDiagnostic() &&
++                     ::IsEqualGUID(item_info_.guidItem, GUID_LBI_INPUTMODE);
++  if (trace) {
++    TraceTipDiagnostic(
++        click == TF_LBI_CLK_LEFT ? L"tip.button.left" : L"tip.button.right",
++        {{L"popup_enabled", context_menu_enabled_}});
++  }
+   if (IsMenuButton()) {
+     // ITfLangBarItem object is a button menu.
+     return S_OK;
+@@ -523,8 +533,18 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
+     }
+   }
+ 
++  const HWND owner = ::GetFocus();
++  if (trace) {
++    TraceTipDiagnostic(
++        L"tip.button.popup_call",
++        {{L"owner", owner != nullptr}, {L"menu", menu.get() != nullptr}});
++  }
+   const BOOL result = ::TrackPopupMenu(menu.get(), kMenuFlags, point.x, point.y,
+-                                       0, ::GetFocus(), nullptr);
++                                       0, owner, nullptr);
++  if (trace && lang_bar_callback_->CanTraceInputDiagnostic()) {
++    TraceTipDiagnostic(L"tip.button.popup_return",
++                       {{L"item_selected", result != 0}});
++  }
+   if (!result) {
+     return E_FAIL;
+   }
+diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
+index 50186888..c5d94ea6 100644
+--- a/src/win32/tip/tip_text_service.cc
++++ b/src/win32/tip/tip_text_service.cc
+@@ -60,6 +60,7 @@
+ #include "base/win32/win_util.h"
+ #include "protocol/commands.pb.h"
+ #include "win32/base/win32_window_util.h"
++#include "win32/tip/tip_diagnostic_trace.h"
+ #include "win32/tip/tip_display_attributes.h"
+ #include "win32/tip/tip_dll_module.h"
+ #include "win32/tip/tip_edit_session.h"
+@@ -511,6 +512,10 @@ class TipTextServiceImpl
+       return S_OK;
+     }
+ 
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.lifecycle.deactivate");
++    }
++
+     // Stop advising the ITfThreadFocusSink events.
+     UninitThreadFocusSink();
+ 
+@@ -596,6 +601,9 @@ class TipTextServiceImpl
+ 
+     // Copy the given activation flags.
+     activate_flags_ = flags;
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.lifecycle.activate", {{L"schema", 1}});
++    }
+ 
+     result = InitTaskWindow();
+     if (FAILED(result)) {
+@@ -636,6 +644,9 @@ class TipTextServiceImpl
+     }
+ 
+     result = InitLanguageBar();
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.lifecycle.langbar", {{L"hr", result}});
++    }
+     if (FAILED(result)) {
+       LOG(ERROR) << "InitLanguageBar failed: " << result;
+       return result;
+@@ -643,6 +654,9 @@ class TipTextServiceImpl
+ 
+     // Start advising the keyboard events (ITfKeyEvent) to this object.
+     result = InitKeyEventSink();
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.lifecycle.key_sink", {{L"hr", result}});
++    }
+     if (FAILED(result)) {
+       LOG(ERROR) << "InitKeyEventSink failed: " << result;
+       return result;
+@@ -714,6 +728,9 @@ class TipTextServiceImpl
+       }
+     }
+ 
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.lifecycle.activated", {{L"schema", 1}});
++    }
+     return result;
+   }
+ 
+@@ -820,7 +837,13 @@ class TipTextServiceImpl
+     // the application, ITfThreadFocusSink notifies the OS-level keyboard focus
+     // events. In both cases, Mozc's UI visibility should be updated.
+     wil::com_ptr_nothrow<ITfDocumentMgr> document_manager;
+-    if (FAILED(thread_mgr_->GetFocus(&document_manager))) {
++    const HRESULT focus_hr = thread_mgr_->GetFocus(&document_manager);
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(
++          L"tip.focus.thread_return",
++          {{L"hr", focus_hr}, {L"document", document_manager != nullptr}});
++    }
++    if (FAILED(focus_hr)) {
+       return S_OK;
+     }
+     if (!document_manager) {
+@@ -831,6 +854,9 @@ class TipTextServiceImpl
+   }
+   STDMETHODIMP OnKillThreadFocus() override {
+     // See the comment in OnSetThreadFocus().
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.focus.thread_lost");
++    }
+     TipUiHandler::OnFocusChange(this, nullptr);
+     return S_OK;
+   }
+@@ -854,7 +880,13 @@ class TipTextServiceImpl
+   }
+ 
+   // ITfKeyEventSink
+-  STDMETHODIMP OnSetFocus(BOOL foreground) override { return S_OK; }
++  STDMETHODIMP OnSetFocus(BOOL foreground) override {
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.focus.key_sink",
++                         {{L"foreground", foreground != FALSE}});
++    }
++    return S_OK;
++  }
+   STDMETHODIMP OnTestKeyDown(ITfContext* context, WPARAM wparam, LPARAM lparam,
+                              BOOL* eaten) override {
+     BOOL dummy_eaten = FALSE;
+@@ -862,8 +894,9 @@ class TipTextServiceImpl
+       eaten = &dummy_eaten;
+     }
+     *eaten = FALSE;
+-    return TipKeyeventHandler::OnTestKeyDown(this, context, wparam, lparam,
+-                                             eaten);
++    return DispatchKeyWithDiagnostic(
++        L"tip.keyboard.test_down", L"tip.keyboard.test_down_result",
++        TipKeyeventHandler::OnTestKeyDown, context, wparam, lparam, eaten);
+   }
+ 
+   // ITfKeyEventSink
+@@ -874,8 +907,9 @@ class TipTextServiceImpl
+       eaten = &dummy_eaten;
+     }
+     *eaten = FALSE;
+-    return TipKeyeventHandler::OnTestKeyUp(this, context, wparam, lparam,
+-                                           eaten);
++    return DispatchKeyWithDiagnostic(
++        L"tip.keyboard.test_up", L"tip.keyboard.test_up_result",
++        TipKeyeventHandler::OnTestKeyUp, context, wparam, lparam, eaten);
+   }
+   STDMETHODIMP OnKeyDown(ITfContext* context, WPARAM wparam, LPARAM lparam,
+                          BOOL* eaten) override {
+@@ -884,7 +918,9 @@ class TipTextServiceImpl
+       eaten = &dummy_eaten;
+     }
+     *eaten = FALSE;
+-    return TipKeyeventHandler::OnKeyDown(this, context, wparam, lparam, eaten);
++    return DispatchKeyWithDiagnostic(
++        L"tip.keyboard.down", L"tip.keyboard.down_result",
++        TipKeyeventHandler::OnKeyDown, context, wparam, lparam, eaten);
+   }
+   STDMETHODIMP OnKeyUp(ITfContext* context, WPARAM wparam, LPARAM lparam,
+                        BOOL* eaten) override {
+@@ -893,7 +929,9 @@ class TipTextServiceImpl
+       eaten = &dummy_eaten;
+     }
+     *eaten = FALSE;
+-    return TipKeyeventHandler::OnKeyUp(this, context, wparam, lparam, eaten);
++    return DispatchKeyWithDiagnostic(
++        L"tip.keyboard.up", L"tip.keyboard.up_result",
++        TipKeyeventHandler::OnKeyUp, context, wparam, lparam, eaten);
+   }
+   STDMETHODIMP OnPreservedKey(ITfContext* context, REFGUID guid,
+                               BOOL* eaten) override {
+@@ -904,6 +942,15 @@ class TipTextServiceImpl
+     }
+     *eaten = FALSE;
+     const auto it = preserved_key_map_.find(guid);
++    const bool trace = CanTraceInputDiagnostic() &&
++                       ::IsEqualGUID(guid, kTipPreservedKey_Kanji);
++    if (trace) {
++      TraceTipDiagnostic(
++          L"tip.keyboard.preserved",
++          {{L"context", context != nullptr},
++           {L"managed", GetPrivateContext(context) != nullptr},
++           {L"mapped_key", it == preserved_key_map_.end() ? 0 : it->second}});
++    }
+     if (it == preserved_key_map_.end()) {
+       return result;
+     }
+@@ -912,6 +959,12 @@ class TipTextServiceImpl
+     const UINT scan_code = ::MapVirtualKey(VK_F10, 0);
+     const UINT lparam = (alt_down << 29) | (scan_code << 16) | 1;
+     result = TipKeyeventHandler::OnKeyDown(this, context, vk, lparam, eaten);
++    if (trace && CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.keyboard.preserved_result",
++                         {{L"hr", result},
++                          {L"eaten", *eaten != FALSE},
++                          {L"open", DiagnosticImeOpen()}});
++    }
+     if (*eaten == FALSE && vk == VK_F10) {
+       // Special treatment for F10:
+       // Setting FALSE to |*eaten| is not enough when F10 key is handled by the
+@@ -974,7 +1027,12 @@ class TipTextServiceImpl
+     if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
+       TipEditSession::OnModeChangedAsync(this);
+     } else if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
+-      TipEditSession::OnOpenCloseChangedAsync(this);
++      const bool scheduled = TipEditSession::OnOpenCloseChangedAsync(this);
++      if (CanTraceInputDiagnostic()) {
++        TraceTipDiagnostic(
++            L"tip.mode.open_change",
++            {{L"scheduled", scheduled}, {L"open", DiagnosticImeOpen()}});
++      }
+     }
+     return S_OK;
+   }
+@@ -1007,18 +1065,37 @@ class TipTextServiceImpl
+     // Change input mode to be consistent with MSIME 2012 on Windows 8.
+     const bool open =
+         thread_context_->GetInputModeManager()->GetEffectiveOpenClose();
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.mode.left_click", {{L"open", open}});
++    }
+     if (open) {
+-      return TipStatus::SetIMEOpen(thread_mgr_.get(), client_id_, false)
+-                 ? S_OK
+-                 : E_FAIL;
++      const bool closed =
++          TipStatus::SetIMEOpen(thread_mgr_.get(), client_id_, false);
++      if (CanTraceInputDiagnostic()) {
++        TraceTipDiagnostic(L"tip.mode.left_click_result",
++                           {{L"closed", closed}});
++      }
++      return closed ? S_OK : E_FAIL;
+     }
+ 
+     // Like MSIME 2012, switch to Hiragana mode when the LangBar button is
+     // clicked.
+-    return TipEditSession::SwitchInputModeAsync(this, commands::HIRAGANA);
++    const bool scheduled =
++        TipEditSession::SwitchInputModeAsync(this, commands::HIRAGANA);
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.mode.left_click_result",
++                         {{L"scheduled", scheduled}});
++    }
++    return scheduled;
+   }
+ 
+   // TipTextService
++  bool CanTraceInputDiagnostic() const override {
++    return TipDiagnosticTraceEnabled() &&
++           (activate_flags_ & TF_TMAE_SECUREMODE) == 0 &&
++           thread_context_ != nullptr &&
++           !thread_context_->GetInputModeManager()->IsPrivateInput();
++  }
+   TfClientId GetClientID() const override { return client_id_; }
+   ITfThreadMgr* GetThreadManager() const override { return thread_mgr_.get(); }
+   bool IsImmersiveMode() const override {
+@@ -1132,11 +1209,47 @@ class TipTextServiceImpl
+     return static_cast<TipTextServiceImpl*>(::TlsGetValue(g_tls_index));
+   }
+ 
++  bool DiagnosticImeOpen() const {
++    return thread_context_->GetInputModeManager()->GetEffectiveOpenClose();
++  }
++
++  HRESULT DispatchKeyWithDiagnostic(
++      const wchar_t* entry, const wchar_t* completion,
++      HRESULT (*handler)(TipTextService*, ITfContext*, WPARAM, LPARAM, BOOL*),
++      ITfContext* context, WPARAM key, LPARAM key_data, BOOL* eaten) {
++    const bool trace =
++        CanTraceInputDiagnostic() && IsTipDiagnosticToggleKey(key, key_data);
++    if (trace) {
++      TraceTipDiagnostic(entry,
++                         {{L"key", static_cast<int64_t>(key)},
++                          {L"context", context != nullptr},
++                          {L"managed", GetPrivateContext(context) != nullptr},
++                          {L"open", DiagnosticImeOpen()}});
++    }
++    const HRESULT result = handler(this, context, key, key_data, eaten);
++    if (trace && CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(completion, {{L"key", static_cast<int64_t>(key)},
++                                      {L"hr", result},
++                                      {L"eaten", *eaten != FALSE},
++                                      {L"open", DiagnosticImeOpen()}});
++    }
++    return result;
++  }
++
+   HRESULT OnDocumentMgrChanged(ITfDocumentMgr* document_mgr) {
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.focus.document",
++                         {{L"document", document_mgr != nullptr}});
++    }
+     // nullptr document is not an error.
+     if (document_mgr != nullptr) {
+       wil::com_ptr_nothrow<ITfContext> context;
+-      RETURN_IF_FAILED_HRESULT(document_mgr->GetTop(&context));
++      const HRESULT top_hr = document_mgr->GetTop(&context);
++      if (CanTraceInputDiagnostic()) {
++        TraceTipDiagnostic(L"tip.focus.document_top",
++                           {{L"hr", top_hr}, {L"context", context != nullptr}});
++      }
++      RETURN_IF_FAILED_HRESULT(top_hr);
+       EnsurePrivateContextExists(context.get());
+     }
+     TipUiHandler::OnDocumentMgrChanged(this, document_mgr);
+@@ -1351,6 +1464,11 @@ class TipTextServiceImpl
+       // Register a hot key to the keystroke manager.
+       result = keystroke->PreserveKey(client_id_, item.guid, &item.key,
+                                       item.description, item.length);
++      if (CanTraceInputDiagnostic() &&
++          ::IsEqualGUID(item.guid, kTipPreservedKey_Kanji)) {
++        TraceTipDiagnostic(L"tip.lifecycle.preserved_key",
++                           {{L"key", item.key.uVKey}, {L"hr", result}});
++      }
+       if (SUCCEEDED(result)) {
+         preserved_key_map_[item.guid] = item.mapped_vkey;
+       }
+@@ -1722,11 +1840,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
+   if (!TipTextServiceImpl::OnDllProcessAttach(module_handle)) {
+     return false;
+   }
++  RegisterTipDiagnosticTrace();
+   return true;
+ }
+ 
+ void TipTextServiceFactory::OnDllProcessDetach(HINSTANCE module_handle,
+                                                bool process_shutdown) {
++  UnregisterTipDiagnosticTrace();
+   TipTextServiceImpl::OnDllProcessDetach(module_handle);
+ 
+   if (g_tls_index != TLS_OUT_OF_INDEXES) {
+diff --git a/src/win32/tip/tip_text_service.h b/src/win32/tip/tip_text_service.h
+index 14661d24..88bf02f9 100644
+--- a/src/win32/tip/tip_text_service.h
++++ b/src/win32/tip/tip_text_service.h
+@@ -65,6 +65,7 @@ class TipTextService : public IUnknown {
+   // Returns true when TSF activated this TIP for an immersive host. The
+   // default keeps existing test/mocking implementations source-compatible.
+   virtual bool IsImmersiveMode() const { return false; }
++  virtual bool CanTraceInputDiagnostic() const { return false; }
+ 
+   // Sends UI update message to the renderer.
+   virtual void PostUIUpdateMessage() = 0;
