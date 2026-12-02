@@ -293,6 +293,70 @@ index c90be0ab..6dcd15e5 100644
      return false;
    }
  
+diff --git a/src/win32/tip/tip_input_mode_manager.cc b/src/win32/tip/tip_input_mode_manager.cc
+index a4eb74db..cae69638 100644
+--- a/src/win32/tip/tip_input_mode_manager.cc
++++ b/src/win32/tip/tip_input_mode_manager.cc
+@@ -327,6 +327,17 @@ bool TipInputModeManager::IsPrivateInput() const {
+          input_scope_.end();
+ }
+
++bool TipInputModeManager::HasSensitiveInputScope() const {
++  return std::any_of(input_scope_.begin(), input_scope_.end(),
++                     [](const InputScope scope) {
++                       return scope == IS_PRIVATE || scope == IS_PASSWORD ||
++                              scope == IS_NUMERIC_PASSWORD ||
++                              scope == IS_NUMERIC_PIN ||
++                              scope == IS_ALPHANUMERIC_PIN ||
++                              scope == IS_ALPHANUMERIC_PIN_SET;
++                     });
++}
++
+ bool TipInputModeManager::IsIndicatorVisible() const {
+   return indicator_visibility_tracker_.IsVisible();
+ }
+diff --git a/src/win32/tip/tip_input_mode_manager.h b/src/win32/tip/tip_input_mode_manager.h
+index 82a997bb..ab5d907d 100644
+--- a/src/win32/tip/tip_input_mode_manager.h
++++ b/src/win32/tip/tip_input_mode_manager.h
+@@ -135,6 +135,9 @@ class TipInputModeManager : public TipInputModeManagerImpl {
+   // use the synchronous per-key InputScope read.
+   bool IsPrivateInput() const;
+
++  // Uses the cached TSF InputScopes of the focused context.
++  bool HasSensitiveInputScope() const;
++
+  private:
+   bool use_global_mode_ = false;
+   StatePair mozc_state_;
+diff --git a/src/win32/tip/tip_input_mode_manager_test.cc b/src/win32/tip/tip_input_mode_manager_test.cc
+index 5db48f05..072bcf7b 100644
+--- a/src/win32/tip/tip_input_mode_manager_test.cc
++++ b/src/win32/tip/tip_input_mode_manager_test.cc
+@@ -389,6 +389,23 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
+   EXPECT_FALSE(input_mode_manager.IsIndicatorVisible());
+ }
+
++TEST(TipInputModeManagerTest, DiagnosticsSuppressKnownSensitiveScopes) {
++  TipInputModeManager input_mode_manager(GetThreadLocalMode());
++  input_mode_manager.OnInitialize(true, kNativeHiragana);
++
++  for (const InputScope scope : {IS_PRIVATE, IS_PASSWORD, IS_NUMERIC_PASSWORD,
++                                 IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
++                                 IS_ALPHANUMERIC_PIN_SET}) {
++    const std::vector<InputScope> scopes = {IS_DEFAULT, scope};
++    input_mode_manager.OnChangeInputScope(scopes);
++    EXPECT_TRUE(input_mode_manager.HasSensitiveInputScope()) << scope;
++    EXPECT_EQ(input_mode_manager.IsPrivateInput(), scope == IS_PRIVATE);
++  }
++  const std::vector<InputScope> normal_scopes = {IS_DEFAULT};
++  input_mode_manager.OnChangeInputScope(normal_scopes);
++  EXPECT_FALSE(input_mode_manager.HasSensitiveInputScope());
++}
++
+ }  // namespace
+ }  // namespace tsf
+ }  // namespace win32
 diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
 index b364111b..0af93a81 100644
 --- a/src/win32/tip/tip_keyevent_handler.cc
@@ -389,7 +453,7 @@ index 899b7668..544ce5b7 100644
      return E_FAIL;
    }
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
-index 50186888..c5d94ea6 100644
+index 50186888..da005124 100644
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
 @@ -60,6 +60,7 @@
@@ -617,7 +681,7 @@ index 50186888..c5d94ea6 100644
 +    return TipDiagnosticTraceEnabled() &&
 +           (activate_flags_ & TF_TMAE_SECUREMODE) == 0 &&
 +           thread_context_ != nullptr &&
-+           !thread_context_->GetInputModeManager()->IsPrivateInput();
++           !thread_context_->GetInputModeManager()->HasSensitiveInputScope();
 +  }
    TfClientId GetClientID() const override { return client_id_; }
    ITfThreadMgr* GetThreadManager() const override { return thread_mgr_.get(); }

@@ -39,7 +39,7 @@ bazelisk build package --config release_build --platforms=//:windows-x86_64
 - `tip.button.left`、`tip.button.right`
 
 が採れることを確認します。
-`mozkey_enable=0` は ETW 側でプロバイダーを有効化できたという意味です。実際に診断版が読み込まれたことは、イベントの記録で確認します。
+`mozkey_enable=0` は ETW が設定を受理したことを示します。対象アプリで診断版が動いているかは、同じ入力欄で正常に操作したときの Mozkey イベントで確認します。
 
 ## ログの採取
 
@@ -50,17 +50,17 @@ bazelisk build package --config release_build --platforms=//:windows-x86_64
    powershell.exe -NoProfile -File .\Collect-MozkeyTrace.ps1 -Action Record -Minutes 20
    ```
 
-   ETW がアクセス拒否になる場合は、一つ目のコマンドに `-SnapshotsOnly` を追加します。操作結果に加え、入力欄のフォーカスや入力サービスの状態を採取できます。
+   プロバイダーの一部で開始に失敗した場合は警告が出ます。採取できるイベントは残るので、`etw-start.txt` で失敗したプロバイダーを確認してください。ETW を開始できない場合は `-SnapshotsOnly` で操作結果とフォアグラウンド状態を採取できます。
 
-3. 二つ目で結果を記録できます。次は再発中に左 `Alt`＋バッククォートが失敗した例です。実行後 5 秒以内に調べたい入力欄へ戻ると、その時点の状態も記録されます。各操作を試した時刻は別に控えてください。
+3. 二つ目で操作結果を記録します。操作時刻を控えていた場合は、UTC オフセットを含めて `-ObservedAt` に渡します。実行後 5 秒以内に対象の入力欄へ戻ると、戻った後のフォアグラウンド状態も記録できます。
 
    ```powershell
-   powershell.exe -NoProfile -File .\Collect-MozkeyTrace.ps1 -Action Mark -Step stuck-alt -Result Fails -DelaySeconds 5
+   powershell.exe -NoProfile -File .\Collect-MozkeyTrace.ps1 -Action Mark -Step stuck-alt -Result Fails -ObservedAt '2026-12-02T13:44:30+09:00' -DelaySeconds 5
    ```
 
    `-Step` は操作ごとに変えます。例は `baseline-alt`、`stuck-left`、`stuck-right`、`notepad-alt` です。`-Result` は `Works`、`Fails`、`MenuOpens`、`NoMenu`、`Observed` から選びます。再発時は、先に入力欄で三つの操作を試してから PowerShell に移ります。
 
-4. 比較が終わったら、二つ目で停止します。`Status` で採取フォルダーの場所を確認できます。
+4. 正常時の操作を記録したら、二つ目で停止して採取フォルダーを控えます。再発待ちを始める直前に、もう一度 `Record` で記録を開始します。再発時の比較を終えたら停止します。`Status` で現在の採取フォルダーを確認できます。
 
    ```powershell
    powershell.exe -NoProfile -File .\Collect-MozkeyTrace.ps1 -Action Stop
@@ -73,9 +73,11 @@ bazelisk build package --config release_build --platforms=//:windows-x86_64
 powershell.exe -NoProfile -File .\Collect-MozkeyTrace.ps1 -Action Snapshot -DelaySeconds 5
 ```
 
-結果は `captures` 以下に保存されます。`marks-*.json` に操作結果と入力欄の状態が入ります。ETW を採取できた場合は、Windows と診断版 Mozkey のイベントを `events.csv` で比較できます。生の ETL も端末内に保存されます。
+結果は `captures` 以下に保存されます。`marks-*.json` は操作結果を先に保存し、スナップショットが取れたら追記します。`SnapshotStatus` が `Unavailable` または `Pending` の場合も、保存済みの操作結果は読めます。`GuiFocusQuerySucceeded` と `ForegroundStableDuringRead` の両方を確認してから、フォアグラウンド情報を照合します。
 
-採取したファイルは端末に保存します。症状が出た時刻と試した操作を書き添えると、操作の前後をログから探しやすくなります。入力中の画面にフォーカスを置いたまま、時刻は別端末や紙に控えてください。
+ETL の変換に成功すると `events.csv` が作られます。停止に失敗した場合は適切な権限で `Stop` を再実行します。変換に失敗した場合は、`decoder.txt` を確認し、保存された `events.etl` をデコーダーで再処理できます。
+
+ロック、解除、各操作の時刻は別端末や紙に控えます。`PowerEvents` はスリープや復帰の記録です。
 
 ## 確認手順
 
@@ -111,7 +113,7 @@ Windows のイベントとタスクバーのツールチップは Windows 側の
 
 | イベント | 読み取れること |
 | --- | --- |
-| `tip.lifecycle.activated` | 診断版のプロバイダーが当該プロセスで入力サービスの有効化を記録した |
+| `tip.lifecycle.activated` | 記録中に診断版の入力サービスが当該プロセスで有効化された |
 | `tip.keyboard.preserved` | Mozkey の予約キー経路に到達した |
 | `tip.keyboard.test_down` / `tip.keyboard.down` | Mozkey のキー判定／処理に到達した。それぞれの `*_result` の `eaten` と `open` で結果を確認できる |
 | `tip.button.left` / `tip.button.right` | Mozkey のタスクバーアイコンのコールバックに到達した |
@@ -120,11 +122,17 @@ Windows のイベントとタスクバーのツールチップは Windows 側の
 | `tip.mode.focus` / `tip.mode.context` / `tip.mode.edit_request` / `tip.mode.edit_session` | 左クリックから入力先、編集要求、編集処理へ進んだかを確認できる |
 | `windows-tsf-ui` の 213～215 | Windows 側の右クリックメニュー要求、選択、キャンセル |
 
-キーの記録は IME 切り替えに使われる候補コードに限っています。Alt 修飾が落ちてバックスクォートだけとして届いた場合、キーの行は出ません。セキュア・プライベート入力中も診断版のイベントを抑えます。入力した文字列、ウィンドウのタイトル、メニューで選んだ項目は出力しません。
+キーの記録は IME 切り替えに使われる候補コードに限っています。Alt 修飾が落ちてバックスクォートだけとして届いた場合、キーの行は出ません。`test_down` は TSF の事前判定です。`open` と「A」「あ」の表示は IME の開閉を示します。かな・ローマ字の入力方式は別途確認してください。
 
-`events.csv` の時刻と、`marks-*.json` の `MarkerUtc`、`SnapshotUtc` は UTC です。日本標準時からは 9 時間引いてJSTにします。
-`etw-start.txt` にプロバイダーごとの開始結果、`etw-stop.txt` と `decoder.txt` に取りこぼしや読み取り結果が入ります。
-ETL は 16 MB の循環形式です。採取が長いと先頭のイベントが上書きされるため、正常時の記録が残っていることを確認します。
+`tip.mode.left_click_result` の `scheduled=1` には、入力先の文書がなく処理不要と判断された場合も含まれます。`tip.mode.focus` の `document`、編集要求、編集処理の結果と合わせて確認します。
+
+診断版はセキュアモードと、TSF から得たプライベート・パスワード・PIN の入力スコープに応じてイベントを抑えます。入力スコープはフォーカス移動後に更新されます。診断版は入力した文字列、ウィンドウのタイトル、メニューの選択項目を記録しません。CSV は Windows プロバイダーのメタデータだけを出力します。生の ETL には Windows プロバイダーのペイロードも残るため、端末内に保管してください。
+
+`events.csv` の時刻は UTC です。JST に直すには 9 時間を足します。マーカーでは `OperationUtc` が申告した操作時刻、`MarkerUtc` がコマンド実行時刻、`SnapshotUtc` が遅延後の採取開始時刻です。指定を省くと `OperationUtc` は空欄になります。
+
+`etw-start.txt` でプロバイダー別の開始結果、`etw-stop.txt` と `decoder.txt` で欠落件数や読み取り結果を確認します。ETL は 16 MB の循環形式で、先頭のイベントが上書きされても欠落件数が 0 の場合があります。`Decoded UTC range` は CSV に出力できたイベントの時刻範囲です。操作時刻に対応する実際の行を確認します。
+
+ソースの変更を反映するには、[開発手順](AGENTS.md#build-test-and-development-commands)でデコーダーと診断版 Mozkey を再ビルドします。
 
 ## 参照
 

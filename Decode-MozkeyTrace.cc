@@ -3,12 +3,15 @@
 #include <windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <ime.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -31,6 +34,29 @@ constexpr GUID kWindowsTsfUiProvider = {
     0x4d8c,
     {0xb6, 0x59, 0x51, 0x7a, 0x43, 0xd6, 0xdf, 0x7d}};
 constexpr std::size_t kMaxPayloadCharacters = 512;
+
+constexpr std::string_view kMozkeyEvents[] = {
+    "tip.lifecycle.activate", "tip.lifecycle.activated",
+    "tip.lifecycle.deactivate", "tip.lifecycle.key_sink",
+    "tip.lifecycle.langbar", "tip.lifecycle.preserved_key",
+    "tip.focus.document", "tip.focus.document_top", "tip.focus.key_sink",
+    "tip.focus.thread_lost", "tip.focus.thread_return",
+    "tip.keyboard.down", "tip.keyboard.down_result", "tip.keyboard.up",
+    "tip.keyboard.up_result", "tip.keyboard.test_down",
+    "tip.keyboard.test_down_result", "tip.keyboard.test_up",
+    "tip.keyboard.test_up_result", "tip.keyboard.preserved",
+    "tip.keyboard.preserved_result", "tip.keyboard.process_result",
+    "tip.button.left", "tip.button.right", "tip.button.popup_call",
+    "tip.button.popup_return", "tip.mode.context", "tip.mode.focus",
+    "tip.mode.edit_request", "tip.mode.edit_session", "tip.mode.edit_result",
+    "tip.mode.left_click", "tip.mode.left_click_result", "tip.mode.open_change",
+    "tip.mode.server_command",
+};
+constexpr std::string_view kMozkeyBooleanFields[] = {
+    "closed", "context", "document", "eaten", "foreground", "item_selected",
+    "managed", "menu", "open", "owner", "popup_enabled", "scheduled", "sent",
+    "server_requested", "succeeded",
+};
 
 struct WindowsEvent {
   unsigned id;
@@ -64,40 +90,58 @@ struct Row {
   std::string details;
 };
 
+struct TimestampRange {
+  LARGE_INTEGER first{};
+  LARGE_INTEGER last{};
+
+  void Include(LARGE_INTEGER timestamp) {
+    if (first.QuadPart == 0 || timestamp.QuadPart < first.QuadPart) {
+      first = timestamp;
+    }
+    if (timestamp.QuadPart > last.QuadPart) {
+      last = timestamp;
+    }
+  }
+};
+
 struct DecodeStats {
   unsigned long long mozkey_rows = 0;
   unsigned long long windows_rows = 0;
+  unsigned long long windows_ui_rows = 0;
   unsigned long long rejected_mozkey_rows = 0;
   unsigned long long invalid_timestamps = 0;
+  TimestampRange timestamps;
 };
 
 enum class DecodeResult { kIgnored, kDecoded, kInvalidMozkeyPayload };
 
-bool IsAsciiLetter(char value) {
-  return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z');
-}
-
-bool IsIdentifier(std::string_view text, std::string_view punctuation) {
-  if (text.empty() || !IsAsciiLetter(text.front())) {
+bool IsMozkeyField(std::string_view field) {
+  const auto equals = field.find('=');
+  if (equals == std::string_view::npos) {
     return false;
   }
-  for (const char value : text) {
-    if (!IsAsciiLetter(value) && !(value >= '0' && value <= '9') &&
-        punctuation.find(value) == std::string_view::npos) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool IsDecimal(std::string_view text) {
-  if (text.empty()) {
-    return false;
-  }
-  std::int64_t value;
+  const auto name = field.substr(0, equals);
+  const auto text = field.substr(equals + 1);
+  std::int32_t value;
   const auto [end, error] =
       std::from_chars(text.data(), text.data() + text.size(), value, 10);
-  return error == std::errc{} && end == text.data() + text.size();
+  if (error != std::errc{} || end != text.data() + text.size()) {
+    return false;
+  }
+  if (name == "hr" || name == "session_hr") {
+    return true;
+  }
+  if (name == "schema") {
+    return value == 1;
+  }
+  if (name == "key" || name == "mapped_key") {
+    return value == VK_KANJI || value == VK_OEM_3 ||
+           value == VK_DBE_DBCSCHAR || value == VK_DBE_SBCSCHAR ||
+           (name == "mapped_key" && value == 0);
+  }
+  return (value == 0 || value == 1) &&
+         std::ranges::find(kMozkeyBooleanFields, name) !=
+             std::end(kMozkeyBooleanFields);
 }
 
 bool ReadMozkeyPayload(const EVENT_RECORD& record, Row& row) {
@@ -125,7 +169,7 @@ bool ReadMozkeyPayload(const EVENT_RECORD& record, Row& row) {
 
   const std::size_t event_end = payload.find(' ');
   const std::string_view event = std::string_view(payload).substr(0, event_end);
-  if (!IsIdentifier(event, "._-")) {
+  if (std::ranges::find(kMozkeyEvents, event) == std::end(kMozkeyEvents)) {
     return false;
   }
 
@@ -139,10 +183,7 @@ bool ReadMozkeyPayload(const EVENT_RECORD& record, Row& row) {
     while (!remaining.empty()) {
       const std::size_t field_end = remaining.find(' ');
       const std::string_view field = remaining.substr(0, field_end);
-      const std::size_t equals = field.find('=');
-      if (equals == std::string_view::npos ||
-          !IsIdentifier(field.substr(0, equals), "_") ||
-          !IsDecimal(field.substr(equals + 1))) {
+      if (!IsMozkeyField(field)) {
         return false;
       }
       if (field_end == std::string_view::npos) {
@@ -238,10 +279,14 @@ void WINAPI PrintEvent(EVENT_RECORD* record) {
               static_cast<int>(row.source.size()), row.source.data(),
               static_cast<unsigned>(record->EventHeader.EventDescriptor.Id),
               row.event.c_str(), row.details.c_str());
+  stats.timestamps.Include(record->EventHeader.TimeStamp);
   if (row.source == "mozkey") {
     ++stats.mozkey_rows;
   } else {
     ++stats.windows_rows;
+    if (row.source == "windows-tsf-ui") {
+      ++stats.windows_ui_rows;
+    }
   }
 }
 
@@ -278,6 +323,22 @@ int DecodeFile(wchar_t* path) {
       stats.mozkey_rows, stats.windows_rows, stats.rejected_mozkey_rows,
       stats.invalid_timestamps, logfile.LogfileHeader.EventsLost,
       logfile.LogfileHeader.BuffersLost);
+  std::fprintf(stderr, "Windows TSF UI rows=%llu.\n", stats.windows_ui_rows);
+  std::array<char, 26> end{};
+  if (ToUtcTimestamp(logfile.LogfileHeader.EndTime, end)) {
+    std::fprintf(stderr, "ETL end UTC=%s.\n", end.data());
+  } else {
+    std::fputs("ETL end UTC unavailable.\n", stderr);
+  }
+  std::array<char, 26> first{};
+  std::array<char, 26> last{};
+  if (ToUtcTimestamp(stats.timestamps.first, first) &&
+      ToUtcTimestamp(stats.timestamps.last, last)) {
+    std::fprintf(stderr, "Decoded UTC range=%s to %s.\n", first.data(),
+                 last.data());
+  } else {
+    std::fputs("Decoded UTC range unavailable (no matching rows).\n", stderr);
+  }
   return 0;
 }
 
@@ -293,17 +354,20 @@ EVENT_RECORD MozkeyRecord(wchar_t (&message)[Size]) {
 
 int SelfTest() {
   Row valid;
-  wchar_t good[] = L"tip.keyboard.preserved.enter context=1 hr=-2147467259";
+  wchar_t good[] = L"tip.keyboard.preserved_result hr=-2147467259 eaten=0 open=1";
   if (DecodeEvent(MozkeyRecord(good), valid) != DecodeResult::kDecoded ||
       valid.source != "mozkey" ||
-      valid.event != "tip.keyboard.preserved.enter" ||
-      valid.details != "context=1 hr=-2147467259") {
+      valid.event != "tip.keyboard.preserved_result" ||
+      valid.details != "hr=-2147467259 eaten=0 open=1") {
     std::fputs("Valid Mozkey payload test failed.\n", stderr);
     return 1;
   }
 
   Row malformed;
-  wchar_t unsafe[] = L"tip.keyboard.enter context=1 untrusted=Alice";
+  wchar_t unsafe[] = L"tip.keyboard.down context=1 untrusted=Alice";
+  wchar_t unknown_event[] = L"UnverifiedText";
+  wchar_t unknown_field[] = L"tip.keyboard.down context=1 untrusted=123";
+  wchar_t unfiltered_key[] = L"tip.keyboard.down key=65";
   wchar_t embedded_null[] = L"tip.keyboard.enter\0 context=1";
   auto truncated = MozkeyRecord(good);
   --truncated.UserDataLength;
@@ -318,6 +382,15 @@ int SelfTest() {
       DecodeEvent(no_terminator, malformed) !=
           DecodeResult::kInvalidMozkeyPayload) {
     std::fputs("Malformed Mozkey payload test failed.\n", stderr);
+    return 1;
+  }
+  if (DecodeEvent(MozkeyRecord(unknown_event), malformed) !=
+          DecodeResult::kInvalidMozkeyPayload ||
+      DecodeEvent(MozkeyRecord(unknown_field), malformed) !=
+          DecodeResult::kInvalidMozkeyPayload ||
+      DecodeEvent(MozkeyRecord(unfiltered_key), malformed) !=
+          DecodeResult::kInvalidMozkeyPayload) {
+    std::fputs("Mozkey event/field allowlist test failed.\n", stderr);
     return 1;
   }
 
@@ -364,9 +437,19 @@ int SelfTest() {
     std::fputs("UTC timestamp test failed.\n", stderr);
     return 1;
   }
+  TimestampRange range;
+  LARGE_INTEGER later{};
+  later.QuadPart = ticks.QuadPart + 10000;
+  range.Include(later);
+  range.Include(ticks);
+  if (range.first.QuadPart != ticks.QuadPart ||
+      range.last.QuadPart != later.QuadPart) {
+    std::fputs("Out-of-order timestamp range test failed.\n", stderr);
+    return 1;
+  }
   std::puts(
-      "PASS: Mozkey strings, malformed payloads, Windows allowlists and UTC "
-      "timestamp.");
+      "PASS: Mozkey event/field allowlists, malformed payloads, Windows "
+      "allowlists and UTC timestamps.");
   return 0;
 }
 
