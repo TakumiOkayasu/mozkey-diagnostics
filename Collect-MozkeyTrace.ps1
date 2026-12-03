@@ -15,6 +15,9 @@ param(
   [ValidateSet('Works', 'Fails', 'MenuOpens', 'NoMenu', 'Observed')]
   [string] $Result = 'Observed',
 
+  [ValidatePattern('^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$')]
+  [string] $ObservedAt,
+
   [ValidateRange(0, 30)]
   [int] $DelaySeconds = 5
 )
@@ -61,9 +64,19 @@ public static class Mozkey472Snapshot
 '@
 }
 
+function Write-TextFileAtomically($Path, $Content) {
+  $pending = "$Path.tmp"
+  [IO.File]::WriteAllText($pending, $Content, $utf8)
+  if ([IO.File]::Exists($Path)) {
+    [IO.File]::Replace($pending, $Path, [NullString]::Value)
+  } else {
+    [IO.File]::Move($pending, $Path)
+  }
+}
+
 function Write-JsonFile($Path, $Data) {
   $serialized = $Data | ConvertTo-Json -Depth 7
-  [IO.File]::WriteAllText($Path, $serialized, $utf8)
+  Write-TextFileAtomically $Path $serialized
 }
 
 function New-CaptureFolder($Prefix) {
@@ -101,8 +114,7 @@ function Get-ActiveTime {
   return $ticks
 }
 
-function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
-  $markedAt = [DateTimeOffset]::UtcNow
+function Get-ForegroundSnapshot($WaitSeconds) {
   Initialize-NativeQueries
   if ($WaitSeconds -gt 0) {
     Write-Host "Return to the test input field. Snapshot in $WaitSeconds seconds."
@@ -128,7 +140,8 @@ function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
     [uint32] $focusProcess = 0
     [Mozkey472Snapshot]::GetWindowThreadProcessId($gui.Focus, [ref] $focusProcess)
   }
-  $stableForeground = $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
+  $stableForeground = $window -ne [IntPtr]::Zero -and
+    $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
 
   $appName = $null
   $mozkeyTipLoaded = $null
@@ -166,15 +179,8 @@ function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
     }
   }
 
-  $heading = if ($Action -eq 'Mark') { 'marks' } else { 'snapshot' }
-  $fileName = '{0}-{1}-{2}-{3}.json' -f $heading, $markedAt.ToString('yyyyMMdd-HHmmssfff'),
-    $Label, [Guid]::NewGuid().ToString('N').Substring(0, 8)
-  $file = Join-Path $Path $fileName
-  Write-JsonFile $file ([ordered]@{
-    MarkerUtc = $markedAt.ToString('o')
+  return [ordered]@{
     SnapshotUtc = $capturedAt.ToString('o')
-    Step = $Label
-    OperatorResult = $Outcome
     ForegroundStableDuringRead = $stableForeground
     ForegroundApplication = $appName
     ForegroundProcessId = $processId
@@ -182,12 +188,49 @@ function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
     KeyboardLayout = $layout
     GuiFocusQuerySucceeded = $guiRead
     GuiFocusQueryError = $guiError
+    FocusPresent = if ($guiRead) { $gui.Focus -ne [IntPtr]::Zero }
+    CaretPresent = if ($guiRead) { $gui.Caret -ne [IntPtr]::Zero }
     FocusThreadId = $focusThread
     MozkeyTipLoaded = $mozkeyTipLoaded
     InputServices = $inputServices
     PowerLogStatus = $powerLog
     PowerEvents = $powerEvents
-  })
+  }
+}
+
+function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
+  $markedAt = [DateTimeOffset]::UtcNow
+  $operationUtc = if ($ObservedAt) {
+    [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
+  }
+  $heading = if ($Action -eq 'Mark') { 'marks' } else { 'snapshot' }
+  $fileName = '{0}-{1}-{2}-{3}.json' -f $heading, $markedAt.ToString('yyyyMMdd-HHmmssfff'),
+    $Label, [Guid]::NewGuid().ToString('N').Substring(0, 8)
+  $file = Join-Path $Path $fileName
+  $observation = [ordered]@{
+    MarkerUtc = $markedAt.ToString('o')
+    OperationUtc = $operationUtc
+    SnapshotUtc = $null
+    SnapshotStatus = 'Pending'
+    Step = $Label
+    OperatorResult = $Outcome
+  }
+  Write-JsonFile $file $observation
+
+  try {
+    $snapshot = Get-ForegroundSnapshot $WaitSeconds
+  } catch {
+    $observation.SnapshotStatus = 'Unavailable'
+    Write-JsonFile $file $observation
+    Write-Warning "Foreground snapshot failed. The operator observation is saved in $file."
+    Write-Output $file
+    return
+  }
+  foreach ($entry in $snapshot.GetEnumerator()) {
+    $observation[$entry.Key] = $entry.Value
+  }
+  $observation.SnapshotStatus = 'Captured'
+  Write-JsonFile $file $observation
   Write-Output $file
 }
 
@@ -200,27 +243,42 @@ function Export-Trace($Path) {
   }
 
   $csvPath = Join-Path $Path 'events.csv'
+  $pending = "$csvPath.tmp"
   $reportPath = Join-Path $Path 'decoder.txt'
-  # Use an OS process so stderr does not become PowerShell terminating errors.
-  $process = Start-Process -FilePath $decoder -ArgumentList ('"{0}"' -f $raw) -WindowStyle Hidden `
-    -RedirectStandardOutput $csvPath -RedirectStandardError $reportPath -PassThru -Wait
-  if ($process.ExitCode -ne 0) {
-    Write-Warning "ETL decoding failed. See $reportPath."
-  } else {
+  try {
+    # Use an OS process so stderr does not become PowerShell terminating errors.
+    $process = Start-Process -FilePath $decoder -ArgumentList ('"{0}"' -f $raw) -WindowStyle Hidden `
+      -RedirectStandardOutput $pending -RedirectStandardError $reportPath -PassThru -Wait
+    if ($process.ExitCode -ne 0) {
+      Write-Warning "ETL decoding failed (exit $($process.ExitCode)). Raw events.etl was kept. See $reportPath."
+      return
+    }
+    Move-Item -LiteralPath $pending -Destination $csvPath -Force
     Write-Output $csvPath
+  } finally {
+    Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue
   }
 }
 
 function Stop-Trace($Capture) {
+  $log = Join-Path $Capture.Path 'etw-stop.txt'
+  if ([IO.File]::Exists($log) -and [IO.File]::ReadAllLines($log) -contains 'control_status=0') {
+    return
+  }
+  if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
+    throw 'Restore MozkeyTraceControl.exe and run Stop to finalize the ETW capture.'
+  }
   $stopOutput = & $controller stop $Capture.Manifest.Session
   $stopCode = $LASTEXITCODE
-  $stopOutput | Set-Content -LiteralPath (Join-Path $Capture.Path 'etw-stop.txt') -Encoding ASCII
-  # ERROR_WMI_INSTANCE_NOT_FOUND means the session was already stopped.
-  if ($stopCode -ne 0 -and $stopCode -ne 4201) {
-    Write-Warning "Could not stop ETW for this capture (status $stopCode). Run Stop as the original operator with appropriate privileges."
-    return $false
+  $stopOutput | Set-Content -LiteralPath $log -Encoding ASCII
+  # ERROR_MORE_DATA and ERROR_WMI_INSTANCE_NOT_FOUND both leave the session stopped.
+  if ($stopCode -eq 234 -or $stopCode -eq 4201) {
+    if (Test-Path -LiteralPath (Join-Path $Capture.Path 'events.etl') -PathType Leaf) {
+      Write-Warning "ETW session has ended, but final session counters are unavailable (status $stopCode). See decoder.txt after export."
+    }
+  } elseif ($stopCode -ne 0) {
+    throw "Could not stop ETW for this capture (status $stopCode). Run Stop as the original operator with appropriate privileges."
   }
-  return $true
 }
 
 function Get-CaptureLock {
@@ -231,25 +289,15 @@ function Get-CaptureLock {
 
 function Complete-Capture($Capture) {
   $etw = Join-Path $Capture.Path 'etw-start.txt'
-  $started = $false
-  if (Test-Path -LiteralPath $etw -PathType Leaf) {
-    $started = [IO.File]::ReadAllLines($etw) -contains 'start_status=0'
-  } elseif ((Test-Path -LiteralPath (Join-Path $Capture.Path 'etw-starting.txt')) -and
-            (Test-Path -LiteralPath $controller -PathType Leaf)) {
-    & $controller query $Capture.Manifest.Session | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      $started = $true
-    } elseif ($LASTEXITCODE -ne 4201) {
-      Write-Warning 'Could not determine whether the interrupted ETW session is still running. Run Stop with appropriate ETW rights.'
-      return
-    }
+  $startLog = if ([IO.File]::Exists($etw)) { [IO.File]::ReadAllLines($etw) }
+  $startFailed = $startLog -match '^start_status=[1-9][0-9]*$'
+  $attempted = Test-Path -LiteralPath (Join-Path $Capture.Path 'etw-starting.txt') -PathType Leaf
+  if (($attempted -or $startLog -contains 'start_status=0') -and -not $startFailed) {
+    Stop-Trace $Capture
   }
 
-  if ($started -and -not (Stop-Trace $Capture)) { return }
-  if ($started) {
-    try { Export-Trace $Capture.Path }
-    catch { Write-Warning ('ETL conversion failed. Raw events.etl was kept. ' + $_.Exception.Message) }
-  }
+  try { Export-Trace $Capture.Path }
+  catch { Write-Warning ('ETL conversion failed. Raw events.etl was kept. ' + $_.Exception.Message) }
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
 }
 
@@ -261,9 +309,6 @@ function Start-Recording {
     $previous = Get-CurrentCapture
     if ($previous -and -not (Test-Path -LiteralPath (Join-Path $previous.Path 'complete.txt'))) {
       Complete-Capture $previous
-      if (-not (Test-Path -LiteralPath (Join-Path $previous.Path 'complete.txt'))) {
-        throw 'The preceding ETW session still needs to be stopped.'
-      }
     }
 
     $path = New-CaptureFolder 'capture'
@@ -276,7 +321,7 @@ function Start-Recording {
       SnapshotsOnlyRequested = [bool] $SnapshotsOnly
     }
     Write-JsonFile (Join-Path $path 'capture.json') $manifest
-    [IO.File]::WriteAllText($currentFile, $name, $utf8)
+    Write-TextFileAtomically $currentFile $name
     $capture = [pscustomobject]@{ Path = $path; Manifest = $manifest }
     Write-Host "Capture folder $path"
 
@@ -290,10 +335,16 @@ function Start-Recording {
         $startOutput = & $controller start $manifest.Session (Join-Path $path 'events.etl')
         $startCode = $LASTEXITCODE
         $startOutput | Set-Content -LiteralPath (Join-Path $path 'etw-start.txt') -Encoding ASCII
-        if ($startCode -eq 0) {
-          Write-Host 'ETW started. Individual provider status is in etw-start.txt.'
+        if ($startCode -ne 0) {
+          Write-Warning "ETW start failed (status $startCode). See etw-start.txt. Operator observations are still available."
         } else {
-          Write-Warning "ETW unavailable (status $startCode). Continuing with snapshots only. Start PowerShell with ETW rights to enable tracing."
+          $unconfirmed = @('mozkey_enable', 'windows_tsf_enable', 'windows_tsf_ui_enable' |
+            Where-Object { $startOutput -notcontains "$_=0" })
+          if ($unconfirmed.Count -gt 0) {
+            Write-Warning "ETW provider enable incomplete ($($unconfirmed -join ', ')). See etw-start.txt. Keeping available events."
+          } else {
+            Write-Host 'ETW provider configuration accepted. Verify a normal operation produces the expected events.'
+          }
         }
       }
 
@@ -327,20 +378,20 @@ switch ($Action) {
     Write-ForegroundSnapshot $capture.Path $Step $Result $DelaySeconds
   }
   'Stop' {
-    $capture = Get-CurrentCapture
-    if (-not $capture) { throw 'There is no recording to stop.' }
     $lock = Get-CaptureLock
-    if ($null -eq $lock) {
-      [IO.File]::WriteAllText((Join-Path $capture.Path 'stop.request'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
-      Write-Host 'Stop requested. The Record terminal will finish exporting the trace.'
-    } else {
-      try {
-        if (-not (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
+    try {
+      $capture = Get-CurrentCapture
+      if (-not $capture) { throw 'There is no recording to stop.' }
+      if (-not (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
+        if ($null -eq $lock) {
+          [IO.File]::WriteAllText((Join-Path $capture.Path 'stop.request'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
+          Write-Host 'Stop requested. The Record terminal will finish exporting the trace.'
+        } else {
           Complete-Capture $capture
         }
-      } finally {
-        $lock.Dispose()
       }
+    } finally {
+      if ($null -ne $lock) { $lock.Dispose() }
     }
     Write-Output $capture.Path
   }

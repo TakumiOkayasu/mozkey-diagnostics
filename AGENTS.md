@@ -26,6 +26,8 @@ Follow `.editorconfig` for two-space indentation, UTF-8, CRLF for PowerShell, an
 
 Run `.\Decode-MozkeyTrace.exe --self-test` for payload parsing, Windows event allowlists, and UTC timestamps. Add decoder regression cases to `SelfTest()` in `Decode-MozkeyTrace.cc`. For capture changes, use empty text fields to compare Alt+backtick and both IME icon clicks before lock and after unlock, then repeat in Notepad. Check `marks-*.json` and, for ETW runs, `events.csv`.
 
+Run `powershell.exe -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1` for capture and recovery tests with a fake ETW controller.
+
 ## Commit & Pull Request Guidelines
 
 Git history contains only `first commit`. Use a short imperative subject. In pull requests, summarize diagnostic changes, link Mozkey issue #472 when relevant, and report the checks you ran. Keep raw captures local and preserve metadata-only logging and secure-input suppression.

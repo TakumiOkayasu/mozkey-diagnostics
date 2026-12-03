@@ -1,0 +1,24 @@
+param(
+  [ValidateSet('start', 'stop')]
+  [string] $Command,
+  [string] $Session,
+  [string] $Trace
+)
+
+# The test invokes this in the same PowerShell session and supplies its state.
+$fakeControllerCalls.Add($Command)
+
+switch ($Command) {
+  'start' {
+    [IO.File]::WriteAllText($Trace, 'fixture')
+    'start_status=0', 'mozkey_enable=0', 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0'
+    exit 0
+  }
+  'stop' {
+    "control_status=$fakeStopCode"
+    if ($fakeStopCode -eq 0) {
+      'events_lost=3', 'log_buffers_lost=2'
+    }
+    exit $fakeStopCode
+  }
+}
