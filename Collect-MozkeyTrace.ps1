@@ -128,17 +128,20 @@ function Get-ForegroundSnapshot($WaitSeconds) {
   $gui = [Mozkey472Snapshot+GuiThreadInfo]::new()
   $gui.Size = [Runtime.InteropServices.Marshal]::SizeOf($gui)
   $guiRead = $threadId -ne 0 -and [Mozkey472Snapshot]::GetGUIThreadInfo($threadId, [ref] $gui)
-  $guiError = if ($threadId -ne 0 -and -not $guiRead) {
-    [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  $guiError = $null
+  if ($threadId -ne 0 -and -not $guiRead) {
+    $guiError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
   }
 
-  $layout = if ($threadId -ne 0) {
+  $layout = $null
+  if ($threadId -ne 0) {
     $handle = [Mozkey472Snapshot]::GetKeyboardLayout($threadId)
-    if ($handle -ne [IntPtr]::Zero) { '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
+    if ($handle -ne [IntPtr]::Zero) { $layout = '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
   }
-  $focusThread = if ($guiRead -and $gui.Focus -ne [IntPtr]::Zero) {
+  $focusThread = $null
+  if ($guiRead -and $gui.Focus -ne [IntPtr]::Zero) {
     [uint32] $focusProcess = 0
-    [Mozkey472Snapshot]::GetWindowThreadProcessId($gui.Focus, [ref] $focusProcess)
+    $focusThread = [Mozkey472Snapshot]::GetWindowThreadProcessId($gui.Focus, [ref] $focusProcess)
   }
   $stableForeground = $window -ne [IntPtr]::Zero -and
     $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
@@ -179,6 +182,13 @@ function Get-ForegroundSnapshot($WaitSeconds) {
     }
   }
 
+  $focusPresent = $null
+  $caretPresent = $null
+  if ($guiRead) {
+    $focusPresent = $gui.Focus -ne [IntPtr]::Zero
+    $caretPresent = $gui.Caret -ne [IntPtr]::Zero
+  }
+
   return [ordered]@{
     SnapshotUtc = $capturedAt.ToString('o')
     ForegroundStableDuringRead = $stableForeground
@@ -188,8 +198,8 @@ function Get-ForegroundSnapshot($WaitSeconds) {
     KeyboardLayout = $layout
     GuiFocusQuerySucceeded = $guiRead
     GuiFocusQueryError = $guiError
-    FocusPresent = if ($guiRead) { $gui.Focus -ne [IntPtr]::Zero }
-    CaretPresent = if ($guiRead) { $gui.Caret -ne [IntPtr]::Zero }
+    FocusPresent = $focusPresent
+    CaretPresent = $caretPresent
     FocusThreadId = $focusThread
     MozkeyTipLoaded = $mozkeyTipLoaded
     InputServices = $inputServices
@@ -200,8 +210,9 @@ function Get-ForegroundSnapshot($WaitSeconds) {
 
 function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
   $markedAt = [DateTimeOffset]::UtcNow
-  $operationUtc = if ($ObservedAt) {
-    [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
+  $operationUtc = $null
+  if ($ObservedAt) {
+    $operationUtc = [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
   }
   $heading = if ($Action -eq 'Mark') { 'marks' } else { 'snapshot' }
   $fileName = '{0}-{1}-{2}-{3}.json' -f $heading, $markedAt.ToString('yyyyMMdd-HHmmssfff'),
