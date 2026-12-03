@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('Record', 'Mark', 'Snapshot', 'Stop', 'Status')]
+  [ValidateSet('Record', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
   [string] $Action,
 
   [ValidateRange(1, 240)]
@@ -208,13 +208,14 @@ function Get-ForegroundSnapshot($WaitSeconds) {
   }
 }
 
-function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
+function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch] $ResultOnly) {
   $markedAt = [DateTimeOffset]::UtcNow
   $operationUtc = $null
   if ($ObservedAt) {
     $operationUtc = [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
   }
-  $heading = if ($Action -eq 'Mark') { 'marks' } else { 'snapshot' }
+  $heading = if ($Action -in @('Mark', 'Guided')) { 'marks' } else { 'snapshot' }
+  $snapshotStatus = if ($ResultOnly) { 'NotRequested' } else { 'Pending' }
   $fileName = '{0}-{1}-{2}-{3}.json' -f $heading, $markedAt.ToString('yyyyMMdd-HHmmssfff'),
     $Label, [Guid]::NewGuid().ToString('N').Substring(0, 8)
   $file = Join-Path $Path $fileName
@@ -222,11 +223,15 @@ function Write-ForegroundSnapshot($Path, $Label, $Outcome, $WaitSeconds) {
     MarkerUtc = $markedAt.ToString('o')
     OperationUtc = $operationUtc
     SnapshotUtc = $null
-    SnapshotStatus = 'Pending'
+    SnapshotStatus = $snapshotStatus
     Step = $Label
     OperatorResult = $Outcome
   }
   Write-JsonFile $file $observation
+  if ($ResultOnly) {
+    Write-Output $file
+    return
+  }
 
   try {
     $snapshot = Get-ForegroundSnapshot $WaitSeconds
@@ -312,7 +317,67 @@ function Complete-Capture($Capture) {
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
 }
 
-function Start-Recording {
+function Test-RecordingActive($Deadline, $StopRequest) {
+  return (Get-ActiveTime) -lt $Deadline -and
+    -not (Test-Path -LiteralPath $StopRequest -PathType Leaf)
+}
+
+function Read-GuidedKey($Prompt, [string[]] $Choices, $Deadline, $StopRequest) {
+  Write-Host $Prompt
+  while (Test-RecordingActive $Deadline $StopRequest) {
+    if ([Console]::KeyAvailable) {
+      $key = [Console]::ReadKey($true).KeyChar.ToString().ToLowerInvariant()
+      if ($key -in $Choices) { return $key }
+    } else {
+      Start-Sleep -Milliseconds 100
+    }
+  }
+}
+
+function Wait-GuidedSnapshot($Deadline, $StopRequest, $Seconds) {
+  if ($Seconds -gt 0) {
+    Write-Host "Return to the target text field for the snapshot in $Seconds seconds."
+    $snapshotAt = (Get-ActiveTime) + [uint64] [TimeSpan]::FromSeconds($Seconds).Ticks
+    while ((Get-ActiveTime) -lt $snapshotAt -and (Test-RecordingActive $Deadline $StopRequest)) {
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  return Test-RecordingActive $Deadline $StopRequest
+}
+
+function Invoke-GuidedRecording($Capture, $Deadline, $StopRequest) {
+  $phases = @{ b = 'baseline'; s = 'stuck'; n = 'notepad' }
+  $operations = [ordered]@{
+    alt = 'Did left Alt+backtick switch the input mode?'
+    left = 'Did left-clicking the IME icon switch the input mode?'
+    right = 'Did right-clicking the IME icon open its menu?'
+  }
+  while (Test-RecordingActive $Deadline $StopRequest) {
+    Write-Host 'In the target field, try left Alt+backtick, left click, and right click before returning here.'
+    $choice = Read-GuidedKey 'Record results for [B] Before lock  [S] Same field after unlock  [N] New Notepad  [Q] Finish' `
+      @('b', 's', 'n', 'q') $Deadline $StopRequest
+    if (-not $choice -or $choice -eq 'q') { return }
+    $phase = $phases[$choice]
+
+    foreach ($operation in $operations.Keys) {
+      $prompt = "$($operations[$operation]) [Y] Yes  [N] No  [U] Untested  [Q] Finish"
+      $answer = Read-GuidedKey $prompt @('y', 'n', 'u', 'q') $Deadline $StopRequest
+      if (-not $answer -or $answer -eq 'q') { return }
+      if ($answer -eq 'u') { continue }
+      $outcome = if ($operation -eq 'right') {
+        if ($answer -eq 'y') { 'MenuOpens' } else { 'NoMenu' }
+      } else {
+        if ($answer -eq 'y') { 'Works' } else { 'Fails' }
+      }
+      Write-CaptureObservation $Capture.Path "$phase-$operation" $outcome 0 -ResultOnly
+    }
+
+    if (-not (Wait-GuidedSnapshot $Deadline $StopRequest $DelaySeconds)) { return }
+    Write-CaptureObservation $Capture.Path "$phase-after" 'Observed' 0
+  }
+}
+
+function Start-Recording([switch] $Guided) {
   Initialize-NativeQueries
   $lock = Get-CaptureLock
   if ($null -eq $lock) { throw 'Another recording is already active. Use Status or Stop.' }
@@ -338,7 +403,7 @@ function Start-Recording {
 
     try {
       if ($SnapshotsOnly) {
-        Write-Host 'Snapshots-only mode. Use Mark to record an observation.'
+        Write-Host 'Snapshots-only mode.'
       } elseif (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
         Write-Warning 'MozkeyTraceControl.exe is missing. Continuing with snapshots only.'
       } else {
@@ -359,12 +424,14 @@ function Start-Recording {
         }
       }
 
-      $startedAt = Get-ActiveTime
-      $maxTicks = [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks
+      $deadline = (Get-ActiveTime) + [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks
       $request = Join-Path $path 'stop.request'
-      while (((Get-ActiveTime) - $startedAt) -lt $maxTicks -and
-             -not (Test-Path -LiteralPath $request -PathType Leaf)) {
-        Start-Sleep -Milliseconds 750
+      if ($Guided) {
+        Invoke-GuidedRecording $capture $deadline $request
+      } else {
+        while (Test-RecordingActive $deadline $request) {
+          Start-Sleep -Milliseconds 750
+        }
       }
     } finally {
       Complete-Capture $capture
@@ -378,15 +445,20 @@ function Start-Recording {
 [void][IO.Directory]::CreateDirectory($captureRoot)
 switch ($Action) {
   'Record' { Start-Recording }
+  'Guided' {
+    if ([Console]::IsInputRedirected) { throw 'Guided needs an interactive terminal. Use Record for unattended capture.' }
+    if ($ObservedAt) { throw 'Use Mark with ObservedAt to supply an exact operation time.' }
+    Start-Recording -Guided
+  }
   'Snapshot' {
-    Write-ForegroundSnapshot (New-CaptureFolder 'snapshot') $Step $Result $DelaySeconds
+    Write-CaptureObservation (New-CaptureFolder 'snapshot') $Step $Result $DelaySeconds
   }
   'Mark' {
     $capture = Get-CurrentCapture
     if (-not $capture -or (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
       throw 'There is no active recording to mark. Use Record or Snapshot.'
     }
-    Write-ForegroundSnapshot $capture.Path $Step $Result $DelaySeconds
+    Write-CaptureObservation $capture.Path $Step $Result $DelaySeconds
   }
   'Stop' {
     $lock = Get-CaptureLock

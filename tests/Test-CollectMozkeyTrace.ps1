@@ -118,7 +118,7 @@ try {
     function Get-ForegroundSnapshot { throw 'fixture snapshot failure' }
     $Action = 'Mark'
     $ObservedAt = '2026-12-02T13:44:30+09:00'
-    [void](Write-ForegroundSnapshot $root 'stuck-alt' 'Fails' 0 3>$null)
+    [void](Write-CaptureObservation $root 'stuck-alt' 'Fails' 0 3>$null)
     $files = @(Get-ChildItem $root -Filter 'marks-*.json')
     Assert-True ($files.Count -eq 1) 'The observation marker was not saved.'
     $file = $files[0]
@@ -134,11 +134,74 @@ try {
     }
     $Action = 'Snapshot'
     $ObservedAt = ''
-    $file = Write-ForegroundSnapshot $root 'standalone' 'Observed' 0
+    $file = Write-CaptureObservation $root 'standalone' 'Observed' 0
     $record = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
     Assert-True ($record.SnapshotStatus -eq 'Captured' -and $record.FocusPresent) 'The marker was not updated.'
     Assert-True ($null -eq $record.OperationUtc) 'A missing operation time must stay unknown.'
   }
+  Run-Case 'guided mode records all three phases and stops the trace from one invocation' {
+    $captureRoot = Join-Path $root 'guided'
+    [void][IO.Directory]::CreateDirectory($captureRoot)
+    $currentFile = Join-Path $captureRoot 'current.txt'
+    $Action = 'Guided'
+    $ObservedAt = ''
+    $SnapshotsOnly = $false
+    $Minutes = 120
+    $DelaySeconds = 0
+    $fakeStopCode = 0
+    $keys = [Collections.Generic.Queue[string]]::new()
+    foreach ($key in @('b', 'y', 'y', 'y', 's', 'n', 'u', 'n', 'n', 'y', 'y', 'y', 'q')) {
+      $keys.Enqueue($key)
+    }
+    function Get-ActiveTime { return [uint64] 100 }
+    function Read-GuidedKey($Prompt, $Choices, $Deadline, $StopRequest) {
+      $answer = $keys.Dequeue()
+      Assert-True ($answer -in $Choices) 'The script prompted for an unexpected key.'
+      return $answer
+    }
+    function Get-ForegroundSnapshot {
+      if ($keys.Count -eq 9) {
+        $baseline = @(Get-ChildItem -LiteralPath (Get-CurrentCapture).Path -Filter 'marks-*baseline-*.json')
+        Assert-True ($baseline.Count -eq 4) 'Result markers must be written before the snapshot.'
+      }
+      return [ordered]@{ FocusPresent = $true }
+    }
+
+    [void](Start-Recording -Guided 3>$null)
+    Assert-True ($keys.Count -eq 0) 'Not all guided answers were processed.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Guided did not start and stop ETW once.'
+    $capture = Get-CurrentCapture
+    Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Guided did not finalize.'
+    Assert-True ($exported.Contains($capture.Path)) 'Guided did not export the trace.'
+
+    $marks = @{}
+    foreach ($file in (Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json')) {
+      $mark = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+      $marks[$mark.Step] = $mark
+    }
+    foreach ($phase in @('baseline', 'stuck', 'notepad')) {
+      Assert-True ($marks["$phase-after"].SnapshotStatus -eq 'Captured') "Missing $phase snapshot."
+    }
+    Assert-True ($marks['baseline-alt'].OperatorResult -eq 'Works') 'Alt success was not recorded.'
+    Assert-True ($marks['stuck-alt'].OperatorResult -eq 'Fails') 'Alt failure was not recorded.'
+    Assert-True (-not $marks.ContainsKey('stuck-left')) 'Untested click was recorded as an outcome.'
+    Assert-True ($marks['stuck-right'].OperatorResult -eq 'NoMenu') 'Missing right-click menu was not recorded.'
+    Assert-True ($marks['notepad-right'].OperatorResult -eq 'MenuOpens') 'Notepad menu result was not recorded.'
+    Assert-True ($marks['stuck-alt'].SnapshotStatus -eq 'NotRequested') 'Result was mislabeled as a snapshot.'
+    Assert-True ($null -eq $marks['stuck-alt'].OperationUtc) 'Guided invented an operation time.'
+  }
+
+  Run-Case 'guided key and snapshot waits respect an external stop or timeout' {
+    function Get-ActiveTime { return [uint64] 100 }
+    $request = Join-Path $root 'guided.stop'
+    [IO.File]::WriteAllText($request, '')
+    Assert-True ($null -eq (Read-GuidedKey 'stop test' @('q') 101 $request)) 'Key wait ignored STOP.'
+    Assert-True (-not (Wait-GuidedSnapshot 101 $request 10)) 'Snapshot wait ignored STOP.'
+    $request = Join-Path $root 'not-requested.stop'
+    Assert-True ($null -eq (Read-GuidedKey 'timeout test' @('q') 100 $request)) 'Key wait ignored its deadline.'
+    Assert-True (-not (Wait-GuidedSnapshot 100 $request 10)) 'Snapshot wait ignored its deadline.'
+  }
+
   if ($failures.Count) { exit 1 }
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force
