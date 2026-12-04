@@ -2,13 +2,17 @@
 
 ## Project Structure & Module Organization
 
-- `Collect-MozkeyTrace.ps1` orchestrates captures, snapshots, and markers for Mozkey issue #472.
-  `MozkeyTraceControl.cpp` manages Event Tracing for Windows (ETW) sessions.
-  `Decode-MozkeyTrace.cpp` converts ETL traces to CSV and contains the decoder self-tests.
-  Both native helpers ship as `.exe` files in the repository root.
-- `Mozkey-v1.1.0-diagnostics.patch` instruments the upstream Mozkey text input processor.
-  `diagnostic-tip/` contains the x86 and x64 diagnostic DLLs.`captures/` holds local capture output.
-  See `README.md` for the Japanese capture and analysis instructions.
+- `Collect-MozkeyTrace.ps1` records captures, snapshots, and markers.
+  It loads the C# snapshot queries and hotkey listener from `interop/`.
+- `MozkeyTraceControl.cpp` manages Event Tracing for Windows (ETW) sessions.
+- `Decode-MozkeyTrace.cpp` converts ETL to CSV and contains decoder self-tests.
+- `Invoke-Mozkey472Emulation.ps1` runs the isolated test with
+  `Mozkey472Emulation.cpp`. All three native helpers ship as `.exe` files in the
+  repository root. WinAPI implementations and their C++ contracts are in
+  `interop/`.
+- `Mozkey-v1.1.0-diagnostics.patch` instruments the upstream input processor.
+  `diagnostic-tip/` contains the x86 and x64 diagnostic DLLs. `captures/` holds
+  local logs. See `README.md` for Japanese instructions.
 
 ## Build, Test, and Development Commands
 
@@ -16,14 +20,18 @@ From an x64 Visual Studio Developer Command Prompt,
 build the native helpers with the Windows SDK:
 
 ```bat
-cl /nologo /std:c++23 /utf-8 /EHsc Decode-MozkeyTrace.cpp advapi32.lib
-cl /nologo /std:c++23 /utf-8 /EHsc MozkeyTraceControl.cpp advapi32.lib
+cl /nologo /std:c++23 /utf-8 /EHsc Decode-MozkeyTrace.cpp interop\EtwTraceReader.cpp advapi32.lib
+cl /nologo /std:c++23 /utf-8 /EHsc MozkeyTraceControl.cpp interop\EtwTraceSession.cpp advapi32.lib
+cl /nologo /std:c++23 /utf-8 /EHsc /MT /W4 Mozkey472Emulation.cpp interop\TsfEmulation.cpp /link ole32.lib oleaut32.lib user32.lib uuid.lib dbghelp.lib
 ```
+
+clangd reads the C++ standard from `compile_flags.txt`. `mise.toml` selects
+LLVM for environments that use mise.
 
 Start a 20-minute recording with
 
 ```powershell
-powershell.exe -NoProfile -File .\Collect-MozkeyTrace.ps1 -Action Record -Minutes 20
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
 ```
 
 Use an elevated shell for ETW or add `-SnapshotsOnly` for a snapshot-only run.
@@ -35,27 +43,39 @@ then follow the dependency and Bazel build steps in `README.md`.
 
 ## Coding Style & Naming Conventions
 
-Follow `.editorconfig` for tabs in `.cpp`, two-space indentation elsewhere, UTF-8, CRLF for PowerShell, and LF elsewhere.
-Match existing PowerShell `Verb-Noun` helpers such as `Get-CurrentCapture`, C++ `PascalCase` functions such as `ReadMozkeyPayload`, and `k`-prefixed constants.
+Follow `.editorconfig`. C++ uses tabs with a width of four. The default is
+two-space indentation, UTF-8, and LF. PowerShell uses UTF-8 with a BOM and CRLF
+so Windows PowerShell 5.1 reads the Japanese text correctly.
+Use PowerShell `Verb-Noun` names, C++ `PascalCase` function names, and
+`k`-prefixed C++ constants.
+
+Always brace C++ `if`, `for`, and `while` bodies. Name compound conditions
+for what they check. Prefer brace initialization with a space before the
+opening brace and use C++23 standard library features where they simplify code.
+Keep WinAPI calls behind contracts that use no Windows SDK types.
 
 ## Testing Guidelines
 
 Run `.\Decode-MozkeyTrace.exe --self-test` for payload parsing,
 Windows event allowlists, and UTC timestamps.
 Add decoder regression cases to `SelfTest()` in `Decode-MozkeyTrace.cpp`.
-For capture changes, use empty text fields to compare Alt+backtick and both IME icon clicks before lock and after unlock,
-then repeat in Notepad. Check `marks-*.json` and, for ETW runs, `events.csv`.
+For capture changes, use the same empty text field before lock and after
+unlock. Check Alt+backtick, both IME button clicks, and hover. Repeat in Notepad
+after the first capture. Check `marks-*.json` and, for ETW runs, `events.csv`.
 
 Run:
 
 ```powershell
-powershell.exe -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-CollectMozkeyTrace.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps1
 ```
 
-for capture and recovery tests with a fake ETW controller.
+The capture tests use a fake ETW controller. Add `-NativeHotkeys` to the
+first command to test registration and release on the Windows desktop.
 
 ## Commit & Pull Request Guidelines
 
-Git history contains only `first commit`. Use a short imperative subject.
-In pull requests, summarize diagnostic changes, link Mozkey issue #472 when relevant, and report the checks you ran.
-Keep raw captures local and preserve metadata-only logging and secure-input suppression.
+Use a short imperative commit subject. In pull requests, summarize diagnostic
+changes, link Mozkey issue #472 when relevant, and report the checks you ran.
+Keep raw captures local and preserve metadata-only logging and secure-input
+suppression.

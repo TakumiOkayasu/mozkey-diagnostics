@@ -1,4 +1,4 @@
-param(
+﻿param(
   [ValidateSet('start', 'stop')]
   [string] $Command,
   [string] $Session,
@@ -6,6 +6,7 @@ param(
 )
 
 # The test invokes this in the same PowerShell session and supplies its state.
+if (-not $Session) { throw 'The collector did not supply an ETW session name.' }
 $fakeControllerCalls.Add($Command)
 
 switch ($Command) {
