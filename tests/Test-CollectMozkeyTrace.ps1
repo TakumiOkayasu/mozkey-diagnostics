@@ -1,63 +1,78 @@
+﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '',
+  Justification = 'The imported collector functions and fake controller read test fixtures in their caller scope.')]
+param([switch] $NativeHotkeys)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Load the collection functions without dispatching a command or calling Win32.
 $collector = Join-Path $PSScriptRoot '../Collect-MozkeyTrace.ps1'
-$tokens = $null
-$parseErrors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($collector, [ref] $tokens, [ref] $parseErrors)
-if ($parseErrors) { throw ($parseErrors | Out-String) }
-foreach ($definition in $ast.EndBlock.Statements) {
-  if ($definition -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
-    . ([scriptblock]::Create($definition.Extent.Text))
-  }
-}
+$ast = . (Join-Path $PSScriptRoot 'Import-TestScriptFunctions.ps1') $collector
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($root)
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($testRoot)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $controller = Join-Path $PSScriptRoot 'fixtures/Fake-MozkeyTraceControl.ps1'
-$decoder = Join-Path $root 'decoder.exe'
+$decoder = Join-Path $testRoot 'decoder.exe'
 [IO.File]::WriteAllText($decoder, '')
 
 $fakeControllerCalls = [Collections.Generic.List[string]]::new()
 $exported = [Collections.Generic.List[string]]::new()
 $failures = [Collections.Generic.List[string]]::new()
-$fakeStopCode = 0
 $clock = [uint64] 0
-function Initialize-NativeQueries {}
+function Initialize-SnapshotQuery {}
 function Get-ActiveTime { $script:clock += 600000001; return $script:clock }
-function Run-Case($Name, [scriptblock] $Test) {
+function Invoke-TestCase($Name, [scriptblock] $Test) {
+  $captureRoot = Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($captureRoot)
+  $currentFile = Join-Path $captureRoot 'current.txt'
+  $fakeStopCode = 0
   $fakeControllerCalls.Clear()
+  $exported.Clear()
   try {
     & $Test
-    Write-Host "PASS $Name"
+    Write-Information -InformationAction Continue "PASS $Name"
   } catch {
     $failures.Add($Name)
-    Write-Host "FAIL $Name - $($_.Exception.Message)"
+    Write-Information -InformationAction Continue "FAIL $Name - $($_.Exception.Message)"
+    Write-Information -InformationAction Continue $_.ScriptStackTrace
   }
 }
 function Assert-True($Condition, $Message) {
   if (-not $Condition) { throw $Message }
 }
-function New-Fixture($Name, $StartLog) {
-  $path = Join-Path $root $Name
-  [void][IO.Directory]::CreateDirectory($path)
-  [IO.File]::WriteAllText((Join-Path $path 'etw-starting.txt'), 'fixture')
-  [IO.File]::WriteAllText((Join-Path $path 'events.etl'), 'fixture')
+function Initialize-TraceFixture($StartLog) {
+  [IO.File]::WriteAllText((Join-Path $captureRoot 'etw-starting.txt'), 'fixture')
+  [IO.File]::WriteAllText((Join-Path $captureRoot 'events.etl'), 'fixture')
   if ($null -ne $StartLog) {
-    [IO.File]::WriteAllText((Join-Path $path 'etw-start.txt'), $StartLog)
+    [IO.File]::WriteAllText((Join-Path $captureRoot 'etw-start.txt'), $StartLog)
   }
-  return [pscustomobject]@{ Path = $path; Manifest = @{ Session = 'fixture' } }
+  return [pscustomobject]@{ Path = $captureRoot; Manifest = @{ Session = 'fixture' } }
+}
+
+function Get-ObservationIndex($Path) {
+  $marks = @{}
+  foreach ($file in (Get-ChildItem -LiteralPath $Path -Filter 'marks-*.json')) {
+    $mark = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+    $marks[$mark.Step] = $mark
+  }
+  return $marks
 }
 
 try {
   # Converter failure must preserve the original artifact and withhold CSV.
-  Run-Case 'failed decode never publishes a CSV' {
-    $fixture = New-Fixture 'decode-failure' $null
+  Invoke-TestCase 'failed decode never publishes a CSV' {
+    $fixture = Initialize-TraceFixture $null
     function Start-Process {
+      [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '',
+        Justification = 'This local mock keeps the failure test from starting the converter.')]
+      [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'This local mock writes only the test fixture files.')]
       param($FilePath, $ArgumentList, $WindowStyle, $RedirectStandardOutput,
             $RedirectStandardError, [switch] $PassThru, [switch] $Wait)
+      $rawTrace = Join-Path $fixture.Path 'events.etl'
+      Assert-True ($FilePath -eq $decoder -and $ArgumentList -eq ('"{0}"' -f $rawTrace)) 'The decoder received an unexpected command line.'
+      Assert-True ($WindowStyle -eq 'Hidden' -and $PassThru -and $Wait) 'The decoder must run hidden and finish before publishing CSV.'
       [IO.File]::WriteAllText($RedirectStandardOutput, "utc,pid,timestamp")
       [IO.File]::WriteAllText($RedirectStandardError, "failure")
       return [pscustomobject]@{ ExitCode = 1 }
@@ -68,58 +83,50 @@ try {
   }
   function Export-Trace($Path) { $exported.Add($Path) }
 
-  Run-Case 'partial provider enable is visible and keeps the recording' {
-    $captureRoot = Join-Path $root 'partial-provider'
-    [void][IO.Directory]::CreateDirectory($captureRoot)
-    $currentFile = Join-Path $captureRoot 'current.txt'
-    $SnapshotsOnly = $false
-    $Minutes = 1
-    $output = @(Start-Recording 3>&1)
+  Invoke-TestCase 'partial provider enable is visible and keeps the recording' {
+    $output = @(Invoke-Recording -Minutes 1 3>&1)
     Assert-True (($output -join ' ') -match 'windows_tsf_enable') 'The failed provider was not reported to the operator.'
     $capture = Get-CurrentCapture
     Assert-True ($exported.Contains($capture.Path)) 'The partially armed session was not exported.'
   }
-  Run-Case 'truncated start log still stops and exports the trace' {
-    $fixture = New-Fixture 'truncated-start' 'mozkey_enable=0'
+  Invoke-TestCase 'truncated start log still stops and exports the trace' {
+    $fixture = Initialize-TraceFixture 'mozkey_enable=0'
     Complete-Capture $fixture
     Assert-True ($fakeControllerCalls -contains 'stop') 'No stop was attempted after the incomplete launch.'
     Assert-True ($exported.Contains($fixture.Path)) 'The trace was not exported.'
   }
-  Run-Case 'stop with unavailable counters still exports' {
-    $fixture = New-Fixture 'stop-more-data' 'start_status=0'
+  Invoke-TestCase 'stop with unavailable counters still exports' {
+    $fixture = Initialize-TraceFixture 'start_status=0'
     $fakeStopCode = 234
     Complete-Capture $fixture 3>$null
     Assert-True ($exported.Contains($fixture.Path)) 'STOP ended the session but did not export.'
   }
-  Run-Case 'already stopped after interrupted start still exports' {
-    $fixture = New-Fixture 'interrupted-start' $null
+  Invoke-TestCase 'already stopped after interrupted start still exports' {
+    $fixture = Initialize-TraceFixture $null
     $fakeStopCode = 4201
     Complete-Capture $fixture 3>$null
     Assert-True ($exported.Contains($fixture.Path)) 'The existing ETL was not exported.'
   }
-  Run-Case 'stop retry preserves the final loss counters' {
-    $fixture = New-Fixture 'stop-retry' 'start_status=0'
+  Invoke-TestCase 'stop retry preserves the final loss counters' {
+    $fixture = Initialize-TraceFixture 'start_status=0'
     $fakeStopCode = 4201
     $stopLog = Join-Path $fixture.Path 'etw-stop.txt'
     [IO.File]::WriteAllLines($stopLog, @('control_status=0', 'events_lost=3', 'log_buffers_lost=2'))
     Complete-Capture $fixture
     Assert-True ((Get-Content $stopLog) -contains 'events_lost=3') 'Retry erased an earlier STOP result.'
   }
-  Run-Case 'unconfirmed stop leaves the capture recoverable and exits in error' {
-    $fixture = New-Fixture 'stop-denied' 'start_status=0'
+  Invoke-TestCase 'unconfirmed stop leaves the capture recoverable and exits in error' {
+    $fixture = Initialize-TraceFixture 'start_status=0'
     $fakeStopCode = 5
     $failed = $false
     try { Complete-Capture $fixture 3>$null } catch { $failed = $true }
     Assert-True ($failed -and -not (Test-Path (Join-Path $fixture.Path 'complete.txt'))) 'Stop failure was reported as completion.'
     Assert-True (-not $exported.Contains($fixture.Path)) 'Decoded an ETL before recovering STOP.'
   }
-  Run-Case 'failed foreground sampling preserves the operation and its UTC time' {
-    function Initialize-NativeQueries { throw 'fixture snapshot failure' }
+  Invoke-TestCase 'failed foreground sampling preserves the operation and its UTC time' {
     function Get-ForegroundSnapshot { throw 'fixture snapshot failure' }
-    $Action = 'Mark'
-    $ObservedAt = '2026-12-02T13:44:30+09:00'
-    [void](Write-CaptureObservation $root 'stuck-alt' 'Fails' 0 3>$null)
-    $files = @(Get-ChildItem $root -Filter 'marks-*.json')
+    [void](Write-CaptureObservation $captureRoot 'stuck-alt' 'Fails' 0 -ObservedAt '2026-12-02T13:44:30+09:00' 3>$null)
+    $files = @(Get-ChildItem $captureRoot -Filter 'marks-*.json')
     Assert-True ($files.Count -eq 1) 'The observation marker was not saved.'
     $file = $files[0]
     $json = Get-Content -LiteralPath $file.FullName -Raw
@@ -128,27 +135,17 @@ try {
     Assert-True ($json -match '"OperationUtc"\s*:\s*"2026-12-02T04:44:30\.0000000\+00:00"') 'The observation offset was not normalized.'
     Assert-True ($null -eq $record.SnapshotUtc -and $record.SnapshotStatus -eq 'Unavailable') 'Sampling failure is not distinguishable.'
   }
-  Run-Case 'successful snapshot augments the saved marker' {
+  Invoke-TestCase 'successful snapshot augments the saved marker' {
     function Get-ForegroundSnapshot {
       return [ordered]@{ SnapshotUtc = '2026-12-02T04:45:00.0000000+00:00'; FocusPresent = $true }
     }
-    $Action = 'Snapshot'
-    $ObservedAt = ''
-    $file = Write-CaptureObservation $root 'standalone' 'Observed' 0
+    $file = Write-CaptureObservation $captureRoot 'standalone' 'Observed' 0 -Standalone
+    Assert-True ((Split-Path -Leaf $file) -like 'snapshot-*.json') 'A standalone snapshot used the marker filename.'
     $record = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
     Assert-True ($record.SnapshotStatus -eq 'Captured' -and $record.FocusPresent) 'The marker was not updated.'
     Assert-True ($null -eq $record.OperationUtc) 'A missing operation time must stay unknown.'
   }
-  Run-Case 'guided mode records all three phases and stops the trace from one invocation' {
-    $captureRoot = Join-Path $root 'guided'
-    [void][IO.Directory]::CreateDirectory($captureRoot)
-    $currentFile = Join-Path $captureRoot 'current.txt'
-    $Action = 'Guided'
-    $ObservedAt = ''
-    $SnapshotsOnly = $false
-    $Minutes = 120
-    $DelaySeconds = 0
-    $fakeStopCode = 0
+  Invoke-TestCase 'guided mode records all three phases and stops the trace from one invocation' {
     $keys = [Collections.Generic.Queue[string]]::new()
     foreach ($key in @('b', 'y', 'y', 'y', 's', 'n', 'u', 'n', 'n', 'y', 'y', 'y', 'q')) {
       $keys.Enqueue($key)
@@ -167,18 +164,14 @@ try {
       return [ordered]@{ FocusPresent = $true }
     }
 
-    [void](Start-Recording -Guided 3>$null)
+    [void](Invoke-Recording -Minutes 120 -Guided -SnapshotDelay 0 3>$null)
     Assert-True ($keys.Count -eq 0) 'Not all guided answers were processed.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Guided did not start and stop ETW once.'
     $capture = Get-CurrentCapture
     Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Guided did not finalize.'
     Assert-True ($exported.Contains($capture.Path)) 'Guided did not export the trace.'
 
-    $marks = @{}
-    foreach ($file in (Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json')) {
-      $mark = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-      $marks[$mark.Step] = $mark
-    }
+    $marks = Get-ObservationIndex $capture.Path
     foreach ($phase in @('baseline', 'stuck', 'notepad')) {
       Assert-True ($marks["$phase-after"].SnapshotStatus -eq 'Captured') "Missing $phase snapshot."
     }
@@ -191,18 +184,126 @@ try {
     Assert-True ($null -eq $marks['stuck-alt'].OperationUtc) 'Guided invented an operation time.'
   }
 
-  Run-Case 'guided key and snapshot waits respect an external stop or timeout' {
+  Invoke-TestCase 'guided key and snapshot waits respect an external stop or timeout' {
     function Get-ActiveTime { return [uint64] 100 }
-    $request = Join-Path $root 'guided.stop'
+    $request = Join-Path $captureRoot 'guided.stop'
     [IO.File]::WriteAllText($request, '')
     Assert-True ($null -eq (Read-GuidedKey 'stop test' @('q') 101 $request)) 'Key wait ignored STOP.'
     Assert-True (-not (Wait-GuidedSnapshot 101 $request 10)) 'Snapshot wait ignored STOP.'
-    $request = Join-Path $root 'not-requested.stop'
+    $request = Join-Path $captureRoot 'not-requested.stop'
     Assert-True ($null -eq (Read-GuidedKey 'timeout test' @('q') 100 $request)) 'Key wait ignored its deadline.'
     Assert-True (-not (Wait-GuidedSnapshot 100 $request 10)) 'Snapshot wait ignored its deadline.'
   }
 
+  Invoke-TestCase 'focus-safe keys save operator outcomes and immediately sample the foreground' {
+    $started = [DateTimeOffset]::Parse('2026-12-02T04:50:00Z')
+    $keys = [pscustomobject]@{
+      Queue = [Collections.Generic.Queue[object]]::new()
+      Disposed = $false
+    }
+    foreach ($number in @(8, 9, 10, 11)) {
+      $keys.Queue.Enqueue([pscustomobject]@{ Number = $number; ReceivedAt = $started.AddSeconds($number) })
+    }
+    $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { $this.Queue.Dequeue() }
+    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
+    function Register-CaptureHotkeyListener { return $keys }
+    function Get-ActiveTime { return [uint64] 100 }
+    function Send-FocusSafeAcknowledgement {}
+    function Start-Sleep {
+      [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '',
+        Justification = 'This local mock fails the test immediately if the recording tries to wait.')]
+      [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'This local mock throws without sleeping.')]
+      param()
+
+      throw 'An unexpected wait interrupted focus-safe recording.'
+    }
+    function Get-ForegroundSnapshot($WaitSeconds) {
+      Assert-True ($WaitSeconds -eq 0) 'Focus-safe sampling had a delay.'
+      $capture = Get-CurrentCapture
+      $pending = @(Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json' |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json } |
+        Where-Object SnapshotStatus -eq 'Pending')
+      Assert-True ($pending.Count -eq 1) 'The operator result was not saved before sampling.'
+      if ($pending[0].Step -eq 'unlock-no-symptom') { throw 'fake snapshot failure' }
+      return [ordered]@{
+        SnapshotUtc = '2026-12-02T04:50:11.0000000+00:00'
+        FocusPresent = $true
+      }
+    }
+
+    [void](Invoke-Recording -Minutes 120 -FocusSafe 3>$null)
+    Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'Keys were not processed and released.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Focus-safe recording did not finalize ETW.'
+    $capture = Get-CurrentCapture
+    Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Focus-safe recording did not finish.'
+    $marks = Get-ObservationIndex $capture.Path
+    Assert-True ($marks.Count -eq 3) 'Expected baseline and both separately observed unlock outcomes.'
+    Assert-True ($marks['baseline-after'].SnapshotStatus -eq 'Captured') 'Baseline snapshot was missing.'
+    $symptom = $marks['unlock-symptom']
+    Assert-True ($symptom.OperatorResult -eq 'SymptomConfirmed') 'The symptom was not reported.'
+    Assert-True ($symptom.MarkerUtc -eq $started.AddSeconds(9).ToString('o')) 'Hotkey UTC time was not preserved.'
+    Assert-True ($null -eq $symptom.OperationUtc) 'The hotkey time was mislabeled as the operation time.'
+    Assert-True ($symptom.SnapshotStatus -eq 'Captured' -and $symptom.FocusPresent) 'The foreground metadata was missing.'
+    $noSymptom = $marks['unlock-no-symptom']
+    Assert-True ($noSymptom.OperatorResult -eq 'SymptomNotObserved') 'The completed negative observation was lost.'
+    Assert-True ($noSymptom.SnapshotStatus -eq 'Unavailable') 'Unavailable metadata was not identified.'
+  }
+
+  Invoke-TestCase 'a hotkey registration error aborts before opening a recording' {
+    function Register-CaptureHotkeyListener { throw 'fake registration failure' }
+    $failure = $null
+    try { Invoke-Recording -Minutes 1 -FocusSafe } catch { $failure = $_ }
+    Assert-True ($failure -and $failure.Exception.Message -eq 'fake registration failure') 'The registration error was hidden.'
+    Assert-True ($fakeControllerCalls.Count -eq 0) 'ETW started without hotkeys.'
+    Assert-True (-not (Test-Path -LiteralPath $currentFile)) 'A capture was published without hotkeys.'
+  }
+
+  Invoke-TestCase 'a focus-safe recording stopped without a result does not record a negative observation' {
+    $keys = [pscustomobject]@{ Disposed = $false }
+    $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { throw 'The deadline was ignored.' }
+    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
+    function Register-CaptureHotkeyListener { return $keys }
+    [void](Invoke-Recording -Minutes 1 -SnapshotsOnly -FocusSafe 3>$null)
+    $capture = Get-CurrentCapture
+    Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Timeout did not finish.'
+    Assert-True (@(Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json').Count -eq 0) 'An outcome was inferred from timeout.'
+  }
+
+  if ($NativeHotkeys) {
+    Invoke-TestCase 'the Windows interop loads and releases the registered hotkeys' {
+      $interopSourceRoot = Join-Path (Split-Path -Parent $collector) 'interop'
+      $loaders = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+          $_.Name -in @('Initialize-SnapshotQuery', 'Register-CaptureHotkeyListener')
+      } | ForEach-Object { $_.Extent.Text })
+      $job = Start-Job -ScriptBlock {
+        $ErrorActionPreference = 'Stop'
+        $interopRoot = $using:interopSourceRoot
+        foreach ($loader in $using:loaders) {
+          . ([scriptblock]::Create($loader))
+        }
+        Initialize-SnapshotQuery
+        [uint64] $time = 0
+        if (-not [Mozkey472Snapshot]::QueryUnbiasedInterruptTime([ref] $time)) {
+          throw 'The native snapshot clock could not be read.'
+        }
+        for ($run = 0; $run -lt 2; ++$run) {
+          $listener = Register-CaptureHotkeyListener
+          $listener.Dispose()
+        }
+      }
+      try {
+        Assert-True ($null -ne (Wait-Job $job -Timeout 15)) 'The Windows listener did not exit.'
+        Receive-Job $job
+        Assert-True ($job.State -eq 'Completed') 'The Windows listener did not release its shortcuts.'
+      } finally {
+        Remove-Job $job -Force
+      }
+    }
+  }
+
   if ($failures.Count) { exit 1 }
 } finally {
-  Remove-Item -LiteralPath $root -Recurse -Force
+  Remove-Item -LiteralPath $testRoot -Recurse -Force
 }
