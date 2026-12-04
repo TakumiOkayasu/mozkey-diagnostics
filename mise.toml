@@ -1,0 +1,2 @@
+[tools]
+"github:llvm/llvm-project" = "23.1.6"
