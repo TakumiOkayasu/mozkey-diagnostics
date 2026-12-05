@@ -8,6 +8,16 @@ indent_size = 2
 insert_final_newline = true
 trim_trailing_whitespace = true
 
+[*.cs]
+indent_size = 4
+csharp_new_line_before_open_brace = all
+csharp_preserve_single_line_blocks = false
+csharp_preserve_single_line_statements = false
+csharp_prefer_braces = true
+dotnet_diagnostic.IDE0011.severity = error
+dotnet_diagnostic.IDE0055.severity = suggestion
+dotnet_diagnostic.CA5392.severity = suggestion
+
 [*.{cpp,hpp,cc}]
 indent_style = tab
 indent_size = 4

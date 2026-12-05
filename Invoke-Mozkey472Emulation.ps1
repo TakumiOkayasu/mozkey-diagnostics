@@ -1,4 +1,6 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.0
+
+[CmdletBinding()]
 param(
   [string] $TipDll,
   [switch] $ExpectFixed
@@ -166,7 +168,7 @@ try {
   Write-EmulationNotice "保存先 $logDir"
   Write-EmulationNotice '隔離プロセスで TSF のフォーカス復帰を試します。テスト中はキーボードやマウスの操作を控えてください。'
   Write-EmulationNotice 'ツールチップとメニューの表示は、実際にロックを解除してから確認してください。'
-  if (-not [Environment]::Is64BitProcess) { throw '64 ビットの Windows PowerShell で実行してください。' }
+  if (-not [Environment]::Is64BitProcess) { throw '64 ビット版の PowerShell 7 以降で実行してください。' }
 
   if (-not $TipDll) { $TipDll = Join-Path $PSScriptRoot 'diagnostic-tip\mozc_tip64.dll' }
   $probe = Join-Path $PSScriptRoot 'Mozkey472Emulation.exe'
