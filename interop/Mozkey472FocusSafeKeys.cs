@@ -1,9 +1,14 @@
+#nullable enable
+
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
+[SuppressMessage("Design", "CA1050:Declare types in namespaces", Justification = "PowerShell resolves this Add-Type class by its existing global name.")]
 public sealed class Mozkey472FocusSafeKeys : IDisposable
 {
     // Private message for this worker thread.
@@ -23,6 +28,7 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
         public uint Time;
         public int X;
         public int Y;
+        // Keep space for the reserved lPrivate field documented by Microsoft Learn.
         public uint Private;
     }
 
@@ -47,27 +53,38 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
         }
     }
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
 
-    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnregisterHotKey(IntPtr window, int id);
 
-    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PeekMessageW(out Message message, IntPtr window, uint min, uint max, uint remove);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    // GetMessageW also returns -1 on failure.
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int GetMessageW(out Message message, IntPtr window, uint min, uint max);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostThreadMessageW(uint thread, uint message, UIntPtr wParam, IntPtr lParam);
 
-    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern uint GetCurrentThreadId();
 
     private readonly Thread worker;
     private readonly ConcurrentQueue<Press> queue;
-    private volatile Exception error;
+    private volatile Exception? error;
     private uint threadId;
 
     public Mozkey472FocusSafeKeys(int[] numbers)
@@ -94,7 +111,12 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
             {
                 if (!RegisterHotKey(IntPtr.Zero, number, Modifiers, VkF1 + (uint)number - 1))
                 {
-                    throw new InvalidOperationException(string.Format("Ctrl+Shift+F{0} を登録できませんでした（Windows エラー {1}）。同じショートカットを使うアプリを閉じて、採取をやり直してください。", number, Marshal.GetLastWin32Error()));
+                    int win32Error = Marshal.GetLastWin32Error();
+                    throw new InvalidOperationException(string.Format(
+                        CultureInfo.CurrentCulture,
+                        "Ctrl+Shift+F{0} を登録できませんでした（Windows エラー {1}）。同じショートカットを使うアプリを閉じて、採取をやり直してください。",
+                        number,
+                        win32Error));
                 }
                 ++registered;
             }
@@ -131,23 +153,23 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
                 UnregisterHotKey(IntPtr.Zero, numbers[i]);
             }
 
-            if (error != null)
+            if (error is Exception startupError)
             {
-                ready.TrySetException(error);
+                ready.TrySetException(startupError);
             }
         }
     }
 
-    public Press Read()
+    public Press? Read()
     {
-        if (queue.TryDequeue(out Press press))
+        if (queue.TryDequeue(out Press? press))
         {
             return press;
         }
 
-        if (error != null)
+        if (error is Exception listenerError)
         {
-            throw error;
+            throw listenerError;
         }
 
         return null;
