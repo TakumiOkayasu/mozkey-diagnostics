@@ -1,4 +1,6 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.0
+
+[CmdletBinding()]
 param(
   [Parameter(Mandatory)]
   [ValidateSet('Record', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]

@@ -28,10 +28,22 @@ cl /nologo /std:c++23 /utf-8 /EHsc /MT /W4 Mozkey472Emulation.cpp interop\TsfEmu
 clangd reads the C++ standard from `compile_flags.txt`. `mise.toml` selects
 LLVM for environments that use mise.
 
-Start a 20-minute recording with
+For C# checks, run `mise install dotnet` once. From the repository root, run:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
+mise exec dotnet -- dotnet build interop/Interop.Analysis.csproj
+mise exec dotnet -- dotnet format whitespace interop --folder --exclude bin obj --verify-no-changes
+```
+
+Omit `--verify-no-changes` to apply formatting. Open the repository in Zed
+with the C# extension and the mise SDK on `PATH` for Roslyn diagnostics.
+The analysis project targets C# 8.0 and .NET Standard 2.1 for the PowerShell
+7.0 baseline. At runtime, `Add-Type -LiteralPath` loads each C# source separately.
+
+Start a 20-minute recording on Windows with PowerShell 7 or later:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
 ```
 
 Use an elevated shell for ETW or add `-SnapshotsOnly` for a snapshot-only run.
@@ -44,8 +56,8 @@ then follow the dependency and Bazel build steps in `README.md`.
 ## Coding Style & Naming Conventions
 
 Follow `.editorconfig`. C++ uses tabs with a width of four. The default is
-two-space indentation, UTF-8, and LF. PowerShell uses UTF-8 with a BOM and CRLF
-so Windows PowerShell 5.1 reads the Japanese text correctly.
+two-space indentation, UTF-8, and LF. Use Allman braces for multiline C# blocks.
+PowerShell uses UTF-8 with a BOM and CRLF.
 Use PowerShell `Verb-Noun` names, C++ `PascalCase` function names, and
 `k`-prefixed C++ constants.
 
@@ -66,8 +78,8 @@ after the first capture. Check `marks-*.json` and, for ETW runs, `events.csv`.
 Run:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-CollectMozkeyTrace.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-CollectMozkeyTrace.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps1
 ```
 
 The capture tests use a fake ETW controller. Add `-NativeHotkeys` to the

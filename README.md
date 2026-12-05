@@ -2,7 +2,7 @@
 
 ## PowerShell を開く
 
-スタートメニューから Windows PowerShell を開き、次の1行を貼り付けて `Enter` を押します。
+Windows で PowerShell 7 以降 (`pwsh`) を開き、次の1行を貼り付けて `Enter` を押してください。
 別の場所に展開した場合は、引用符の中のパスを書き換えてください。
 
 ```powershell
@@ -12,11 +12,11 @@ Set-Location -LiteralPath 'C:\prog\mozkey-diagnostics'
 ## 隔離テストを実行する
 
 x64 版 Windows に日本語キーボードを追加し、Mozkey をインストールします。
-サインイン中のユーザーが入力方法に Mozkey を選べることを確かめ、64 ビットの Windows PowerShell で次の1行を実行してください。
+サインイン中のユーザーが入力方法に Mozkey を選べることを確かめ、64 ビット版の PowerShell で次の1行を実行してください。
 管理者権限は不要です。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-Mozkey472Emulation.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Invoke-Mozkey472Emulation.ps1
 ```
 
 テストは付属の x64 診断用 DLL を別プロセスに読み込み、元の入力コンテキストに戻った状態を模擬します。
@@ -41,18 +41,18 @@ Alt＋バッククォートと IME ボタンの左クリックで入力が切り
 
 採取に必要な `interop` フォルダーは `Collect-MozkeyTrace.ps1` と同じ場所に置いてください。
 
-Windows のイベント（ETW）を採るには、Windows PowerShell を「管理者として実行」で開きます。
+Windows のイベント（ETW）を採るには、PowerShell を「管理者として実行」で開きます。
 [作業フォルダーに移動](#powershell-を開く)して、次の1行を実行してください。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
 ```
 
-管理者権限がなければ、通常の Windows PowerShell で次の1行を実行してください。
+管理者権限がなければ、通常の PowerShell で次の1行を実行してください。
 操作結果と、その時点で入力を受けていたアプリなどの状態（スナップショット）を保存します。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -SnapshotsOnly -Minutes 20
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -SnapshotsOnly -Minutes 20
 ```
 
 画面に出た保存先を控え、採取キーの案内が出たら対象アプリに移ります。
@@ -102,18 +102,18 @@ IME の選び直し、再ロック、アプリの再起動は、解除後の結�
 `Ctrl`＋`Shift`＋`F11` で採取を止めます。
 完了の表示を待ち、エクスプローラーで保存先の `captures\capture-*` を開いてください。
 
-停止キーが効かなければ、観察を終えてから別の Windows PowerShell を開きます。
+停止キーが効かなければ、観察を終えてから別の PowerShell を開きます。
 ETW を使った場合は管理者として開いてください。
 [作業フォルダーに移動](#powershell-を開く)し、次の1行を実行します。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Stop
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Stop
 ```
 
 保存先をもう一度表示するには、次の1行を実行します。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Status
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Status
 ```
 
 ### 結果と採取状況を確認する
