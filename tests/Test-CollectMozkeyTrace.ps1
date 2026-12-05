@@ -68,6 +68,74 @@ try {
     }
   }
 
+  # The production Add-Type calls must retain the same layouts on 32-bit and 64-bit hosts.
+  Invoke-TestCase 'the interop buffers retain the Win32 field layout' {
+    $index = if ([IntPtr]::Size -eq 8) { 1 } else { 0 }
+    $layouts = @(
+      @{
+        Type = [Mozkey472FocusSafeKeys].GetNestedType('Message', [Reflection.BindingFlags]::NonPublic)
+        Size = 32, 48
+        Offsets = @{
+          Window = 0, 0
+          Id = 4, 8
+          WParam = 8, 16
+          LParam = 12, 24
+          Time = 16, 32
+          X = 20, 36
+          Y = 24, 40
+          Private = 28, 44
+        }
+      }
+      @{
+        Type = [Mozkey472Snapshot+GuiThreadInfo]
+        Size = 48, 72
+        Offsets = @{
+          Size = 0, 0
+          Flags = 4, 4
+          Active = 8, 8
+          Focus = 12, 16
+          Capture = 16, 24
+          MenuOwner = 20, 32
+          MoveSize = 24, 40
+          Caret = 28, 48
+          Left = 32, 56
+          Top = 36, 60
+          Right = 40, 64
+          Bottom = 44, 68
+        }
+      }
+    )
+    foreach ($layout in $layouts) {
+      $type = $layout.Type
+      $size = [Runtime.InteropServices.Marshal]::SizeOf([type] $type)
+      Assert-True ($size -eq $layout.Size[$index]) "$($type.Name) has unexpected size $size."
+      foreach ($field in $layout.Offsets.Keys) {
+        $offset = [Runtime.InteropServices.Marshal]::OffsetOf($type, $field).ToInt32()
+        Assert-True ($offset -eq $layout.Offsets[$field][$index]) "$($type.Name).$field has unexpected offset $offset."
+      }
+    }
+  }
+
+  # Validate the actual declarations loaded separately by PowerShell.
+  Invoke-TestCase 'P/Invoke uses system DLLs and exact Win32 entry points' {
+    $flags = [Reflection.BindingFlags] 'Static, Public, NonPublic, DeclaredOnly'
+    foreach ($interop in @([Mozkey472Snapshot], [Mozkey472FocusSafeKeys])) {
+      $imports = @(foreach ($type in $interop.Assembly.GetTypes()) {
+        $type.GetMethods($flags) | Where-Object { $_.Attributes.HasFlag([Reflection.MethodAttributes]::PinvokeImpl) }
+      })
+      Assert-True ($imports.Count -gt 0) "No P/Invoke declarations were found for $($interop.Name)."
+      foreach ($method in $imports) {
+        $path = $method.GetCustomAttributes([Runtime.InteropServices.DefaultDllImportSearchPathsAttribute], $false)
+        $import = $method.GetCustomAttributes([Runtime.InteropServices.DllImportAttribute], $false)[0]
+        $isSystem32 = $path.Count -eq 1 -and $path[0].Paths -eq [Runtime.InteropServices.DllImportSearchPath]::System32
+        Assert-True $isSystem32 "$($method.Name) must search System32."
+        Assert-True ($import.ExactSpelling) "$($method.Name) must resolve its exact export name."
+      }
+    }
+    $getMessage = [Mozkey472FocusSafeKeys].GetMethod('GetMessageW', $flags)
+    Assert-True ($getMessage.ReturnType -eq [int]) 'GetMessageW must preserve the signed error result.'
+  }
+
   # Converter failure must preserve the original artifact and withhold CSV.
   Invoke-TestCase 'failed decode never publishes a CSV' {
     $fixture = Initialize-TraceFixture $null
@@ -295,9 +363,20 @@ try {
         if (-not [Mozkey472Snapshot]::QueryUnbiasedInterruptTime([ref] $time)) {
           throw 'The native snapshot clock could not be read.'
         }
+        # A GUITHREADINFO without cbSize must fail and expose the Win32 error to PowerShell.
+        $gui = [Mozkey472Snapshot+GuiThreadInfo]::new()
+        $guiRead = [Mozkey472Snapshot]::GetGUIThreadInfo(0, [ref] $gui)
+        $guiError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if ($guiRead -or $guiError -eq 0) {
+          throw 'The native snapshot query did not report the Win32 error.'
+        }
         for ($run = 0; $run -lt 2; ++$run) {
           $listener = Register-CaptureHotkeyListener
-          $listener.Dispose()
+          try {
+            if ($null -ne $listener.Read()) { throw 'The idle listener did not return null.' }
+          } finally {
+            $listener.Dispose()
+          }
         }
       }
       try {

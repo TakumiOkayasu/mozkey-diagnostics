@@ -15,8 +15,9 @@ csharp_preserve_single_line_blocks = false
 csharp_preserve_single_line_statements = false
 csharp_prefer_braces = true
 dotnet_diagnostic.IDE0011.severity = error
-dotnet_diagnostic.IDE0055.severity = suggestion
-dotnet_diagnostic.CA5392.severity = suggestion
+dotnet_diagnostic.IDE0055.severity = error
+dotnet_diagnostic.CA1401.severity = error
+dotnet_diagnostic.CA5392.severity = error
 
 [*.{cpp,hpp,cc}]
 indent_style = tab

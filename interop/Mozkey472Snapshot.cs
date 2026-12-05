@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
+[SuppressMessage("Design", "CA1050:Declare types in namespaces", Justification = "PowerShell resolves this Add-Type class by its existing global name.")]
 public static class Mozkey472Snapshot
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -20,18 +22,53 @@ public static class Mozkey472Snapshot
         public int Bottom;
     }
 
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetForegroundWindow();
+    public static IntPtr GetForegroundWindow()
+    {
+        return NativeMethods.GetForegroundWindow();
+    }
 
-    [DllImport("user32.dll")]
-    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    public static uint GetWindowThreadProcessId(IntPtr window, out uint process)
+    {
+        return NativeMethods.GetWindowThreadProcessId(window, out process);
+    }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    public static bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info)
+    {
+        return NativeMethods.GetGUIThreadInfo(thread, ref info);
+    }
 
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetKeyboardLayout(uint thread);
+    public static IntPtr GetKeyboardLayout(uint thread)
+    {
+        return NativeMethods.GetKeyboardLayout(thread);
+    }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool QueryUnbiasedInterruptTime(out ulong time);
+    public static bool QueryUnbiasedInterruptTime(out ulong time)
+    {
+        return NativeMethods.QueryUnbiasedInterruptTime(out time);
+    }
+
+    private static class NativeMethods
+    {
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true)]
+        internal static extern IntPtr GetForegroundWindow();
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true)]
+        internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true)]
+        internal static extern IntPtr GetKeyboardLayout(uint thread);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool QueryUnbiasedInterruptTime(out ulong time);
+    }
 }
