@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('Record', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
+  [ValidateSet('Record', 'Watch', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
   [string] $Action,
 
   [ValidateRange(1, 240)]
@@ -41,11 +41,11 @@ function Initialize-SnapshotQuery {
   Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472Snapshot.cs')
 }
 
-function Register-CaptureHotkeyListener {
+function Register-CaptureHotkeyListener([int[]] $Numbers = @(8, 9, 10, 11)) {
   if (-not ('Mozkey472FocusSafeKeys' -as [type])) {
     Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472FocusSafeKeys.cs')
   }
-  return [Mozkey472FocusSafeKeys]::new([int[]] (8, 9, 10, 11))
+  return [Mozkey472FocusSafeKeys]::new($Numbers)
 }
 
 function Write-TextFileAtomically($Path, $Content) {
@@ -193,11 +193,15 @@ function Get-ForegroundSnapshot($WaitSeconds) {
   }
 }
 
+function Format-JstTimestamp([DateTimeOffset] $Timestamp) {
+  return $Timestamp.ToOffset([TimeSpan]::FromHours(9)).ToString('o')
+}
+
 function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch] $ResultOnly,
     [DateTimeOffset] $MarkerUtc = [DateTimeOffset]::UtcNow, [switch] $Standalone, [string] $ObservedAt) {
-  $operationUtc = if ($ObservedAt) {
-    [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
-  } else { $null }
+  $operationTime = if ($ObservedAt) {
+    [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture)
+  }
   $heading = if ($Standalone) { 'snapshot' } else { 'marks' }
   $snapshotStatus = if ($ResultOnly) { 'NotRequested' } else { 'Pending' }
   $fileName = '{0}-{1}-{2}-{3}.json' -f $heading, $MarkerUtc.ToString('yyyyMMdd-HHmmssfff'),
@@ -205,8 +209,11 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
   $file = Join-Path $Path $fileName
   $observation = [ordered]@{
     MarkerUtc = $MarkerUtc.ToString('o')
-    OperationUtc = $operationUtc
+    MarkerJst = Format-JstTimestamp $MarkerUtc
+    OperationUtc = if ($null -ne $operationTime) { $operationTime.ToUniversalTime().ToString('o') }
+    OperationJst = if ($null -ne $operationTime) { Format-JstTimestamp $operationTime }
     SnapshotUtc = $null
+    SnapshotJst = $null
     SnapshotStatus = $snapshotStatus
     Step = $Label
     OperatorResult = $Outcome
@@ -223,6 +230,10 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
       foreach ($entry in $snapshot.GetEnumerator()) {
         $observation[$entry.Key] = $entry.Value
       }
+      if ($observation.SnapshotUtc) {
+        $snapshotTime = [DateTimeOffset]::Parse($observation.SnapshotUtc, [Globalization.CultureInfo]::InvariantCulture)
+        $observation.SnapshotJst = Format-JstTimestamp $snapshotTime
+      }
       $observation.SnapshotStatus = 'Captured'
       if ($snapshot['GuiFocusQuerySucceeded'] -eq $false -or $snapshot['ForegroundStableDuringRead'] -eq $false) {
         $warning = "入力先のウィンドウを確認できませんでした。操作結果と取れた情報は $file に保存しました。"
@@ -234,6 +245,31 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
   Write-Output $file
 }
 
+function Write-TraceCsvWithJst($Source, $Destination) {
+  $reader = [IO.File]::OpenText($Source)
+  try {
+    $header = $reader.ReadLine()
+    if (-not $header -or -not $header.StartsWith('utc,', [StringComparison]::Ordinal)) {
+      throw 'ETL の変換結果に utc 列がありません。'
+    }
+    $writer = [IO.StreamWriter]::new($Destination, $false, $utf8)
+    try {
+      $writer.WriteLine("$header,jst")
+      while ($null -ne ($line = $reader.ReadLine())) {
+        $comma = $line.IndexOf(',')
+        if ($comma -le 0) { throw 'ETL の変換結果に時刻がありません。' }
+        $eventTime = [DateTimeOffset]::ParseExact($line.Substring(0, $comma), "yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
+          [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
+        $writer.WriteLine("$line,$(Format-JstTimestamp $eventTime)")
+      }
+    } finally {
+      $writer.Dispose()
+    }
+  } finally {
+    $reader.Dispose()
+  }
+}
+
 function Export-Trace($Path) {
   $raw = Join-Path $Path 'events.etl'
   if (-not (Test-Path -LiteralPath $raw -PathType Leaf)) { return }
@@ -243,20 +279,22 @@ function Export-Trace($Path) {
   }
 
   $csvPath = Join-Path $Path 'events.csv'
+  $decoded = "$csvPath.decoded.tmp"
   $pending = "$csvPath.tmp"
   $reportPath = Join-Path $Path 'decoder.txt'
   try {
     # Use an OS process so stderr does not become PowerShell terminating errors.
     $process = Start-Process -FilePath $decoder -ArgumentList ('"{0}"' -f $raw) -WindowStyle Hidden `
-      -RedirectStandardOutput $pending -RedirectStandardError $reportPath -PassThru -Wait
+      -RedirectStandardOutput $decoded -RedirectStandardError $reportPath -PassThru -Wait
     if ($process.ExitCode -ne 0) {
       Write-Warning "ETL を変換できませんでした（終了コード $($process.ExitCode)）。events.etl は残っています。$reportPath を確認してください。"
       return
     }
+    Write-TraceCsvWithJst $decoded $pending
     Move-Item -LiteralPath $pending -Destination $csvPath -Force
     Write-Output $csvPath
   } finally {
-    Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $decoded, $pending -ErrorAction SilentlyContinue
   }
 }
 
@@ -285,7 +323,7 @@ function Open-EtwSession($Capture) {
   if ($unconfirmed.Count -gt 0) {
     Write-Warning "一部の ETW プロバイダーを有効にできませんでした（$($unconfirmed -join ', ')）。取れたイベントは保存します。詳細は etw-start.txt を確認してください。"
   } else {
-    Write-Information 'ETW を開始しました。ロック前にも操作を試し、採取後にそのイベントを確認してください。'
+    Write-Information 'ETW を開始しました。'
   }
 }
 
@@ -331,7 +369,7 @@ function Complete-Capture($Capture) {
 }
 
 function Test-RecordingActive($Deadline, $StopRequest) {
-  return (Get-ActiveTime) -lt $Deadline -and
+  return ($null -eq $Deadline -or (Get-ActiveTime) -lt $Deadline) -and
     -not (Test-Path -LiteralPath $StopRequest -PathType Leaf)
 }
 
@@ -395,6 +433,27 @@ function Send-FocusSafeAcknowledgement {
   catch { Write-Verbose '確認音を再生できませんでした。' }
 }
 
+function Wait-CaptureHotkey($Listener, $Deadline, $StopRequest) {
+  while (Test-RecordingActive $Deadline $StopRequest) {
+    $press = $Listener.Read()
+    if ($null -ne $press) { return $press }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
+function Invoke-SymptomRecording($Capture, $Listener, $Deadline, $StopRequest) {
+  Write-Information @'
+待機を開始しました。症状に気づいたら、入力欄を離れずに Ctrl+Shift+F9 を押してください。
+状態を記録したら採取を終了します。症状の記録を付けずに終えるには Ctrl+Shift+F11 を押してください。
+'@
+
+  $press = Wait-CaptureHotkey $Listener $Deadline $StopRequest
+  if ($null -eq $press -or $press.Number -ne 9) { return }
+  $file = Write-CaptureObservation $Capture.Path 'symptom-observed' 'Observed' 0 -MarkerUtc $press.ReceivedAt
+  Write-Information "症状に気づいた時刻を記録しました。`n$file"
+  Send-FocusSafeAcknowledgement
+}
+
 function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest) {
   Write-Information @'
 採取を開始しました。PowerShell は開いたまま、空の入力欄にカーソルを置いてください。
@@ -409,12 +468,7 @@ function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest)
 '@
 
   $observedUnlock = $false
-  :recording while (Test-RecordingActive $Deadline $StopRequest) {
-    $press = $Listener.Read()
-    if ($null -eq $press) {
-      Start-Sleep -Milliseconds 100
-      continue
-    }
+  :recording while ($null -ne ($press = Wait-CaptureHotkey $Listener $Deadline $StopRequest)) {
     if ($press.Number -eq 11) { break }
 
     switch ($press.Number) {
@@ -434,7 +488,7 @@ function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest)
 }
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe,
-    [int] $SnapshotDelay = 5) {
+    [int] $SnapshotDelay = 5, [switch] $Watch) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
   if ($null -eq $lock) { throw '別の採取が実行中です。-Action Status で確認し、終了する場合は -Action Stop を実行してください。' }
@@ -446,17 +500,23 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       Complete-Capture $previous
     }
 
-    if ($FocusSafe) { $focusSafeListener = Register-CaptureHotkeyListener }
+    if ($Watch) {
+      $focusSafeListener = Register-CaptureHotkeyListener @(9, 11)
+    } elseif ($FocusSafe) {
+      $focusSafeListener = Register-CaptureHotkeyListener
+    }
     $id = [Guid]::NewGuid().ToString('N')
     $path = Initialize-CaptureFolder 'capture' $id
     $name = Split-Path -Leaf $path
+    $startedAt = [DateTimeOffset]::UtcNow
     $manifest = [ordered]@{
       Session = "Mozkey472-$id"
-      RecordingStartUtc = [DateTimeOffset]::UtcNow.ToString('o')
-      ActiveMinutes = $Minutes
+      RecordingStartUtc = $startedAt.ToString('o')
+      RecordingStartJst = Format-JstTimestamp $startedAt
+      ActiveMinutes = if ($Minutes -gt 0) { $Minutes }
       WindowsSessionId = (Get-Process -Id $PID).SessionId
       SnapshotsOnlyRequested = [bool] $SnapshotsOnly
-      FocusSafeRequested = [bool] $FocusSafe
+      FocusSafeRequested = $FocusSafe -or $Watch
     }
     Write-JsonFile (Join-Path $path 'capture.json') $manifest
     Write-TextFileAtomically $currentFile $name
@@ -469,9 +529,11 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       Open-EtwSession $capture
     }
 
-    $deadline = (Get-ActiveTime) + [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks
+    $deadline = if ($Minutes -gt 0) { (Get-ActiveTime) + [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks }
     $request = Join-Path $path 'stop.request'
-    if ($FocusSafe) {
+    if ($Watch) {
+      Invoke-SymptomRecording $capture $focusSafeListener $deadline $request
+    } elseif ($FocusSafe) {
       Invoke-FocusSafeRecording $capture $focusSafeListener $deadline $request
     } elseif ($Guided) {
       Invoke-GuidedRecording $capture $deadline $request $SnapshotDelay
@@ -498,12 +560,16 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
 }
-if ($FocusSafe -and $ObservedAt) {
+if (($FocusSafe -or $Action -eq 'Watch') -and $ObservedAt) {
   throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。'
 }
 [void][IO.Directory]::CreateDirectory($captureRoot)
 switch ($Action) {
   'Record' { Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe }
+  'Watch' {
+    $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
+    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch
+  }
   'Guided' {
     if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で採取する場合は -Action Record を使ってください。' }
     if ($ObservedAt) { throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。' }
