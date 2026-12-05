@@ -35,8 +35,9 @@ mise exec dotnet -- dotnet build interop/Interop.Analysis.csproj
 mise exec dotnet -- dotnet format whitespace interop --folder --exclude bin obj --verify-no-changes
 ```
 
-Omit `--verify-no-changes` to apply formatting. Open the repository in Zed
-with the C# extension and the mise SDK on `PATH` for Roslyn diagnostics.
+Omit `--verify-no-changes` to apply whitespace fixes. The build rejects
+unbraced control flow with `IDE0011`. Open the repository in Zed with the C#
+extension and the mise SDK on `PATH` for Roslyn diagnostics.
 The analysis project targets C# 8.0 and .NET Standard 2.1 for the PowerShell
 7.0 baseline. At runtime, `Add-Type -LiteralPath` loads each C# source separately.
 
@@ -56,10 +57,13 @@ then follow the dependency and Bazel build steps in `README.md`.
 ## Coding Style & Naming Conventions
 
 Follow `.editorconfig`. C++ uses tabs with a width of four. The default is
-two-space indentation, UTF-8, and LF. Use Allman braces for multiline C# blocks.
+two-space indentation, UTF-8, and LF.
 PowerShell uses UTF-8 with a BOM and CRLF.
 Use PowerShell `Verb-Noun` names, C++ `PascalCase` function names, and
 `k`-prefixed C++ constants.
+
+Use four spaces and Allman braces in C#. Always brace control-flow bodies.
+Write one statement or declaration per line and put comments on separate lines.
 
 Always brace C++ `if`, `for`, and `while` bodies. Name compound conditions
 for what they check. Prefer brace initialization with a space before the
