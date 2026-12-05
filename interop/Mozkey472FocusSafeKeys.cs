@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 public sealed class Mozkey472FocusSafeKeys : IDisposable
 {
