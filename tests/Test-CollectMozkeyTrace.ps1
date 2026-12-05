@@ -8,6 +8,8 @@ $ErrorActionPreference = 'Stop'
 # Load the collection functions without dispatching a command or calling Win32.
 $collector = Join-Path $PSScriptRoot '../Collect-MozkeyTrace.ps1'
 $ast = . (Join-Path $PSScriptRoot 'Import-TestScriptFunctions.ps1') $collector
+$dispatchSource = $ast.EndBlock.Statements[-1].Extent.Text
+$invokeCollector = [scriptblock]::Create("$($ast.ParamBlock.Extent.Text)`n$dispatchSource")
 $interopSourceRoot = Join-Path $PSScriptRoot '../interop'
 
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
@@ -157,6 +159,51 @@ try {
     Assert-True (-not (Test-Path (Join-Path $fixture.Path 'events.csv'))) 'A failed decoder published events.csv.'
     Assert-True (Test-Path (Join-Path $fixture.Path 'events.etl')) 'The raw ETL went missing.'
   }
+  # The collector adds JST to the bundled decoder's output, including at midnight.
+  Invoke-TestCase 'the exported CSV retains UTC and includes JST' {
+    $fixture = Initialize-TraceFixture $null
+    function Start-Process {
+      param($FilePath, $ArgumentList, $WindowStyle, $RedirectStandardOutput,
+            $RedirectStandardError, [switch] $PassThru, [switch] $Wait)
+
+      [IO.File]::WriteAllLines($RedirectStandardOutput, @(
+        'utc,pid,tid,source,event_id,event,details'
+        '2026-12-04T15:00:00.125Z,12,34,windows-tsf-ui,213,context_menu.requested,"fixture,detail"'
+        '2026-12-04T14:59:59.999Z,12,34,mozkey,1,tip.keyboard.down,'
+      ))
+      return [pscustomobject]@{ ExitCode = 0 }
+    }
+
+    $path = Export-Trace $fixture.Path
+    $rows = @(Import-Csv -LiteralPath $path)
+    Assert-True ($rows.Count -eq 2) 'The exported CSV lost an event.'
+    Assert-True ($rows[0].utc -eq '2026-12-04T15:00:00.125Z') 'The original UTC text changed.'
+    Assert-True ($rows[0].jst -eq '2026-12-05T00:00:00.1250000+09:00') 'The JST date did not roll over.'
+    Assert-True ($rows[0].details -eq 'fixture,detail' -and $rows[1].details -eq '') 'The column contents changed.'
+    Assert-True ($rows[1].jst -eq '2026-12-04T23:59:59.9990000+09:00') 'The event order or time changed.'
+  }
+  # A malformed timestamp must never publish rows that were only partly converted.
+  Invoke-TestCase 'invalid decoder output withholds the CSV and retains the ETL' {
+    $fixture = Initialize-TraceFixture $null
+    function Start-Process {
+      param($FilePath, $ArgumentList, $WindowStyle, $RedirectStandardOutput,
+            $RedirectStandardError, [switch] $PassThru, [switch] $Wait)
+
+      [IO.File]::WriteAllLines($RedirectStandardOutput, @(
+        'utc,pid,tid,source,event_id,event,details'
+        '2026-12-04T14:59:59.999Z,12,34,mozkey,1,tip.keyboard.down,'
+        'invalid-time,12,34,mozkey,1,tip.keyboard.down,'
+      ))
+      return [pscustomobject]@{ ExitCode = 0 }
+    }
+
+    $failure = $null
+    try { Export-Trace $fixture.Path } catch { $failure = $_ }
+    Assert-True ($null -ne $failure) 'Invalid conversion was reported as success.'
+    Assert-True (-not (Test-Path (Join-Path $fixture.Path 'events.csv'))) 'A partial CSV was published.'
+    Assert-True (Test-Path (Join-Path $fixture.Path 'events.etl')) 'The ETL was lost after a conversion error.'
+    Assert-True (@(Get-ChildItem $fixture.Path -Filter '*.tmp').Count -eq 0) 'Conversion left temporary files.'
+  }
   function Export-Trace($Path) { $exported.Add($Path) }
 
   Invoke-TestCase 'partial provider enable is visible and keeps the recording' {
@@ -209,6 +256,7 @@ try {
     $record = $json | ConvertFrom-Json
     Assert-True ($record.OperatorResult -eq 'Fails') 'The operator result was lost.'
     Assert-True ($json -match '"OperationUtc"\s*:\s*"2026-12-02T04:44:30\.0000000\+00:00"') 'The observation offset was not normalized.'
+    Assert-True ($json -match '"OperationJst"\s*:\s*"2026-12-02T13:44:30\.0000000\+09:00"') 'The operation time was not written in JST.'
     Assert-True ($null -eq $record.SnapshotUtc -and $record.SnapshotStatus -eq 'Unavailable') 'Sampling failure is not distinguishable.'
   }
   Invoke-TestCase 'successful snapshot augments the saved marker' {
@@ -326,6 +374,56 @@ try {
     Assert-True ($noSymptom.SnapshotStatus -eq 'Unavailable') 'Unavailable metadata was not identified.'
   }
 
+  # One F9 press saves the observation before querying the foreground and completes the capture.
+  Invoke-TestCase 'watch saves and stops on a single symptom key' {
+    $pressed = [DateTimeOffset]::Parse('2026-12-04T15:05:00Z')
+    $keys = [pscustomobject]@{ Press = [pscustomobject]@{ Number = 9; ReceivedAt = $pressed }; Disposed = $false }
+    $keys | Add-Member -MemberType ScriptMethod -Name Read -Value {
+      if ($null -eq $this.Press) { throw 'Watch waited for a second key.' }
+      $press = $this.Press
+      $this.Press = $null
+      return $press
+    }
+    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
+    function Register-CaptureHotkeyListener([int[]] $Numbers) {
+      Assert-True (($Numbers -join ',') -eq '9,11') 'Watch registered a key unrelated to saving or stopping.'
+      return $keys
+    }
+    function Get-ActiveTime { throw 'Watch imposed a deadline without a duration.' }
+    function Send-FocusSafeAcknowledgement {}
+    function Get-ForegroundSnapshot($WaitSeconds) {
+      $pending = (Get-ObservationIndex (Get-CurrentCapture).Path)['symptom-observed']
+      Assert-True ($WaitSeconds -eq 0 -and $pending.SnapshotStatus -eq 'Pending') 'Watch delayed or lost the first observation.'
+      return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
+    }
+
+    [void](& $invokeCollector -Action Watch 3>$null)
+    $capture = Get-CurrentCapture
+    $marks = Get-ObservationIndex $capture.Path
+    $symptom = $marks['symptom-observed']
+    Assert-True ($marks.Count -eq 1 -and $symptom.OperatorResult -eq 'Observed') 'Watch inferred a confirmed or negative result.'
+    Assert-True ($symptom.MarkerUtc -eq $pressed.ToString('o')) 'Watch lost the hotkey timestamp.'
+    Assert-True ($null -eq $symptom.OperationUtc -and $null -eq $symptom.OperationJst) 'Watch invented an operation timestamp.'
+    Assert-True ($symptom.SnapshotStatus -eq 'Captured' -and $symptom.FocusPresent) 'Watch lost the foreground state.'
+    $json = Get-Content -LiteralPath (Get-ChildItem $capture.Path -Filter 'marks-*.json').FullName -Raw
+    Assert-True ($json -match '"MarkerJst"\s*:\s*"2026-12-05T00:05:00\.0000000\+09:00"') 'The hotkey time was not written in JST.'
+    Assert-True ($json -match '"SnapshotJst"\s*:\s*"2026-12-05T00:05:01\.0000000\+09:00"') 'The snapshot time was not written in JST.'
+    Assert-True ($keys.Disposed -and ($fakeControllerCalls -join ',') -eq 'start,stop') 'Watch did not release the listener or stop ETW.'
+    Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Watch did not finish the capture.'
+  }
+
+  Invoke-TestCase 'watch can stop with no observation' {
+    $keys = [pscustomobject]@{ Disposed = $false }
+    $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { [pscustomobject]@{ Number = 11 } }
+    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
+    function Register-CaptureHotkeyListener { return $keys }
+    function Get-ActiveTime { throw 'Watch imposed a deadline without a duration.' }
+    [void](& $invokeCollector -Action Watch -SnapshotsOnly)
+    $capture = Get-CurrentCapture
+    Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Stopping Watch did not finish.'
+    Assert-True ((Get-ObservationIndex $capture.Path).Count -eq 0) 'Stopping Watch produced a symptom outcome.'
+  }
+
   Invoke-TestCase 'a hotkey registration error aborts before opening a recording' {
     function Register-CaptureHotkeyListener { throw 'fake registration failure' }
     $failure = $null
@@ -371,7 +469,7 @@ try {
           throw 'The native snapshot query did not report the Win32 error.'
         }
         for ($run = 0; $run -lt 2; ++$run) {
-          $listener = Register-CaptureHotkeyListener
+          $listener = if ($run -eq 0) { Register-CaptureHotkeyListener @(9, 11) } else { Register-CaptureHotkeyListener }
           try {
             if ($null -ne $listener.Read()) { throw 'The idle listener did not return null.' }
           } finally {

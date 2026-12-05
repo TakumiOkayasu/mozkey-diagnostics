@@ -10,7 +10,7 @@
   `Mozkey472Emulation.cpp`. All three native helpers ship as `.exe` files in the
   repository root. WinAPI implementations and their C++ contracts are in
   `interop/`.
-- `Mozkey-v1.1.0-diagnostics.patch` instruments the upstream input processor.
+- `Mozkey-v1.2.0-diagnostics.patch` instruments the upstream input processor.
   `diagnostic-tip/` contains the x86 and x64 diagnostic DLLs. `captures/` holds
   local logs. See `README.md` for Japanese instructions.
 
@@ -40,16 +40,17 @@ Zed with the C# extension and the mise SDK on `PATH` for Roslyn diagnostics.
 The analysis project targets C# 8.0 and .NET Standard 2.1 for the PowerShell
 7.0 baseline. At runtime, `Add-Type -LiteralPath` loads each C# source separately.
 
-Start a 20-minute recording on Windows with PowerShell 7 or later:
+Wait for symptoms on Windows with PowerShell 7 or later:
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Watch -SnapshotsOnly
 ```
 
-Use an elevated shell for ETW or add `-SnapshotsOnly` for a snapshot-only run.
+Press Ctrl+Shift+F9 to record the foreground state and finish the capture.
+For ETW, omit `-SnapshotsOnly` and start in an elevated shell.
 Pass `Mark`, `Stop`, or `Status` to `-Action` in a second shell.
 
-To rebuild the diagnostic installer, use a separate Mozkey v1.1.0 checkout.
+To rebuild the diagnostic installer, use a separate Mozkey v1.2.0 checkout.
 Run `git apply --check` with the diagnostics patch,
 then follow the dependency and Bazel build steps in `README.md`.
 
@@ -73,9 +74,11 @@ Keep WinAPI calls behind contracts that use no Windows SDK types.
 Run `.\Decode-MozkeyTrace.exe --self-test` for payload parsing,
 Windows event allowlists, and UTC timestamps.
 Add decoder regression cases to `SelfTest()` in `Decode-MozkeyTrace.cpp`.
-For capture changes, use the same empty text field before lock and after
-unlock. Check Alt+backtick, both IME button clicks, and hover. Repeat in Notepad
-after the first capture. Check `marks-*.json` and, for ETW runs, `events.csv`.
+For Watch changes, press Ctrl+Shift+F9 in the affected window and check
+`marks-*.json` and, for ETW runs, `events.csv`. For the before-and-after
+comparison, use the same empty text field before lock and after unlock.
+Check Alt+backtick, both IME button clicks, and hover. Repeat in Notepad
+after the first capture.
 
 Run:
 

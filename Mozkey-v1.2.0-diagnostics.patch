@@ -1,8 +1,8 @@
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
-index 2d7ad872..97921507 100644
+index c1914834..82c2736a 100644
 --- a/src/win32/tip/BUILD.bazel
 +++ b/src/win32/tip/BUILD.bazel
-@@ -249,12 +249,25 @@ mozc_cc_library(
+@@ -252,12 +252,25 @@ mozc_cc_library(
      deps = ["@com_microsoft_wil//:wil"],
  )
  
@@ -28,7 +28,7 @@ index 2d7ad872..97921507 100644
          ":tip_display_attributes",
          ":tip_dll_module",
          ":tip_edit_session",
-@@ -413,6 +426,7 @@ mozc_cc_library(
+@@ -416,6 +429,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -36,7 +36,7 @@ index 2d7ad872..97921507 100644
          ":tip_edit_session",
          ":tip_input_mode_manager",
          ":tip_mode_indicator_key",
-@@ -452,6 +466,7 @@ mozc_cc_library(
+@@ -455,6 +469,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -44,7 +44,7 @@ index 2d7ad872..97921507 100644
          ":tip_dll_module",
          ":tip_lang_bar_callback",
          ":tip_resource",
-@@ -831,6 +846,7 @@ mozc_cc_library(
+@@ -834,6 +849,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -176,10 +176,10 @@ index 00000000..92043ebf
 +
 +#endif  // MOZC_WIN32_TIP_TIP_DIAGNOSTIC_TRACE_H_
 diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
-index c90be0ab..6dcd15e5 100644
+index 443b8287..d888b9d1 100644
 --- a/src/win32/tip/tip_edit_session.cc
 +++ b/src/win32/tip/tip_edit_session.cc
-@@ -51,6 +51,7 @@
+@@ -52,6 +52,7 @@
  #include "win32/base/input_state.h"
  #include "win32/tip/tip_composition_util.h"
  #include "win32/tip/tip_dll_module.h"
@@ -187,7 +187,7 @@ index c90be0ab..6dcd15e5 100644
  #include "win32/tip/tip_edit_session_impl.h"
  #include "win32/tip/tip_input_mode_manager.h"
  #include "win32/tip/tip_private_context.h"
-@@ -211,6 +212,11 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -212,6 +213,11 @@ class AsyncSwitchInputModeEditSessionImpl final
    STDMETHODIMP DoEditSession(TfEditCookie write_cookie) override {
      TipPrivateContext* private_context =
          text_service_->GetPrivateContext(context_.get());
@@ -199,7 +199,7 @@ index c90be0ab..6dcd15e5 100644
      if (!private_context) {
        // This is an unmanaged context. It's OK. Nothing to do.
        return S_OK;
-@@ -224,13 +230,21 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -225,13 +231,21 @@ class AsyncSwitchInputModeEditSessionImpl final
        return E_FAIL;
      }
      Output output;
@@ -222,7 +222,7 @@ index c90be0ab..6dcd15e5 100644
          return E_FAIL;
        }
      } else if (!input_mode_manager->GetEffectiveOpenClose()) {
-@@ -239,7 +253,7 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -240,7 +254,7 @@ class AsyncSwitchInputModeEditSessionImpl final
        SessionCommand command;
        command.set_type(commands::SessionCommand::TURN_ON_IME);
        command.set_composition_mode(mozc_mode);
@@ -231,7 +231,7 @@ index c90be0ab..6dcd15e5 100644
          return E_FAIL;
        }
      } else {
-@@ -248,12 +262,16 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -249,12 +263,16 @@ class AsyncSwitchInputModeEditSessionImpl final
        SessionCommand command;
        command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
        command.set_composition_mode(mozc_mode);
@@ -250,7 +250,7 @@ index c90be0ab..6dcd15e5 100644
    }
  
   private:
-@@ -272,6 +290,11 @@ bool OnSwitchInputModeAsync(TipTextService* text_service, ITfContext* context,
+@@ -273,6 +291,11 @@ bool OnSwitchInputModeAsync(TipTextService* text_service, ITfContext* context,
    const HRESULT hr = context->RequestEditSession(
        text_service->GetClientID(), edit_session.get(),
        TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &edit_session_result);
@@ -262,7 +262,7 @@ index c90be0ab..6dcd15e5 100644
    return SUCCEEDED(hr) && SUCCEEDED(edit_session_result);
  }
  
-@@ -1075,7 +1098,12 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
+@@ -1131,7 +1154,12 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
    }
  
    wil::com_ptr_nothrow<ITfDocumentMgr> document;
@@ -276,7 +276,7 @@ index c90be0ab..6dcd15e5 100644
      return false;
    }
    if (document == nullptr) {
-@@ -1084,7 +1112,15 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
+@@ -1140,7 +1168,15 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
    }
  
    wil::com_ptr_nothrow<ITfContext> context;
@@ -398,7 +398,7 @@ index 6588b849..ecd92e14 100644
  
  }  // namespace mozc::win32::tsf
 diff --git a/src/win32/tip/tip_lang_bar_menu.cc b/src/win32/tip/tip_lang_bar_menu.cc
-index 899b7668..544ce5b7 100644
+index f888ee74..6c9bb089 100644
 --- a/src/win32/tip/tip_lang_bar_menu.cc
 +++ b/src/win32/tip/tip_lang_bar_menu.cc
 @@ -32,6 +32,7 @@
@@ -432,19 +432,21 @@ index 899b7668..544ce5b7 100644
    if (IsMenuButton()) {
      // ITfLangBarItem object is a button menu.
      return S_OK;
-@@ -523,8 +533,18 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
-     }
+@@ -543,12 +553,21 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
+   if (owner == nullptr) {
+     owner = ::GetActiveWindow();
    }
- 
-+  const HWND owner = ::GetFocus();
 +  if (trace) {
 +    TraceTipDiagnostic(
 +        L"tip.button.popup_call",
 +        {{L"owner", owner != nullptr}, {L"menu", menu.get() != nullptr}});
 +  }
+   if (owner == nullptr) {
+     return E_FAIL;
+   }
+
    const BOOL result = ::TrackPopupMenu(menu.get(), kMenuFlags, point.x, point.y,
--                                       0, ::GetFocus(), nullptr);
-+                                       0, owner, nullptr);
+                                        0, owner, nullptr);
 +  if (trace && lang_bar_callback_->CanTraceInputDiagnostic()) {
 +    TraceTipDiagnostic(L"tip.button.popup_return",
 +                       {{L"item_selected", result != 0}});
