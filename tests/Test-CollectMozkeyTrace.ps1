@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 # Load the collection functions without dispatching a command or calling Win32.
 $collector = Join-Path $PSScriptRoot '../Collect-MozkeyTrace.ps1'
 $ast = . (Join-Path $PSScriptRoot 'Import-TestScriptFunctions.ps1') $collector
+$interopSourceRoot = Join-Path $PSScriptRoot '../interop'
 
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($testRoot)
@@ -60,6 +61,13 @@ function Get-ObservationIndex($Path) {
 }
 
 try {
+  Invoke-TestCase 'each interop source compiles independently with Add-Type' {
+    foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys')) {
+      Add-Type -LiteralPath (Join-Path $interopSourceRoot "$typeName.cs")
+      Assert-True ($null -ne ($typeName -as [type])) "$typeName was not loaded."
+    }
+  }
+
   # Converter failure must preserve the original artifact and withhold CSV.
   Invoke-TestCase 'failed decode never publishes a CSV' {
     $fixture = Initialize-TraceFixture $null
@@ -272,7 +280,6 @@ try {
 
   if ($NativeHotkeys) {
     Invoke-TestCase 'the Windows interop loads and releases the registered hotkeys' {
-      $interopSourceRoot = Join-Path (Split-Path -Parent $collector) 'interop'
       $loaders = @($ast.EndBlock.Statements | Where-Object {
         $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
           $_.Name -in @('Initialize-SnapshotQuery', 'Register-CaptureHotkeyListener')
