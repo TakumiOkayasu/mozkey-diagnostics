@@ -546,10 +546,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     try {
       try {
         if ($null -ne $focusSafeListener) { $focusSafeListener.Dispose() }
-      } catch {
-        $shutdownError = $_.Exception.GetBaseException()
-        if ($shutdownError -isnot [TimeoutException] -and $shutdownError -isnot [ComponentModel.Win32Exception]) { throw }
-        Write-Warning $shutdownError.Message
+      } catch [TimeoutException], [ComponentModel.Win32Exception] {
+        Write-Warning ($_.Exception.GetBaseException().Message)
       } finally {
         if ($null -ne $capture) { Complete-Capture $capture }
       }
