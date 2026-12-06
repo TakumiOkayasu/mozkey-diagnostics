@@ -21,7 +21,7 @@ typedef struct {
   int left, top, right, bottom;
 } GuiThreadInfo;
 
-enum Scenario { Normal, PostRejected, PostStalled, UnregisterRejected, EtwStopRejected };
+enum Scenario { Normal, PostRejected, PostStalled, UnregisterRejected, EtwStopRejected, StartupRollbackRejected };
 enum { WmHotkey = 0x0312, F9 = 9 };
 
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
@@ -32,22 +32,19 @@ static uint32_t queued_message;
 static _Atomic unsigned registered;
 static _Atomic int post_calls, unregister_calls;
 static _Thread_local unsigned owned;
+static uint64_t post_time_ms;
 
 void Configure(int mode) {
   pthread_mutex_lock(&gate);
   scenario = mode;
-  pressed = false;
-  message_ready = false;
   stalled = mode == PostStalled;
-  registered = 0;
-  post_calls = 0;
-  unregister_calls = 0;
   pthread_mutex_unlock(&gate);
 }
 
 unsigned Registrations(void) { return registered; }
 int PostCalls(void) { return post_calls; }
 int UnregisterCalls(void) { return unregister_calls; }
+uint64_t PostTimeMilliseconds(void) { return post_time_ms; }
 
 uint32_t GetCurrentThreadId(void) {
   return 1;
@@ -56,6 +53,10 @@ uint32_t GetCurrentThreadId(void) {
 int RegisterHotKey(void *window, int id, uint32_t modifiers, uint32_t key) {
   if (window || (id != 9 && id != 11)) {
     errno = 87;
+    return 0;
+  }
+  if (scenario == StartupRollbackRejected && id == 11) {
+    errno = 1409;
     return 0;
   }
   unsigned bit = 1u << id;
@@ -67,7 +68,8 @@ int RegisterHotKey(void *window, int id, uint32_t modifiers, uint32_t key) {
 int UnregisterHotKey(void *window, int id) {
   unsigned bit = 1u << id;
   ++unregister_calls;
-  if (window || !(owned & bit) || (scenario == UnregisterRejected && id == F9)) {
+  bool rejects_f9_release = scenario == UnregisterRejected || scenario == StartupRollbackRejected;
+  if (window || !(owned & bit) || (rejects_f9_release && id == F9)) {
     errno = 5;
     return 0;
   }
@@ -87,15 +89,8 @@ int GetMessageW(Message *message, void *window, uint32_t min, uint32_t max) {
     message->id = WmHotkey;
     message->wparam = F9;
   } else {
-    // The fixture must return even if a regression makes Dispose wait indefinitely.
-    struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
-    deadline.tv_sec += 5;
     while (!message_ready || stalled) {
-      if (pthread_cond_timedwait(&changed, &gate, &deadline) != 0) {
-        pthread_mutex_unlock(&gate);
-        return 0;
-      }
+      pthread_cond_wait(&changed, &gate);
     }
     message->id = queued_message;
     message->wparam = 0;
@@ -106,6 +101,11 @@ int GetMessageW(Message *message, void *window, uint32_t min, uint32_t max) {
 }
 
 int PostThreadMessageW(uint32_t thread_id, uint32_t id, uintptr_t wparam, intptr_t lparam) {
+  // The ETW fixture reads the same boot-relative clock from /proc/uptime.
+  struct timespec timestamp;
+  if (clock_gettime(CLOCK_BOOTTIME, &timestamp) == 0) {
+    post_time_ms = (uint64_t)timestamp.tv_sec * 1000 + timestamp.tv_nsec / 1000000;
+  }
   ++post_calls;
   if (thread_id != 1 || id != 0x8000) {
     errno = 1444;

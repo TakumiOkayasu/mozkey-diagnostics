@@ -7,7 +7,10 @@ case "$1" in
     printf '%s\n' 'start_status=0' 'mozkey_enable=0' 'windows_tsf_enable=0' 'windows_tsf_ui_enable=0'
     ;;
   stop)
-    if [ -f "$(dirname "$0")/reject-etw-stop" ]; then
+    bundle=$(dirname "$0")
+    read -r uptime _ < /proc/uptime
+    printf '%s\n' "$uptime" > "$bundle/etw-stop-uptime"
+    if [ -f "$bundle/reject-etw-stop" ]; then
       printf '%s\n' 'control_status=5'
       exit 5
     fi

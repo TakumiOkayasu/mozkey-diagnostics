@@ -18,8 +18,8 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
     // No repeat, Ctrl, Shift.
     private const uint Modifiers = 0x4000 | 0x0002 | 0x0004;
     private const uint VkF1 = 0x70;
-    private const int ShutdownTimeoutMilliseconds = 1000;
     private const string HotkeyRecoveryMessage = "同じホットキーを再登録できない場合は、採取を開始した PowerShell を閉じてください。";
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(1);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Message
@@ -91,7 +91,7 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
     private volatile Exception? error;
     private volatile bool stopRequested;
     private uint threadId;
-    private int? unregisterError;
+    private Win32Exception? unregisterError;
 
     public Mozkey472FocusSafeKeys(int[] numbers)
     {
@@ -164,13 +164,16 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
             {
                 if (!UnregisterHotKey(IntPtr.Zero, numbers[i]) && unregisterError is null)
                 {
-                    unregisterError = Marshal.GetLastWin32Error();
+                    int code = Marshal.GetLastWin32Error();
+                    unregisterError = CreateShutdownException("採取キーの登録解除を確認できませんでした", code);
                 }
             }
 
-            if (error is Exception startupError)
+            if (!ready.Task.IsCompleted && error is Exception startupError)
             {
-                ready.TrySetException(startupError);
+                ready.SetException(unregisterError is Win32Exception releaseError
+                    ? new AggregateException("採取キーを初期化できませんでした。", startupError, releaseError)
+                    : startupError);
             }
         }
     }
@@ -193,11 +196,11 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
     public void Dispose()
     {
         int? postError = RequestStop();
-        if (worker.Join(ShutdownTimeoutMilliseconds))
+        if (worker.Join(ShutdownTimeout))
         {
-            if (unregisterError is int releaseError)
+            if (unregisterError is Win32Exception releaseError)
             {
-                throw CreateShutdownException("採取キーの登録解除を確認できませんでした", releaseError);
+                throw releaseError;
             }
 
             return;
@@ -208,7 +211,9 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
             throw CreateShutdownException("採取キーの終了メッセージを送信できませんでした", sendError);
         }
 
-        throw new TimeoutException("採取キーの待機が1秒以内に終了しませんでした。" + HotkeyRecoveryMessage);
+        throw new TimeoutException(string.Format(
+            CultureInfo.CurrentCulture, "採取キーの待機が{0}秒以内に終了しませんでした。{1}",
+            ShutdownTimeout.TotalSeconds, HotkeyRecoveryMessage));
     }
 
     private int? RequestStop()
