@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+  start)
+    printf '%s\n' 'fixture ETL' > "$3"
+    printf '%s\n' 'start_status=0' 'mozkey_enable=0' 'windows_tsf_enable=0' 'windows_tsf_ui_enable=0'
+    ;;
+  stop)
+    if [ -f "$(dirname "$0")/reject-etw-stop" ]; then
+      printf '%s\n' 'control_status=5'
+      exit 5
+    fi
+    printf '%s\n' 'control_status=0' 'events_lost=0' 'log_buffers_lost=0'
+    ;;
+  *)
+    test "$(cat "$1")" = 'fixture ETL'
+    test "$(head -n 1 "$(dirname "$1")/etw-stop.txt" | tr -d '\r')" = 'control_status=0'
+    printf '%s\n' 'utc,event' '2026-12-05T12:00:00.000Z,fixture'
+    ;;
+esac

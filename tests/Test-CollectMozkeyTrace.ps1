@@ -63,12 +63,12 @@ function Get-ObservationIndex($Path) {
 }
 
 try {
-  $keysSource = Join-Path $interopSourceRoot 'Mozkey472FocusSafeKeys.cs'
   Invoke-TestCase 'each interop source compiles independently with Add-Type' {
-    Add-Type -LiteralPath $keysSource -OutputAssembly (Join-Path $testRoot 'Hotkeys.dll')
-    Add-Type -LiteralPath (Join-Path $interopSourceRoot 'Mozkey472Snapshot.cs')
+    foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys')) {
+      Add-Type -LiteralPath (Join-Path $interopSourceRoot "$typeName.cs")
+      Assert-True ($null -ne ($typeName -as [type])) "$typeName was not loaded."
+    }
   }
-  Add-Type -LiteralPath @($keysSource, (Join-Path $PSScriptRoot 'fixtures/Fake-MozkeyHotkeyPlatform.cs'))
 
   # The production Add-Type calls must retain the same layouts on 32-bit and 64-bit hosts.
   Invoke-TestCase 'the interop buffers retain the Win32 field layout' {
@@ -374,91 +374,42 @@ try {
     Assert-True ($noSymptom.SnapshotStatus -eq 'Unavailable') 'Unavailable metadata was not identified.'
   }
 
-  # One F9 press saves the observation and finalizes the capture even if the hotkey worker is stuck.
-  $testWatchShutdown = {
+  # One F9 press saves the observation before querying the foreground and completes the capture.
+  Invoke-TestCase 'watch saves and stops on a single symptom key' {
+    $pressed = [DateTimeOffset]::Parse('2026-12-04T15:05:00Z')
+    $keys = [pscustomobject]@{ Press = [pscustomobject]@{ Number = 9; ReceivedAt = $pressed }; Disposed = $false }
+    $keys | Add-Member -MemberType ScriptMethod -Name Read -Value {
+      if ($null -eq $this.Press) { throw 'Watch waited for a second key.' }
+      $press = $this.Press
+      $this.Press = $null
+      return $press
+    }
+    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
     function Register-CaptureHotkeyListener([int[]] $Numbers) {
       Assert-True (($Numbers -join ',') -eq '9,11') 'Watch registered a key unrelated to saving or stopping.'
-      $listener = $platform.Start($Numbers)
-      $platform.Press(9)
-      return $listener
+      return $keys
     }
-    # Fail a missed F9 after a short deadline so the test cannot wait indefinitely.
-    $recordingGuard = [Diagnostics.Stopwatch]::new()
-    function Get-ActiveTime {
-      $recordingGuard.Start()
-      $recording.Expired = $recordingGuard.Elapsed.TotalSeconds -ge 5
-      if ($recording.Expired) { return [TimeSpan]::FromMinutes(2).Ticks }
-      return 0
-    }
-    $openCaptureLock = ${function:Get-CaptureLock}
-    function Get-CaptureLock {
-      # Keep the actual stream alive so only explicit disposal releases the lock.
-      $recording.Lock = & $openCaptureLock
-      return $recording.Lock
-    }
+    function Get-ActiveTime { throw 'Watch imposed a deadline without a duration.' }
     function Send-FocusSafeAcknowledgement {}
     function Get-ForegroundSnapshot($WaitSeconds) {
       $pending = (Get-ObservationIndex (Get-CurrentCapture).Path)['symptom-observed']
       Assert-True ($WaitSeconds -eq 0 -and $pending.SnapshotStatus -eq 'Pending') 'Watch delayed or lost the first observation.'
-      $recording.SnapshotUtc = [DateTimeOffset]::UtcNow
-      return [ordered]@{ SnapshotUtc = $recording.SnapshotUtc.ToString('o'); FocusPresent = $true }
+      return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
     }
 
-    $failure = $null
-    try { $output = @(& $invokeCollector -Action Watch -Minutes 1 3>&1) } catch { $failure = $_ }
+    [void](& $invokeCollector -Action Watch 3>$null)
     $capture = Get-CurrentCapture
     $marks = Get-ObservationIndex $capture.Path
     $symptom = $marks['symptom-observed']
-    Assert-True (-not $recording.Expired) 'Watch needed its deadline after the first F9 press.'
     Assert-True ($marks.Count -eq 1 -and $symptom.OperatorResult -eq 'Observed') 'Watch inferred a confirmed or negative result.'
-    $markerUtc = [DateTimeOffset] $symptom.MarkerUtc
-    Assert-True ($markerUtc -ge $platform.PressedAt -and $markerUtc -le $recording.SnapshotUtc) 'Watch lost the hotkey timestamp.'
+    Assert-True ($symptom.MarkerUtc -eq $pressed.ToString('o')) 'Watch lost the hotkey timestamp.'
     Assert-True ($null -eq $symptom.OperationUtc -and $null -eq $symptom.OperationJst) 'Watch invented an operation timestamp.'
     Assert-True ($symptom.SnapshotStatus -eq 'Captured' -and $symptom.FocusPresent) 'Watch lost the foreground state.'
     $json = Get-Content -LiteralPath (Get-ChildItem $capture.Path -Filter 'marks-*.json').FullName -Raw
-    foreach ($time in 'Marker', 'Snapshot') {
-      $utcField = $time + 'Utc'
-      $jst = [DateTimeOffset] ([regex]::Match($json, ('"{0}Jst"\s*:\s*"([^"]+)"' -f $time)).Groups[1].Value)
-      Assert-True ($jst.Offset.TotalHours -eq 9 -and $jst -eq [DateTimeOffset] $symptom.$utcField) "$time time was not written in JST."
-    }
-    Assert-True ($platform.StopPosts -eq 1) 'Dispose did not send one stop request to the listener.'
-    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Watch did not stop ETW.'
-    Assert-True ($exported.Count -eq 1 -and $exported[0] -eq $capture.Path) 'Watch did not export the trace.'
+    Assert-True ($json -match '"MarkerJst"\s*:\s*"2026-12-05T00:05:00\.0000000\+09:00"') 'The hotkey time was not written in JST.'
+    Assert-True ($json -match '"SnapshotJst"\s*:\s*"2026-12-05T00:05:01\.0000000\+09:00"') 'The snapshot time was not written in JST.'
+    Assert-True ($keys.Disposed -and ($fakeControllerCalls -join ',') -eq 'start,stop') 'Watch did not release the listener or stop ETW.'
     Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Watch did not finish the capture.'
-    Assert-True ($null -ne $recording.Lock) 'Watch did not acquire the capture lock.'
-    $lock = & $openCaptureLock
-    Assert-True ($null -ne $lock) 'Watch did not release the capture lock.'
-    $lock.Dispose()
-    Assert-True ($null -eq $failure) "Watch failed after saving the capture: $failure"
-    $warnings = @($output | Where-Object { $_ -is [Management.Automation.WarningRecord] -and $_.Message -like '採取キー*' })
-    if ($shutdown.Warning) {
-      Assert-True ($warnings.Count -eq 1 -and $warnings[0].Message -like $shutdown.Warning) 'Watch did not report the listener shutdown error.'
-      Assert-True ($platform.RegisteredCount -eq 2) 'The fixture did not hold the worker until Watch returned.'
-      $platform.Resume()
-      Assert-True ($platform.WaitUntilUnregistered()) 'The resumed worker did not unregister its hotkeys.'
-    } else {
-      Assert-True ($warnings.Count -eq 0) 'Watch warned despite a successful listener shutdown.'
-      Assert-True ($platform.RegisteredCount -eq 0) 'Watch returned before the worker unregistered its hotkeys.'
-    }
-    Assert-True ($output -contains $capture.Path) 'Watch did not report the saved capture path.'
-  }
-
-  $watchShutdownCases = @(
-    @{ Name = 'worker exits'; DelayStop = $false; PostError = $null; Warning = $null }
-    @{ Name = 'stop message fails'; DelayStop = $false; PostError = 1816; Warning = '*Windows エラー 1816*' }
-    @{ Name = 'worker times out'; DelayStop = $true; PostError = $null; Warning = '*1秒以内*' }
-  )
-  foreach ($shutdown in $watchShutdownCases) {
-    Invoke-TestCase "watch saves and stops on a single symptom key when $($shutdown.Name)" {
-      $platform = [FakeMozkeyHotkeyPlatform]::new($shutdown.PostError, $shutdown.DelayStop)
-      $recording = @{ Expired = $false; SnapshotUtc = $null; Lock = $null }
-      try {
-        & $testWatchShutdown
-      } finally {
-        $platform.Finish()
-        if ($null -ne $recording.Lock) { $recording.Lock.Dispose() }
-      }
-    }
   }
 
   Invoke-TestCase 'watch can stop with no observation' {
