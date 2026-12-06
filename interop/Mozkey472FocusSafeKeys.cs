@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -17,6 +18,8 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
     // No repeat, Ctrl, Shift.
     private const uint Modifiers = 0x4000 | 0x0002 | 0x0004;
     private const uint VkF1 = 0x70;
+    private const int ShutdownTimeoutMilliseconds = 1000;
+    private const string HotkeyRecoveryMessage = "同じホットキーを再登録できない場合は、採取を開始した PowerShell を閉じてください。";
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Message
@@ -84,7 +87,9 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
 
     private readonly Thread worker;
     private readonly ConcurrentQueue<Press> queue;
+    private readonly object shutdownLock = new object();
     private volatile Exception? error;
+    private volatile bool stopRequested;
     private uint threadId;
 
     public Mozkey472FocusSafeKeys(int[] numbers)
@@ -126,7 +131,7 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
 
             while ((result = GetMessageW(out message, IntPtr.Zero, 0, 0)) > 0)
             {
-                if (message.Id == WmStop)
+                if (stopRequested || message.Id == WmStop)
                 {
                     return;
                 }
@@ -148,6 +153,12 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
         }
         finally
         {
+            // Stop posting to this ID before Windows can reuse it.
+            lock (shutdownLock)
+            {
+                threadId = 0;
+            }
+
             for (int i = 0; i < registered; ++i)
             {
                 UnregisterHotKey(IntPtr.Zero, numbers[i]);
@@ -177,14 +188,50 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
 
     public void Dispose()
     {
-        if (worker.IsAlive && !PostThreadMessageW(threadId, WmStop, UIntPtr.Zero, IntPtr.Zero))
+        WaitForShutdown(worker, RequestStop());
+    }
+
+    private int? RequestStop()
+    {
+        if (!Monitor.TryEnter(shutdownLock))
         {
-            if (!worker.Join(1000))
-            {
-                throw new InvalidOperationException("採取キーの待機を終了できませんでした（Windows エラー " + Marshal.GetLastWin32Error() + "）。PowerShell を閉じてください。");
-            }
+            return null;
         }
 
-        worker.Join();
+        try
+        {
+            if (threadId == 0)
+            {
+                return null;
+            }
+
+            stopRequested = true;
+            return PostThreadMessageW(threadId, WmStop, UIntPtr.Zero, IntPtr.Zero)
+                ? (int?)null
+                : Marshal.GetLastWin32Error();
+        }
+        finally
+        {
+            Monitor.Exit(shutdownLock);
+        }
+    }
+
+    private static void WaitForShutdown(Thread worker, int? postError)
+    {
+        if (worker.Join(ShutdownTimeoutMilliseconds))
+        {
+            return;
+        }
+
+        if (postError is int win32Error)
+        {
+            throw new Win32Exception(win32Error, string.Format(
+                CultureInfo.CurrentCulture,
+                "採取キーの終了メッセージを送信できませんでした (Windows エラー {0})。{1}",
+                win32Error,
+                HotkeyRecoveryMessage));
+        }
+
+        throw new TimeoutException("採取キーの待機が1秒以内に終了しませんでした。" + HotkeyRecoveryMessage);
     }
 }

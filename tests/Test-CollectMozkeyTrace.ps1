@@ -375,16 +375,27 @@ try {
   }
 
   # One F9 press saves the observation before querying the foreground and completes the capture.
-  Invoke-TestCase 'watch saves and stops on a single symptom key' {
+  # Watch must publish its result, finalize ETW, and release the lock even if the listener cannot stop.
+  $testWatchShutdown = {
+    $waitForShutdown = [Mozkey472FocusSafeKeys].GetMethod('WaitForShutdown', [Reflection.BindingFlags] 'Static, NonPublic')
     $pressed = [DateTimeOffset]::Parse('2026-12-04T15:05:00Z')
-    $keys = [pscustomobject]@{ Press = [pscustomobject]@{ Number = 9; ReceivedAt = $pressed }; Disposed = $false }
+    $keys = [pscustomobject]@{
+      Press = [pscustomobject]@{ Number = 9; ReceivedAt = $pressed }
+      DisposeCalled = $false
+      WaitForShutdown = $waitForShutdown.CreateDelegate([Action[Threading.Thread, Nullable[int]]])
+      Worker = $worker
+      PostError = $shutdown.PostError
+    }
     $keys | Add-Member -MemberType ScriptMethod -Name Read -Value {
       if ($null -eq $this.Press) { throw 'Watch waited for a second key.' }
       $press = $this.Press
       $this.Press = $null
       return $press
     }
-    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
+    $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+      $this.DisposeCalled = $true
+      $this.WaitForShutdown.Invoke($this.Worker, $this.PostError)
+    }
     function Register-CaptureHotkeyListener([int[]] $Numbers) {
       Assert-True (($Numbers -join ',') -eq '9,11') 'Watch registered a key unrelated to saving or stopping.'
       return $keys
@@ -397,7 +408,8 @@ try {
       return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
     }
 
-    [void](& $invokeCollector -Action Watch 3>$null)
+    $failure = $null
+    try { $output = @(& $invokeCollector -Action Watch 3>&1) } catch { $failure = $_ }
     $capture = Get-CurrentCapture
     $marks = Get-ObservationIndex $capture.Path
     $symptom = $marks['symptom-observed']
@@ -408,8 +420,49 @@ try {
     $json = Get-Content -LiteralPath (Get-ChildItem $capture.Path -Filter 'marks-*.json').FullName -Raw
     Assert-True ($json -match '"MarkerJst"\s*:\s*"2026-12-05T00:05:00\.0000000\+09:00"') 'The hotkey time was not written in JST.'
     Assert-True ($json -match '"SnapshotJst"\s*:\s*"2026-12-05T00:05:01\.0000000\+09:00"') 'The snapshot time was not written in JST.'
-    Assert-True ($keys.Disposed -and ($fakeControllerCalls -join ',') -eq 'start,stop') 'Watch did not release the listener or stop ETW.'
+    Assert-True $keys.DisposeCalled 'Watch did not call Dispose on the listener.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Watch did not stop ETW.'
+    Assert-True ($exported.Count -eq 1 -and $exported[0] -eq $capture.Path) 'Watch did not export the trace.'
     Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Watch did not finish the capture.'
+    $lock = Get-CaptureLock
+    Assert-True ($null -ne $lock) 'Watch did not release the capture lock.'
+    $lock.Dispose()
+    Assert-True ($null -eq $failure) "Watch failed after saving the capture: $failure"
+    $warnings = @($output | Where-Object { $_ -is [Management.Automation.WarningRecord] -and $_.Message -like '採取キー*' })
+    if ($shutdown.Warning) {
+      Assert-True ($warnings.Count -eq 1 -and $warnings[0].Message -like $shutdown.Warning) 'Watch did not report the listener shutdown error.'
+    } else {
+      Assert-True ($warnings.Count -eq 0) 'Watch warned despite a successful listener shutdown.'
+    }
+    Assert-True ($output -contains $capture.Path) 'Watch did not report the saved capture path.'
+  }
+
+  $watchShutdownCases = @(
+    @{ Name = 'worker exits'; Exits = $true; PostError = $null; Warning = $null }
+    @{ Name = 'stop message fails'; Exits = $false; PostError = 1816; Warning = '*Windows エラー 1816*' }
+    @{ Name = 'worker times out'; Exits = $false; PostError = $null; Warning = '*1秒以内*' }
+  )
+  foreach ($shutdown in $watchShutdownCases) {
+    Invoke-TestCase "watch saves and stops on a single symptom key when $($shutdown.Name)" {
+      $release = [Threading.ManualResetEventSlim]::new($shutdown.Exits)
+      $unblock = [Delegate]::CreateDelegate([Action], $release, 'Set')
+      $wait = [Delegate]::CreateDelegate([Threading.ThreadStart], $release, 'Wait')
+      $worker = [Threading.Thread]::new($wait)
+      $worker.IsBackground = $true
+      # Let a regression to an unbounded Join fail the assertion instead of hanging the test process.
+      $watchdog = [Threading.CancellationTokenSource]::new(5000)
+      $registration = $watchdog.Token.Register($unblock)
+      $worker.Start()
+      try {
+        & $testWatchShutdown
+      } finally {
+        $release.Set()
+        $worker.Join()
+        $registration.Dispose()
+        $watchdog.Dispose()
+        $release.Dispose()
+      }
+    }
   }
 
   Invoke-TestCase 'watch can stop with no observation' {
