@@ -90,7 +90,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps
 The capture tests use a fake ETW controller. Add `-NativeHotkeys` to the
 first command to test registration and release on the Windows desktop.
 
-On Linux with `cc`, run `pwsh -NoProfile -File ./tests/Test-MozkeyHotkeyShutdown.ps1`
+On Linux with a C++23 compiler (`c++`), run
+`pwsh -NoProfile -File ./tests/Test-MozkeyHotkeyShutdown.ps1`
 to exercise the Watch command through Win32 and ETW test fixtures.
 
 ## Commit & Pull Request Guidelines

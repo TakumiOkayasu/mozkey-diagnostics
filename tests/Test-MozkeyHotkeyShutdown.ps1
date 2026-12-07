@@ -12,7 +12,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if (-not $IsLinux) { throw 'This test uses a Linux Win32 shim and requires cc.' }
+if (-not $IsLinux) { throw 'This test uses a Linux Win32 shim and requires a C++23 compiler.' }
 
 $cases = @(
   @{ Name = 'normal stop'; Mode = 0; Warning = ''; Parked = $false }
@@ -37,30 +37,7 @@ function Start-Process {
 }
 
 function Initialize-ShutdownProbe($Bundle) {
-  Add-Type -TypeDefinition @'
-using System;
-using System.Reflection;
-using System.Runtime.InteropServices;
-
-public static class MozkeyShutdownProbe
-{
-    public static void Load(string path, Assembly hotkeys, Assembly snapshot)
-    {
-        IntPtr library = NativeLibrary.Load(path);
-        DllImportResolver resolve = (name, assembly, flags) => library;
-        NativeLibrary.SetDllImportResolver(hotkeys, resolve);
-        NativeLibrary.SetDllImportResolver(snapshot, resolve);
-        NativeLibrary.SetDllImportResolver(typeof(MozkeyShutdownProbe).Assembly, resolve);
-    }
-
-    [DllImport("win32-fixture")] public static extern void Configure(int mode);
-    [DllImport("win32-fixture")] public static extern uint Registrations();
-    [DllImport("win32-fixture")] public static extern int PostCalls();
-    [DllImport("win32-fixture")] public static extern int UnregisterCalls();
-    [DllImport("win32-fixture")] public static extern ulong PostTimeMilliseconds();
-    [DllImport("win32-fixture")] public static extern void ResumeWorker();
-}
-'@
+  Add-Type -LiteralPath (Join-Path $PSScriptRoot 'fixtures/MozkeyShutdownProbe.cs')
 
   $interop = Join-Path $Bundle 'interop'
   foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs') {
@@ -73,7 +50,7 @@ public static class MozkeyShutdownProbe
 function Assert-StartupRollback($CaptureRoot, $Failure) {
   Assert-True ($null -ne $Failure) 'Watch succeeded despite the failed F11 registration.'
   Assert-True ($Failure.Message -match 'F11.*Windows エラー 1409') 'The F11 registration error was lost.'
-  Assert-True ($Failure.Message -match '登録解除.*Windows エラー 5\b') "The F9 rollback error was lost: $($Failure.Message)"
+  Assert-True ($Failure.Message -match '解除.*Windows エラー 5\b') "The F9 rollback error was lost: $($Failure.Message)"
   Assert-True ([MozkeyShutdownProbe]::UnregisterCalls() -eq 1) 'The worker did not try to release the registered F9 key.'
   Assert-True (-not [IO.File]::Exists((Join-Path $CaptureRoot 'current.txt'))) 'Watch published a capture without hotkeys.'
   Assert-True (@(Get-ChildItem -LiteralPath $CaptureRoot -Recurse -Filter 'events.etl').Count -eq 0) 'Watch started ETW without hotkeys.'
@@ -92,8 +69,6 @@ function Assert-ShutdownTiming($Bundle) {
 }
 
 function Invoke-WatchCase($Case, $Bundle) {
-  Initialize-ShutdownProbe $Bundle
-  [MozkeyShutdownProbe]::Configure($Case.Mode)
   $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
   $rejectEtw = Join-Path $Bundle 'reject-etw-stop'
   $etwRejected = $Case['RejectEtw']
@@ -195,7 +170,13 @@ function Invoke-IsolatedCase($Case, $Bundle) {
 if ($PSCmdlet.ParameterSetName -eq 'Case') {
   $case = $cases[$Mode]
   try {
-    Invoke-WatchCase $case $Bundle
+    Initialize-ShutdownProbe $Bundle
+    [MozkeyShutdownProbe]::Configure($case.Mode)
+    try {
+      Invoke-WatchCase $case $Bundle
+    } finally {
+      [MozkeyShutdownProbe]::FinishFixture()
+    }
     Write-Information -InformationAction Continue "PASS $($case.Name)"
   } catch {
     Write-Information -InformationAction Continue "FAIL $($case.Name) - $($_.Exception.Message)"
@@ -210,7 +191,7 @@ $fixtures = Join-Path $PSScriptRoot 'fixtures'
 $failed = 0
 try {
   $shim = Join-Path $root 'win32.so'
-  & cc -std=c11 -shared -fPIC -pthread (Join-Path $fixtures 'Fake-MozkeyWin32.c') -o $shim
+  & c++ -std=c++23 -shared -fPIC -pthread (Join-Path $fixtures 'Fake-MozkeyWin32.cpp') -o $shim
   if ($LASTEXITCODE -ne 0) { throw 'Could not compile the Win32 fixture.' }
 
   foreach ($case in $cases) {

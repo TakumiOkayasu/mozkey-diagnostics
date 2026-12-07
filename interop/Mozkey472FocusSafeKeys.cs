@@ -18,7 +18,7 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
     // No repeat, Ctrl, Shift.
     private const uint Modifiers = 0x4000 | 0x0002 | 0x0004;
     private const uint VkF1 = 0x70;
-    private const string HotkeyRecoveryMessage = "同じホットキーを再登録できない場合は、採取を開始した PowerShell を閉じてください。";
+    private const string HotkeyRecoveryMessage = "同じショートカットを登録し直せない場合は、記録を始めた PowerShell を閉じてください。";
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(1);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -120,7 +120,7 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
                     int win32Error = Marshal.GetLastWin32Error();
                     throw new InvalidOperationException(string.Format(
                         CultureInfo.CurrentCulture,
-                        "Ctrl+Shift+F{0} を登録できませんでした（Windows エラー {1}）。同じショートカットを使うアプリを閉じて、採取をやり直してください。",
+                        "Ctrl+Shift+F{0} を登録できませんでした (Windows エラー {1})。同じショートカットを使うアプリを閉じて、記録をやり直してください。",
                         number,
                         win32Error));
                 }
@@ -145,7 +145,7 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
 
             if (result < 0)
             {
-                throw new InvalidOperationException("採取キーを読み取れませんでした（Windows エラー " + Marshal.GetLastWin32Error() + "）。");
+                throw new InvalidOperationException("ショートカットの入力を読み取れませんでした (Windows エラー " + Marshal.GetLastWin32Error() + ")。");
             }
         }
         catch (Exception ex)
@@ -165,14 +165,14 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
                 if (!UnregisterHotKey(IntPtr.Zero, numbers[i]) && unregisterError is null)
                 {
                     int code = Marshal.GetLastWin32Error();
-                    unregisterError = CreateShutdownException("採取キーの登録解除を確認できませんでした", code);
+                    unregisterError = CreateShutdownException("ショートカットを解除できませんでした", code);
                 }
             }
 
             if (!ready.Task.IsCompleted && error is Exception startupError)
             {
                 ready.SetException(unregisterError is Win32Exception releaseError
-                    ? new AggregateException("採取キーを初期化できませんでした。", startupError, releaseError)
+                    ? new AggregateException("ショートカットの設定に失敗しました。", startupError, releaseError)
                     : startupError);
             }
         }
@@ -208,11 +208,11 @@ public sealed class Mozkey472FocusSafeKeys : IDisposable
 
         if (postError is int sendError)
         {
-            throw CreateShutdownException("採取キーの終了メッセージを送信できませんでした", sendError);
+            throw CreateShutdownException("ショートカットの監視を止める通知を送れませんでした", sendError);
         }
 
         throw new TimeoutException(string.Format(
-            CultureInfo.CurrentCulture, "採取キーの待機が{0}秒以内に終了しませんでした。{1}",
+            CultureInfo.CurrentCulture, "ショートカットの監視が{0}秒以内に止まりませんでした。{1}",
             ShutdownTimeout.TotalSeconds, HotkeyRecoveryMessage));
     }
 

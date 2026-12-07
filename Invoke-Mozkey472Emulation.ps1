@@ -210,7 +210,7 @@ try {
       if ($outcome -eq 'BaselineFailed') {
         Write-EmulationNotice '最初から入力先にフォーカスがある状態で日本語入力に切り替わらず、復帰後の結果と比較できません。'
       }
-      Write-EmulationNotice '結論　判定に必要な隔離ログを採取できませんでした。保存先のログを確認してください。'
+      Write-EmulationNotice '結論　判定に必要な隔離ログを取得できませんでした。保存先のログを確認してください。'
       2
     }
   }
@@ -218,7 +218,7 @@ try {
   $message = "隔離テストを完了できませんでした。`n$($_.Exception.Message)"
   if ($summaryPath -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
     Write-EmulationNotice $message
-    Write-EmulationNotice '結論　判定に必要な隔離ログを採取できませんでした。'
+    Write-EmulationNotice '結論　判定に必要な隔離ログを取得できませんでした。'
   } else {
     Write-Warning $message
   }
