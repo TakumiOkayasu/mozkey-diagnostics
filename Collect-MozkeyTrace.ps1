@@ -74,17 +74,17 @@ function Get-CurrentCapture {
   if (-not (Test-Path -LiteralPath $currentFile -PathType Leaf)) { return }
   $name = [IO.File]::ReadAllText($currentFile).Trim()
   if ($name -notmatch '^capture-\d{8}-\d{6}-(?<id>[a-f0-9]{32})$') {
-    throw 'captures\current.txt に記録された採取フォルダー名が正しくありません。'
+    throw 'captures\current.txt に書かれた保存先フォルダーの名前が正しくありません。'
   }
 
   $path = Join-Path $captureRoot $name
   $manifestPath = Join-Path $path 'capture.json'
   if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw '採取先に capture.json が見つかりません。'
+    throw '保存先に capture.json が見つかりません。'
   }
   $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
   if ($manifest.Session -ne ('Mozkey472-' + $Matches.id)) {
-    throw 'capture.json の ETW セッション名が採取フォルダー名と一致しません。'
+    throw 'capture.json の ETW セッション名が保存先フォルダーの名前と一致しません。'
   }
   return [pscustomobject]@{ Path = $path; Manifest = $manifest }
 }
@@ -100,7 +100,7 @@ function Get-ActiveTime {
 function Get-ForegroundSnapshot($WaitSeconds) {
   Initialize-SnapshotQuery
   if ($WaitSeconds -gt 0) {
-    Write-Information "対象の入力欄に戻ってください。$WaitSeconds 秒後に採取します。"
+    Write-Information "対象の入力欄に戻ってください。$WaitSeconds 秒後に入力欄の状態を記録します。"
     Start-Sleep -Seconds $WaitSeconds
   }
 
@@ -225,7 +225,7 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
     $warning = $null
     if ($null -eq $snapshot) {
       $observation.SnapshotStatus = 'Unavailable'
-      $warning = "入力欄の状態を採取できませんでした。操作結果は $file に保存しました。"
+      $warning = "入力欄の状態を確認できませんでした。操作結果は $file に保存しました。"
     } else {
       foreach ($entry in $snapshot.GetEnumerator()) {
         $observation[$entry.Key] = $entry.Value
@@ -300,7 +300,7 @@ function Export-Trace($Path) {
 
 function Open-EtwSession($Capture) {
   if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
-    Write-Warning 'MozkeyTraceControl.exe が見つかりません。スナップショットのみ採取します。'
+    Write-Warning 'MozkeyTraceControl.exe が見つかりません。入力先の状態だけを記録します。'
     return
   }
 
@@ -313,7 +313,7 @@ function Open-EtwSession($Capture) {
   if ($startCode -ne 0) {
     Write-Warning "ETW を開始できませんでした（状態コード $startCode）。操作結果とスナップショットは記録します。ETW の詳細は etw-start.txt を確認してください。"
     if ($startCode -eq 5) {
-      Write-Warning 'ETW が必要な場合は、いったん採取を終え、管理者として開いた PowerShell でやり直してください。'
+      Write-Warning 'ETW が必要な場合は、いったん記録を止め、管理者として開いた PowerShell でやり直してください。'
     }
     return
   }
@@ -333,7 +333,7 @@ function Close-EtwSession($Capture) {
     return
   }
   if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
-    throw 'MozkeyTraceControl.exe を元のフォルダーに戻し、-Action Stop で採取を終了してください。'
+    throw 'MozkeyTraceControl.exe を元のフォルダーに戻し、-Action Stop で記録を止めてください。'
   }
   $stopOutput = & $controller stop $Capture.Manifest.Session
   $stopCode = $LASTEXITCODE
@@ -344,7 +344,7 @@ function Close-EtwSession($Capture) {
       Write-Warning "ETW は停止しました。終了時の欠落件数は取得できませんでした（状態コード $stopCode）。変換後の decoder.txt を確認してください。"
     }
   } elseif ($stopCode -ne 0) {
-    throw "ETW を停止できませんでした（状態コード $stopCode）。採取を開始したユーザーで管理者 PowerShell を開き、-Action Stop を実行してください。"
+    throw "ETW を停止できませんでした（状態コード $stopCode）。記録を始めたユーザーで管理者 PowerShell を開き、-Action Stop を実行してください。"
   }
 }
 
@@ -387,7 +387,7 @@ function Read-GuidedKey($Prompt, [string[]] $Choices, $Deadline, $StopRequest) {
 
 function Wait-GuidedSnapshot($Deadline, $StopRequest, $Seconds) {
   if ($Seconds -gt 0) {
-    Write-Information "対象の入力欄に戻ってください。$Seconds 秒後に採取します。"
+    Write-Information "対象の入力欄に戻ってください。$Seconds 秒後に入力欄の状態を記録します。"
     $snapshotAt = (Get-ActiveTime) + [uint64] [TimeSpan]::FromSeconds($Seconds).Ticks
     while ((Get-ActiveTime) -lt $snapshotAt -and (Test-RecordingActive $Deadline $StopRequest)) {
       Start-Sleep -Milliseconds 100
@@ -444,7 +444,7 @@ function Wait-CaptureHotkey($Listener, $Deadline, $StopRequest) {
 function Invoke-SymptomRecording($Capture, $Listener, $Deadline, $StopRequest) {
   Write-Information @'
 待機を開始しました。症状に気づいたら、入力欄を離れずに Ctrl+Shift+F9 を押してください。
-状態を記録したら採取を終了します。症状の記録を付けずに終えるには Ctrl+Shift+F11 を押してください。
+状態を保存したら自動で終了します。症状の記録を付けずに終えるには Ctrl+Shift+F11 を押してください。
 '@
 
   $press = Wait-CaptureHotkey $Listener $Deadline $StopRequest
@@ -456,14 +456,14 @@ function Invoke-SymptomRecording($Capture, $Listener, $Deadline, $StopRequest) {
 
 function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest) {
   Write-Information @'
-採取を開始しました。PowerShell は開いたまま、空の入力欄にカーソルを置いてください。
+記録を開始しました。PowerShell は開いたまま、空の入力欄にカーソルを置いてください。
 ロック解除後は同じ欄で左 Alt＋バッククォートを試します。
 続けて IME ボタンの左クリック、ホバー、右クリックを確認します。
 入力欄にカーソルを置いたまま Ctrl＋Shift と次のキーを押してください。
   F8   ロック前の状態を記録
   F9   解除後に4つの症状がそろった
   F10  解除後に4項目を確認したが、症状はそろわなかった
-  F11  採取を終了して保存
+  F11  記録を止めて保存
 記録すると、この画面に結果が出ます。Windows の効果音が有効なら音も鳴ります。
 '@
 
@@ -491,7 +491,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     [int] $SnapshotDelay = 5, [switch] $Watch) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
-  if ($null -eq $lock) { throw '別の採取が実行中です。-Action Status で確認し、終了する場合は -Action Stop を実行してください。' }
+  if ($null -eq $lock) { throw '別の記録が進行中です。-Action Status で確認し、終了する場合は -Action Stop を実行してください。' }
   $focusSafeListener = $null
   $capture = $null
   try {
@@ -524,7 +524,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     Write-Information "保存先 $path"
 
     if ($SnapshotsOnly) {
-      Write-Information 'スナップショットのみ採取します。'
+      Write-Information '入力先の状態だけを記録します。'
     } else {
       Open-EtwSession $capture
     }
@@ -546,6 +546,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     try {
       try {
         if ($null -ne $focusSafeListener) { $focusSafeListener.Dispose() }
+      } catch [TimeoutException], [ComponentModel.Win32Exception] {
+        Write-Warning ($_.Exception.GetBaseException().Message)
       } finally {
         if ($null -ne $capture) { Complete-Capture $capture }
       }
@@ -553,7 +555,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       $lock.Dispose()
     }
   }
-  Write-Information "採取を終了しました。保存先 $path"
+  Write-Information "記録を終了しました。保存先 $path"
   Write-Output $path
 }
 
@@ -571,7 +573,7 @@ switch ($Action) {
     Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch
   }
   'Guided' {
-    if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で採取する場合は -Action Record を使ってください。' }
+    if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で記録する場合は -Action Record を使ってください。' }
     if ($ObservedAt) { throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。' }
     Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
   }
@@ -581,7 +583,7 @@ switch ($Action) {
   'Mark' {
     $capture = Get-CurrentCapture
     if (-not $capture -or (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
-      throw '実行中の採取がありません。-Action Record で開始するか、-Action Snapshot で状態を採取してください。'
+      throw '記録は実行されていません。-Action Record で開始するか、-Action Snapshot で状態を保存してください。'
     }
     Write-CaptureObservation $capture.Path $Step $Result $DelaySeconds -ObservedAt $ObservedAt
   }
@@ -589,11 +591,11 @@ switch ($Action) {
     $lock = Get-CaptureLock
     try {
       $capture = Get-CurrentCapture
-      if (-not $capture) { throw '終了する採取がありません。' }
+      if (-not $capture) { throw '停止する記録がありません。' }
       if (-not (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
         if ($null -eq $lock) {
           [IO.File]::WriteAllText((Join-Path $capture.Path 'stop.request'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
-          Write-Information '停止を要求しました。最初の PowerShell に "採取を終了しました" と表示されるまで待ってください。'
+          Write-Information '停止を要求しました。最初の PowerShell に "記録を終了しました" と表示されるまで待ってください。'
         } else {
           Complete-Capture $capture
         }
@@ -605,11 +607,11 @@ switch ($Action) {
   }
   'Status' {
     $capture = Get-CurrentCapture
-    if (-not $capture) { Write-Output '採取はまだ始まっていません。'; break }
+    if (-not $capture) { Write-Output '記録はまだ始まっていません。'; break }
     if (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt')) {
-      Write-Information '採取は終了しています。'
+      Write-Information '記録は終了しています。'
     } else {
-      Write-Information '採取の完了を確認できません。中断した場合は -Action Stop を実行してください。'
+      Write-Information '記録の終了を確認できません。中断した場合は -Action Stop を実行してください。'
     }
     Write-Output $capture.Path
   }
