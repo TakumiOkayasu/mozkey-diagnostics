@@ -72,8 +72,9 @@ F9 の記録は `marks-*.json` にあります。
 ## ロック前後の動作を比較する
 
 ロック前と解除直後に同じ操作を試して比べる場合は、`Record -FocusSafe` を使います。
-管理者の PowerShell で実行してください。`-RequireEtw` を付けると、ETW を開始できなかった時点で終了し、開始結果を保存します。
-入力先の状態だけを記録する場合は、`-RequireEtw` を `-SnapshotsOnly` に置き換えてください。
+Mozkey 本体の状態を調べる場合は、[診断版](#診断版-mozkey-を導入する)を入れ、管理者の PowerShell を開いてください。
+`-RequireEtw` を付けると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で記録を終了し、`etw-start.txt` に結果を残します。
+入力先の状態だけを記録する場合は `-RequireEtw` の代わりに `-SnapshotsOnly` を指定してください。
 [作業フォルダーに移動](#powershell-を開く)してから実行します。
 
 ```powershell
@@ -113,21 +114,6 @@ IME ボタンはタスクバーの `A` または `あ` です。
 Windows の設定に応じて、記録時に確認音が鳴ります。IME の選び直し、再ロック、アプリの再起動は記録後に試してください。
 必要に応じて、新しいメモ帳の空欄でも4項目を試して結果を控えます。元の欄に戻ると、フォーカスの移動だけで復帰したかを確認できます。
 比較を終えたら [記録を止めてください](#記録を止める)。
-
-記録が終わったら、保存先の `capture-summary.json` を開いてください。
-`Observations` には記録が時刻順に並びます。
-F8 を押すたびに新しい `ComparisonAttempt` が始まり、次の F8 までの F9 と F10 が同じ番号になります。
-F8 より前の結果には番号が付きません。
-番号は操作で付けた目印です。実際のロックと解除は `SessionTransitions` の `Lock` と `Unlock` を確認してください。
-Windows の監査ログで対象セッションのイベントを読めたときだけ時刻が入ります。
-`NoMatchingEvents` は該当イベントなし、`Unavailable` は読み取り不可を表します。
-
-`Trace` には ETW の開始結果、プロバイダーごとの状態、終了時の欠落件数が入ります。
-`EventsFile` が `events.csv` なら、切り替えキーの受信や IME の開閉を同じ時刻で照合できます。
-Mozkey 内部のイベントには診断版が必要です。
-`StartFailed` なら ETW は開始できていません。コードが 5 の場合、ETW を取るには管理者の PowerShell で採り直してください。
-共有するときは `capture-summary.json` と、あれば `events.csv` を添えてください。
-
 
 ### ほかの記録方法
 
@@ -208,6 +194,20 @@ Mozkey 自身がキーやクリックを受け取った記録も必要な場合�
 | `MarkerJst` | 結果を保存する操作の時刻。ショートカットではキー入力を受け取った時刻 |
 | `SnapshotJst` | 前面のアプリの状態を調べ始めた時刻 |
 | `OperationJst` | `-ObservedAt` で指定した操作時刻。指定しなければ空欄 |
+
+### ロック解除後に Mozkey の入力先が戻ったかを比較する
+
+`events.csv` の `pid` を記録時の `ForegroundProcessId` と照合し、解除直後の行を、症状が出た回と正常な回で比較します。
+正常時の比較には、解除直後に左 Alt+バッククォートで `A` から `あ` に切り替わった回を使います。
+
+| Mozkey のイベント | 確認する値 |
+| --- | --- |
+| `tip.focus.thread_return` | `hr` と `document`。スレッドにフォーカスが戻った時点で入力先を取得できたか |
+| `tip.focus.document` / `tip.focus.document_top` | `document` と `context`。その後の通知で入力先と入力コンテキストを取得できたか |
+| `tip.keyboard.preserved` / `tip.keyboard.test_down` | 切り替えキーが Mozkey まで届いたか |
+
+症状が出た回で `document=0` のあとに入力先を取得できた記録がなければ、フォーカス復帰処理を確認します。
+イベントが見当たらない場合は、下の手順で診断版の動作と記録の欠落を確認してください。
 
 ### キーやクリックの受信を確かめる
 

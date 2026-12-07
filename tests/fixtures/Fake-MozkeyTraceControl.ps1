@@ -16,7 +16,7 @@ switch ($Command) {
       exit $fakeStartCode
     }
     [IO.File]::WriteAllText($Trace, 'fixture')
-    'start_status=0', 'mozkey_enable=0', 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0'
+    'start_status=0', "mozkey_enable=$fakeMozkeyEnableCode", 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0'
     exit 0
   }
   'stop' {

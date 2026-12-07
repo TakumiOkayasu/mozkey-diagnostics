@@ -200,8 +200,7 @@ function Format-JstTimestamp([DateTimeOffset] $Timestamp) {
 }
 
 function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch] $ResultOnly,
-    [DateTimeOffset] $MarkerUtc = [DateTimeOffset]::UtcNow, [switch] $Standalone, [string] $ObservedAt,
-    [int] $ComparisonAttempt) {
+    [DateTimeOffset] $MarkerUtc = [DateTimeOffset]::UtcNow, [switch] $Standalone, [string] $ObservedAt) {
   $operationTime = if ($ObservedAt) {
     [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture)
   }
@@ -220,9 +219,6 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
     SnapshotStatus = $snapshotStatus
     Step = $Label
     OperatorResult = $Outcome
-  }
-  if ($PSBoundParameters.ContainsKey('ComparisonAttempt')) {
-    $observation.ComparisonAttempt = if ($ComparisonAttempt -gt 0) { $ComparisonAttempt }
   }
   Write-JsonFile $file $observation
 
@@ -306,9 +302,8 @@ function Export-Trace($Path) {
 
 function Open-EtwSession($Capture, [switch] $Required) {
   if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
-    $message = 'MozkeyTraceControl.exe が見つかりません。'
-    if ($Required) { throw $message }
-    Write-Warning "$message 入力先の状態だけを記録します。"
+    if ($Required) { throw 'ETW の開始に必要な MozkeyTraceControl.exe が見つかりません。' }
+    Write-Warning 'MozkeyTraceControl.exe が見つかりません。入力先の状態だけを記録します。'
     return
   }
 
@@ -319,17 +314,21 @@ function Open-EtwSession($Capture, [switch] $Required) {
   $startCode = $LASTEXITCODE
   $startOutput | Set-Content -LiteralPath (Join-Path $path 'etw-start.txt') -Encoding ASCII
   if ($startCode -ne 0) {
-    $message = "ETW を開始できませんでした（状態コード $startCode）。ETW の詳細は etw-start.txt を確認してください。"
-    $accessDenied = '管理者として開いた PowerShell でやり直してください。'
     if ($Required) {
-      if ($startCode -eq 5) { $message = "$message $accessDenied" }
+      $message = "ETW を開始できませんでした (コード $startCode)。etw-start.txt を確認してください。"
+      if ($startCode -eq 5) { $message += ' 管理者として開いた PowerShell でやり直してください。' }
       throw $message
     }
-    Write-Warning "$message 操作結果とスナップショットは記録します。"
+    Write-Warning "ETW を開始できませんでした（状態コード $startCode）。操作結果とスナップショットは記録します。ETW の詳細は etw-start.txt を確認してください。"
     if ($startCode -eq 5) {
-      Write-Warning "ETW が必要な場合は、いったん記録を止めてください。$accessDenied"
+      Write-Warning 'ETW が必要な場合は、いったん記録を止め、管理者として開いた PowerShell でやり直してください。'
     }
     return
+  }
+
+  if ($Required -and $startOutput -notcontains 'mozkey_enable=0') {
+    $mozkeyStatus = $startOutput -like 'mozkey_enable=*'
+    throw "ETW の Mozkey プロバイダーを有効にできませんでした。$mozkeyStatus を etw-start.txt で確認してください。"
   }
 
   $unconfirmed = @('mozkey_enable', 'windows_tsf_enable', 'windows_tsf_ui_enable' |
@@ -368,119 +367,18 @@ function Get-CaptureLock {
   catch [IO.IOException] { return $null }
 }
 
-function Read-EtwStatus($Path) {
-  $status = @{}
-  if (Test-Path -LiteralPath $Path -PathType Leaf) {
-    foreach ($line in [IO.File]::ReadLines($Path)) {
-      if ($line -match '^(?<name>[a-z_]+)=(?<value>[0-9]+)$') {
-        $status[$Matches.name] = [long] $Matches.value
-      }
-    }
-  }
-  return $status
-}
-
-function Get-SessionTransitions([DateTimeOffset] $Start, [DateTimeOffset] $End, [int] $SessionId) {
-  $status = 'NoMatchingEvents'
-  $events = @()
-  try {
-    $events = @(Get-WinEvent -FilterHashtable @{
-        LogName = 'Security'
-        ProviderName = 'Microsoft-Windows-Security-Auditing'
-        Id = 4800, 4801
-        StartTime = $Start.UtcDateTime
-        EndTime = $End.UtcDateTime
-      } -ErrorAction Stop | ForEach-Object {
-        try {
-          $eventXml = [xml] $_.ToXml()
-          $session = $eventXml.SelectSingleNode("//*[local-name()='EventData']/*[local-name()='Data'][@Name='SessionId']")
-          if ($null -ne $session -and $session.InnerText -eq [string] $SessionId -and $null -ne $_.TimeCreated) {
-            $time = ([DateTimeOffset] $_.TimeCreated).ToUniversalTime()
-            [pscustomobject]@{
-              Event = if ($_.Id -eq 4800) { 'Lock' } else { 'Unlock' }
-              Utc = $time.ToString('o')
-              Jst = Format-JstTimestamp $time
-            }
-          }
-        } finally {
-          $_.Dispose()
-        }
-      } | Sort-Object Utc)
-    if ($events.Count -gt 0) { $status = 'Observed' }
-  } catch {
-    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { $status = 'Unavailable' }
-  }
-  return [ordered]@{ Status = $status; Events = $events }
-}
-
-function Write-CaptureSummary($Capture, $StartLog, [DateTimeOffset] $CompletedAt) {
-  $path = $Capture.Path
-  $stopLog = Read-EtwStatus (Join-Path $path 'etw-stop.txt')
-  $hasCsv = Test-Path -LiteralPath (Join-Path $path 'events.csv') -PathType Leaf
-  $hasEtl = Test-Path -LiteralPath (Join-Path $path 'events.etl') -PathType Leaf
-  $traceStatus = if ($StartLog['start_status'] -gt 0) { 'StartFailed' }
-    elseif ($hasCsv) { 'CsvAvailable' }
-    elseif ($hasEtl) { 'RawOnly' }
-    elseif ($Capture.Manifest.SnapshotsOnlyRequested) { 'NotRequested' }
-    else { 'NoTrace' }
-
-  $observations = @(Get-ChildItem -LiteralPath $path -File -Filter 'marks-*.json' | Sort-Object Name |
-    ForEach-Object {
-      $mark = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json
-      foreach ($field in @('Marker', 'Operation', 'Snapshot')) {
-        $utc = "${field}Utc"
-        if ($null -ne $mark.$utc) {
-          $time = ([DateTimeOffset] $mark.$utc).ToUniversalTime()
-          $mark.$utc = $time.ToString('o')
-          $mark."${field}Jst" = Format-JstTimestamp $time
-        }
-      }
-      $mark
-    })
-  $startedAt = [DateTimeOffset] $Capture.Manifest.RecordingStartUtc
-  $transitions = if ($Capture.Manifest.FocusSafeRequested) {
-    Get-SessionTransitions $startedAt $CompletedAt $Capture.Manifest.WindowsSessionId
-  } else { [ordered]@{ Status = 'NotRequested'; Events = @() } }
-
-  $summary = [ordered]@{
-    Session = $Capture.Manifest.Session
-    RecordingStartJst = Format-JstTimestamp $startedAt
-    CompletedJst = Format-JstTimestamp $CompletedAt
-    Trace = [ordered]@{
-      Status = $traceStatus
-      StartStatus = $StartLog['start_status']
-      ProviderStatus = [ordered]@{
-        mozkey_enable = $StartLog['mozkey_enable']
-        windows_tsf_enable = $StartLog['windows_tsf_enable']
-        windows_tsf_ui_enable = $StartLog['windows_tsf_ui_enable']
-      }
-      StopStatus = $stopLog['control_status']
-      EventsLost = $stopLog['events_lost']
-      BuffersLost = $stopLog['log_buffers_lost']
-      EventsFile = if ($hasCsv) { 'events.csv' }
-    }
-    SessionTransitions = $transitions
-    Observations = $observations
-  }
-  $summaryPath = Join-Path $path 'capture-summary.json'
-  Write-JsonFile $summaryPath $summary
-  Write-Information "採取結果をまとめました。まず $summaryPath を開いてください。"
-}
-
 function Complete-Capture($Capture) {
-  $startLog = Read-EtwStatus (Join-Path $Capture.Path 'etw-start.txt')
-  $startStatus = $startLog['start_status']
+  $etw = Join-Path $Capture.Path 'etw-start.txt'
+  $startLog = if ([IO.File]::Exists($etw)) { [IO.File]::ReadAllLines($etw) }
+  $startFailed = $startLog -match '^start_status=[1-9][0-9]*$'
   $attempted = Test-Path -LiteralPath (Join-Path $Capture.Path 'etw-starting.txt') -PathType Leaf
-  if (($attempted -or $startStatus -eq 0) -and -not ($startStatus -gt 0)) {
+  if (($attempted -or $startLog -contains 'start_status=0') -and -not $startFailed) {
     Close-EtwSession $Capture
   }
 
   try { Export-Trace $Capture.Path }
   catch { Write-Warning "ETL を変換できませんでした。events.etl は残っています。`n$($_.Exception.Message)" }
-  $completedAt = [DateTimeOffset]::UtcNow
-  try { Write-CaptureSummary $Capture $startLog $completedAt }
-  catch { Write-Warning "採取結果の一覧を作れませんでした。保存済みのログを確認してください。`n$($_.Exception.Message)" }
-  [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), $completedAt.ToString('o'), $utf8)
+  [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
 }
 
 function Test-RecordingActive($Deadline, $StopRequest) {
@@ -579,27 +477,20 @@ function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest)
   F9   解除後に4つの症状がそろった
   F10  解除後に4項目を確認したが、症状はそろわなかった
   F11  記録を止めて保存
-もう一度比較する場合は、ロックの前に F8 を押してください。
 記録すると、この画面に結果が出ます。Windows の効果音が有効なら音も鳴ります。
 '@
 
   $observedUnlock = $false
-  $comparisonAttempt = 0
-  while ($null -ne ($press = Wait-CaptureHotkey $Listener $Deadline $StopRequest)) {
+  :recording while ($null -ne ($press = Wait-CaptureHotkey $Listener $Deadline $StopRequest)) {
     if ($press.Number -eq 11) { break }
 
     switch ($press.Number) {
-      8 {
-        $comparisonAttempt++
-        $stepName = 'baseline-after'
-        $outcome = 'Observed'
-        $message = "比較 $comparisonAttempt のロック前の状態を保存しました。"
-      }
+      8 { $stepName = 'baseline-after'; $outcome = 'Observed'; $message = 'ロック前の記録を保存しました。' }
       9 { $stepName = 'unlock-symptom'; $outcome = 'SymptomConfirmed'; $message = '症状ありの記録を保存しました。' }
       10 { $stepName = 'unlock-no-symptom'; $outcome = 'SymptomNotObserved'; $message = '症状がそろわなかった記録を保存しました。' }
       default { continue recording }
     }
-    $file = Write-CaptureObservation $Capture.Path $stepName $outcome 0 -MarkerUtc $press.ReceivedAt -ComparisonAttempt $comparisonAttempt
+    $file = Write-CaptureObservation $Capture.Path $stepName $outcome 0 -MarkerUtc $press.ReceivedAt
     if ($press.Number -in @(9, 10)) { $observedUnlock = $true }
     Write-Information "$message`n$file"
     Send-FocusSafeAcknowledgement
@@ -681,8 +572,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   Write-Output $path
 }
 
-if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch', 'Guided'))) {
-  throw '-RequireEtw は -Action Record、Watch、Guided で使えます。-SnapshotsOnly とは同時に指定できません。'
+if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch'))) {
+  throw '-RequireEtw は -Action Record または Watch で使えます。-SnapshotsOnly とは同時に指定できません。'
 }
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
@@ -700,7 +591,7 @@ switch ($Action) {
   'Guided' {
     if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で記録する場合は -Action Record を使ってください。' }
     if ($ObservedAt) { throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。' }
-    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds -RequireEtw:$RequireEtw
+    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
   }
   'Snapshot' {
     Write-CaptureObservation (Initialize-CaptureFolder 'snapshot') $Step $Result $DelaySeconds -Standalone -ObservedAt $ObservedAt
