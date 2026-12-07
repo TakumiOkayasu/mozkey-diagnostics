@@ -30,6 +30,7 @@ function Invoke-TestCase($Name, [scriptblock] $Test) {
   [void][IO.Directory]::CreateDirectory($captureRoot)
   $currentFile = Join-Path $captureRoot 'current.txt'
   $fakeStopCode = 0
+  $fakeStartCode = 0
   $fakeControllerCalls.Clear()
   $exported.Clear()
   try {
@@ -50,7 +51,15 @@ function Initialize-TraceFixture($StartLog) {
   if ($null -ne $StartLog) {
     [IO.File]::WriteAllText((Join-Path $captureRoot 'etw-start.txt'), $StartLog)
   }
-  return [pscustomobject]@{ Path = $captureRoot; Manifest = @{ Session = 'fixture' } }
+  return [pscustomobject]@{
+    Path = $captureRoot
+    Manifest = @{
+      Session = 'fixture'
+      RecordingStartUtc = '2026-12-02T04:50:00.0000000+00:00'
+      SnapshotsOnlyRequested = $false
+      FocusSafeRequested = $false
+    }
+  }
 }
 
 function Get-ObservationIndex($Path) {
@@ -212,6 +221,28 @@ try {
     $capture = Get-CurrentCapture
     Assert-True ($exported.Contains($capture.Path)) 'The partially armed session was not exported.'
   }
+  Invoke-TestCase 'failed ETW start is distinguishable from a snapshot-only capture' {
+    $fakeStartCode = 5
+    $path = Invoke-Recording -Minutes 1 3>$null
+    $summary = Get-Content -LiteralPath (Join-Path $path 'capture-summary.json') -Raw | ConvertFrom-Json
+    Assert-True ($summary.Trace.Status -eq 'StartFailed' -and $summary.Trace.StartStatus -eq 5) 'Access denied looked like a successful trace.'
+    Assert-True ($null -eq $summary.Trace.EventsFile) 'Summary advertised events that were not exported.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start') 'A failed start triggered STOP.'
+    Assert-True (Test-Path (Join-Path $path 'complete.txt')) 'Failed ETW start suppressed capture completion.'
+
+    function Get-ActiveTime { throw 'The collector asked for reproduction after ETW failed.' }
+    $failure = try { Invoke-Recording -Minutes 1 -RequireEtw 3>$null } catch { $_ }
+    Assert-True ($failure.Exception.Message -match 'ETW.*5') 'Required ETW did not stop cleanly on access denied.'
+    $capture = Get-CurrentCapture
+    Assert-True (Test-Path (Join-Path $capture.Path 'capture-summary.json')) 'Required ETW failure lost its diagnostic result.'
+    Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Required ETW failure left an unfinished capture.'
+
+    function Get-ActiveTime { $script:clock += 600000001; return $script:clock }
+    $path = Invoke-Recording -Minutes 1 -SnapshotsOnly
+    $summary = Get-Content -LiteralPath (Join-Path $path 'capture-summary.json') -Raw | ConvertFrom-Json
+    Assert-True ($summary.Trace.Status -eq 'NotRequested') 'An intentional snapshot-only capture looked like a failed start.'
+  }
+
   Invoke-TestCase 'truncated start log still stops and exports the trace' {
     $fixture = Initialize-TraceFixture 'mozkey_enable=0'
     Complete-Capture $fixture
@@ -325,8 +356,9 @@ try {
       Queue = [Collections.Generic.Queue[object]]::new()
       Disposed = $false
     }
-    foreach ($number in @(8, 9, 10, 11)) {
-      $keys.Queue.Enqueue([pscustomobject]@{ Number = $number; ReceivedAt = $started.AddSeconds($number) })
+    $offset = 7
+    foreach ($number in @(9, 8, 9, 10, 8, 10, 11)) {
+      $keys.Queue.Enqueue([pscustomobject]@{ Number = $number; ReceivedAt = $started.AddSeconds($offset++) })
     }
     $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { $this.Queue.Dequeue() }
     $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
@@ -356,22 +388,55 @@ try {
       }
     }
 
+    function Get-WinEvent($FilterHashtable) {
+      Assert-True ($FilterHashtable.LogName -eq 'Security' -and ($FilterHashtable.Id -join ',') -eq '4800,4801') 'Unexpected audit events were requested.'
+      Assert-True ($FilterHashtable.EndTime -ge $FilterHashtable.StartTime) 'Invalid event query time range.'
+      foreach ($values in @(@(4801, 1, 3), @(4801, 2, 2), @(4800, 1, 1))) {
+        $event = [pscustomobject]@{
+          Id = $values[0]
+          TimeCreated = $FilterHashtable.StartTime.AddTicks($values[2])
+          TestSession = $values[1]
+        }
+        $event | Add-Member -MemberType ScriptMethod -Name ToXml -Value {
+          return "<Event><EventData><Data Name='TargetUserName'>private-account</Data><Data Name='SessionId'>$($this.TestSession)</Data></EventData></Event>"
+        }
+        $event | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+        $event
+      }
+    }
+    function Get-Process($Id) {
+      Assert-True ($Id -eq $PID) 'Unexpected process lookup.'
+      return [pscustomobject]@{ SessionId = 1 }
+    }
+
     [void](Invoke-Recording -Minutes 120 -FocusSafe 3>$null)
     Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'Keys were not processed and released.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Focus-safe recording did not finalize ETW.'
     $capture = Get-CurrentCapture
     Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Focus-safe recording did not finish.'
-    $marks = Get-ObservationIndex $capture.Path
-    Assert-True ($marks.Count -eq 3) 'Expected baseline and both separately observed unlock outcomes.'
-    Assert-True ($marks['baseline-after'].SnapshotStatus -eq 'Captured') 'Baseline snapshot was missing.'
-    $symptom = $marks['unlock-symptom']
+    $summaryPath = Join-Path $capture.Path 'capture-summary.json'
+    $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+    $observations = @($summary.Observations)
+    $expectedSteps = 'unlock-symptom,baseline-after,unlock-symptom,unlock-no-symptom,baseline-after,unlock-no-symptom'
+    Assert-True (($observations.Step -join ',') -eq $expectedSteps) 'Summary omitted or reordered the observations.'
+    Assert-True ($null -eq $observations[0].ComparisonAttempt) 'An outcome before F8 was assigned to a later baseline.'
+    Assert-True (($observations[1..5].ComparisonAttempt -join ',') -eq '1,1,1,2,2') 'Summary split one comparison or joined two.'
+    Assert-True ($observations[1].SnapshotStatus -eq 'Captured') 'Baseline snapshot was missing.'
+    $symptom = $observations[2]
     Assert-True ($symptom.OperatorResult -eq 'SymptomConfirmed') 'The symptom was not reported.'
-    Assert-True ($symptom.MarkerUtc -eq $started.AddSeconds(9).ToString('o')) 'Hotkey UTC time was not preserved.'
+    $summaryJson = Get-Content -LiteralPath $summaryPath -Raw
+    Assert-True ($summaryJson -match '"MarkerUtc"\s*:\s*"2026-12-02T04:50:09\.0000000\+00:00"') 'Summary changed the hotkey UTC timestamp.'
+    Assert-True ($summaryJson -match '"MarkerJst"\s*:\s*"2026-12-02T13:50:09\.0000000\+09:00"') 'Summary changed the hotkey JST timestamp.'
     Assert-True ($null -eq $symptom.OperationUtc) 'The hotkey time was mislabeled as the operation time.'
     Assert-True ($symptom.SnapshotStatus -eq 'Captured' -and $symptom.FocusPresent) 'The foreground metadata was missing.'
-    $noSymptom = $marks['unlock-no-symptom']
+    $noSymptom = $observations[3]
     Assert-True ($noSymptom.OperatorResult -eq 'SymptomNotObserved') 'The completed negative observation was lost.'
     Assert-True ($noSymptom.SnapshotStatus -eq 'Unavailable') 'Unavailable metadata was not identified.'
+    Assert-True ($summary.Trace.StartStatus -eq 0 -and $summary.Trace.ProviderStatus.windows_tsf_enable -eq 5) 'Summary hid the partially armed trace.'
+    Assert-True ($summary.Trace.StopStatus -eq 0 -and $summary.Trace.EventsLost -eq 3) 'Summary hid event loss.'
+    Assert-True ($summary.SessionTransitions.Status -eq 'Observed') 'Summary lost the lock and unlock audit records.'
+    Assert-True (($summary.SessionTransitions.Events.Event -join ',') -eq 'Lock,Unlock') 'Summary lost event order or included another session.'
+    Assert-True ($summaryJson -notmatch 'private-account') 'Summary included account data.'
   }
 
   # One F9 press saves the observation before querying the foreground and completes the capture.

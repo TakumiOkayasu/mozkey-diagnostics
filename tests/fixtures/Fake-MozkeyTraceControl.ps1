@@ -11,6 +11,10 @@ $fakeControllerCalls.Add($Command)
 
 switch ($Command) {
   'start' {
+    if ($fakeStartCode -ne 0) {
+      "start_status=$fakeStartCode"
+      exit $fakeStartCode
+    }
     [IO.File]::WriteAllText($Trace, 'fixture')
     'start_status=0', 'mozkey_enable=0', 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0'
     exit 0

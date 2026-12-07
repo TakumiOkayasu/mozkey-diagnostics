@@ -72,11 +72,12 @@ F9 の記録は `marks-*.json` にあります。
 ## ロック前後の動作を比較する
 
 ロック前と解除直後に同じ操作を試して比べる場合は、`Record -FocusSafe` を使います。
-ETW ログが必要なら管理者の PowerShell を開きます。入力先の状態だけを記録する場合は `-SnapshotsOnly` を付けてください。
+管理者の PowerShell で実行してください。`-RequireEtw` を付けると、ETW を開始できなかった時点で終了し、開始結果を保存します。
+入力先の状態だけを記録する場合は、`-RequireEtw` を `-SnapshotsOnly` に置き換えてください。
 [作業フォルダーに移動](#powershell-を開く)してから実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -RequireEtw -Minutes 20
 ```
 
 v1.2.0 では、キーボードフォーカスがない場合の右クリックメニューの処理が変更されています。
@@ -112,6 +113,21 @@ IME ボタンはタスクバーの `A` または `あ` です。
 Windows の設定に応じて、記録時に確認音が鳴ります。IME の選び直し、再ロック、アプリの再起動は記録後に試してください。
 必要に応じて、新しいメモ帳の空欄でも4項目を試して結果を控えます。元の欄に戻ると、フォーカスの移動だけで復帰したかを確認できます。
 比較を終えたら [記録を止めてください](#記録を止める)。
+
+記録が終わったら、保存先の `capture-summary.json` を開いてください。
+`Observations` には記録が時刻順に並びます。
+F8 を押すたびに新しい `ComparisonAttempt` が始まり、次の F8 までの F9 と F10 が同じ番号になります。
+F8 より前の結果には番号が付きません。
+番号は操作で付けた目印です。実際のロックと解除は `SessionTransitions` の `Lock` と `Unlock` を確認してください。
+Windows の監査ログで対象セッションのイベントを読めたときだけ時刻が入ります。
+`NoMatchingEvents` は該当イベントなし、`Unavailable` は読み取り不可を表します。
+
+`Trace` には ETW の開始結果、プロバイダーごとの状態、終了時の欠落件数が入ります。
+`EventsFile` が `events.csv` なら、切り替えキーの受信や IME の開閉を同じ時刻で照合できます。
+Mozkey 内部のイベントには診断版が必要です。
+`StartFailed` なら ETW は開始できていません。コードが 5 の場合、ETW を取るには管理者の PowerShell で採り直してください。
+共有するときは `capture-summary.json` と、あれば `events.csv` を添えてください。
+
 
 ### ほかの記録方法
 
