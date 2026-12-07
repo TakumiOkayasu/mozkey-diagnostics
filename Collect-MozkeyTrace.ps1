@@ -11,6 +11,8 @@ param(
 
   [switch] $SnapshotsOnly,
 
+  [switch] $RequireEtw,
+
   [switch] $FocusSafe,
 
   [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{0,31}$')]
@@ -298,8 +300,9 @@ function Export-Trace($Path) {
   }
 }
 
-function Open-EtwSession($Capture) {
+function Open-EtwSession($Capture, [switch] $Required) {
   if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
+    if ($Required) { throw 'ETW の開始に必要な MozkeyTraceControl.exe が見つかりません。' }
     Write-Warning 'MozkeyTraceControl.exe が見つかりません。入力先の状態だけを記録します。'
     return
   }
@@ -311,11 +314,21 @@ function Open-EtwSession($Capture) {
   $startCode = $LASTEXITCODE
   $startOutput | Set-Content -LiteralPath (Join-Path $path 'etw-start.txt') -Encoding ASCII
   if ($startCode -ne 0) {
+    if ($Required) {
+      $message = "ETW を開始できませんでした (コード $startCode)。etw-start.txt を確認してください。"
+      if ($startCode -eq 5) { $message += ' 管理者として開いた PowerShell でやり直してください。' }
+      throw $message
+    }
     Write-Warning "ETW を開始できませんでした（状態コード $startCode）。操作結果とスナップショットは記録します。ETW の詳細は etw-start.txt を確認してください。"
     if ($startCode -eq 5) {
       Write-Warning 'ETW が必要な場合は、いったん記録を止め、管理者として開いた PowerShell でやり直してください。'
     }
     return
+  }
+
+  if ($Required -and $startOutput -notcontains 'mozkey_enable=0') {
+    $mozkeyStatus = $startOutput -like 'mozkey_enable=*'
+    throw "ETW の Mozkey プロバイダーを有効にできませんでした。$mozkeyStatus を etw-start.txt で確認してください。"
   }
 
   $unconfirmed = @('mozkey_enable', 'windows_tsf_enable', 'windows_tsf_ui_enable' |
@@ -488,7 +501,7 @@ function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest)
 }
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe,
-    [int] $SnapshotDelay = 5, [switch] $Watch) {
+    [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $RequireEtw) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
   if ($null -eq $lock) { throw '別の記録が進行中です。-Action Status で確認し、終了する場合は -Action Stop を実行してください。' }
@@ -526,7 +539,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     if ($SnapshotsOnly) {
       Write-Information '入力先の状態だけを記録します。'
     } else {
-      Open-EtwSession $capture
+      Open-EtwSession $capture -Required:$RequireEtw
     }
 
     $deadline = if ($Minutes -gt 0) { (Get-ActiveTime) + [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks }
@@ -559,6 +572,9 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   Write-Output $path
 }
 
+if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch'))) {
+  throw '-RequireEtw は -Action Record または Watch で使えます。-SnapshotsOnly とは同時に指定できません。'
+}
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
 }
@@ -567,10 +583,10 @@ if (($FocusSafe -or $Action -eq 'Watch') -and $ObservedAt) {
 }
 [void][IO.Directory]::CreateDirectory($captureRoot)
 switch ($Action) {
-  'Record' { Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe }
+  'Record' { Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw }
   'Watch' {
     $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
-    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch
+    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch -RequireEtw:$RequireEtw
   }
   'Guided' {
     if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で記録する場合は -Action Record を使ってください。' }

@@ -30,6 +30,8 @@ function Invoke-TestCase($Name, [scriptblock] $Test) {
   [void][IO.Directory]::CreateDirectory($captureRoot)
   $currentFile = Join-Path $captureRoot 'current.txt'
   $fakeStopCode = 0
+  $fakeStartCode = 0
+  $fakeMozkeyEnableCode = 0
   $fakeControllerCalls.Clear()
   $exported.Clear()
   try {
@@ -212,6 +214,21 @@ try {
     $capture = Get-CurrentCapture
     Assert-True ($exported.Contains($capture.Path)) 'The partially armed session was not exported.'
   }
+  Invoke-TestCase 'a required Mozkey trace stops before reproduction when ETW is unavailable' {
+    function Get-ActiveTime { throw 'Reproduction was offered without the Mozkey trace.' }
+
+    foreach ($scenario in @(@(5, 0, 'start_status=5', 'start'), @(0, 5, 'mozkey_enable=5', 'start,stop'))) {
+      $fakeStartCode, $fakeMozkeyEnableCode, $status, $expectedCalls = $scenario
+      $fakeControllerCalls.Clear()
+      $failure = try { Invoke-Recording -Minutes 1 -RequireEtw 3>$null } catch { $_ }
+      Assert-True ($failure.Exception.Message -match 'ETW.*5') 'The ETW failure was not explained.'
+      $capture = Get-CurrentCapture
+      Assert-True ((Get-Content (Join-Path $capture.Path 'etw-start.txt')) -contains $status) 'The ETW failure details were lost.'
+      Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'The failed capture did not finalize.'
+      Assert-True (($fakeControllerCalls -join ',') -eq $expectedCalls) 'The collector handled the ETW session incorrectly.'
+    }
+  }
+
   Invoke-TestCase 'truncated start log still stops and exports the trace' {
     $fixture = Initialize-TraceFixture 'mozkey_enable=0'
     Complete-Capture $fixture
@@ -356,7 +373,7 @@ try {
       }
     }
 
-    [void](Invoke-Recording -Minutes 120 -FocusSafe 3>$null)
+    [void](Invoke-Recording -Minutes 120 -FocusSafe -RequireEtw 3>$null)
     Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'Keys were not processed and released.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Focus-safe recording did not finalize ETW.'
     $capture = Get-CurrentCapture

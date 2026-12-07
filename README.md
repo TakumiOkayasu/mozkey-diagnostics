@@ -72,11 +72,13 @@ F9 の記録は `marks-*.json` にあります。
 ## ロック前後の動作を比較する
 
 ロック前と解除直後に同じ操作を試して比べる場合は、`Record -FocusSafe` を使います。
-ETW ログが必要なら管理者の PowerShell を開きます。入力先の状態だけを記録する場合は `-SnapshotsOnly` を付けてください。
+Mozkey 本体の状態を調べる場合は、[診断版](#診断版-mozkey-を導入する)を入れ、管理者の PowerShell を開いてください。
+`-RequireEtw` を付けると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で記録を終了し、`etw-start.txt` に結果を残します。
+入力先の状態だけを記録する場合は `-RequireEtw` の代わりに `-SnapshotsOnly` を指定してください。
 [作業フォルダーに移動](#powershell-を開く)してから実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -Minutes 20
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -RequireEtw -Minutes 20
 ```
 
 v1.2.0 では、キーボードフォーカスがない場合の右クリックメニューの処理が変更されています。
@@ -192,6 +194,20 @@ Mozkey 自身がキーやクリックを受け取った記録も必要な場合�
 | `MarkerJst` | 結果を保存する操作の時刻。ショートカットではキー入力を受け取った時刻 |
 | `SnapshotJst` | 前面のアプリの状態を調べ始めた時刻 |
 | `OperationJst` | `-ObservedAt` で指定した操作時刻。指定しなければ空欄 |
+
+### ロック解除後に Mozkey の入力先が戻ったかを比較する
+
+`events.csv` の `pid` を記録時の `ForegroundProcessId` と照合し、解除直後の行を、症状が出た回と正常な回で比較します。
+正常時の比較には、解除直後に左 Alt+バッククォートで `A` から `あ` に切り替わった回を使います。
+
+| Mozkey のイベント | 確認する値 |
+| --- | --- |
+| `tip.focus.thread_return` | `hr` と `document`。スレッドにフォーカスが戻った時点で入力先を取得できたか |
+| `tip.focus.document` / `tip.focus.document_top` | `document` と `context`。その後の通知で入力先と入力コンテキストを取得できたか |
+| `tip.keyboard.preserved` / `tip.keyboard.test_down` | 切り替えキーが Mozkey まで届いたか |
+
+症状が出た回で `document=0` のあとに入力先を取得できた記録がなければ、フォーカス復帰処理を確認します。
+イベントが見当たらない場合は、下の手順で診断版の動作と記録の欠落を確認してください。
 
 ### キーやクリックの受信を確かめる
 
