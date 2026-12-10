@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)]
-  [ValidateSet('Record', 'Watch', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
+  [ValidateSet('Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
   [string] $Action,
 
   [ValidateRange(1, 240)]
@@ -14,6 +14,7 @@ param(
   [switch] $RequireEtw,
 
   [switch] $FocusSafe,
+  [switch] $TipSnapshot,
 
   [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{0,31}$')]
   [string] $Step = 'snapshot',
@@ -99,7 +100,7 @@ function Get-ActiveTime {
   return $ticks
 }
 
-function Get-ForegroundSnapshot($WaitSeconds) {
+function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
   Initialize-SnapshotQuery
   if ($WaitSeconds -gt 0) {
     Write-Information "対象の入力欄に戻ってください。$WaitSeconds 秒後に入力欄の状態を記録します。"
@@ -124,12 +125,24 @@ function Get-ForegroundSnapshot($WaitSeconds) {
     if ($handle -ne [IntPtr]::Zero) { $layout = '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
   }
   $focusThread = $null
+  [uint32] $focusProcess = 0
   if ($guiRead -and $gui.Focus -ne [IntPtr]::Zero) {
-    [uint32] $focusProcess = 0
     $focusThread = [Mozkey472Snapshot]::GetWindowThreadProcessId($gui.Focus, [ref] $focusProcess)
   }
   $stableForeground = $window -ne [IntPtr]::Zero -and
     $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
+  $tipSnapshotStatus = $null
+  $tipSnapshotUtc = $null
+  if ($TipSnapshot) {
+    if (-not $stableForeground) {
+      $tipSnapshotStatus = 'ForegroundChanged'
+    } elseif (-not $focusThread -or $focusProcess -ne $processId) {
+      $tipSnapshotStatus = 'FocusUnavailable'
+    } else {
+      $tipSnapshotUtc = [DateTimeOffset]::UtcNow.ToString('o')
+      $tipSnapshotStatus = [Mozkey472Snapshot]::RequestTipSnapshot($window, $focusProcess, $focusThread)
+    }
+  }
 
   $appName = $null
   $mozkeyTipLoaded = $null
@@ -176,7 +189,7 @@ function Get-ForegroundSnapshot($WaitSeconds) {
     $caretPresent = $gui.Caret -ne [IntPtr]::Zero
   }
 
-  return [ordered]@{
+  $snapshot = [ordered]@{
     SnapshotUtc = $capturedAt.ToString('o')
     ForegroundStableDuringRead = $stableForeground
     ForegroundApplication = $appName
@@ -188,11 +201,18 @@ function Get-ForegroundSnapshot($WaitSeconds) {
     FocusPresent = $focusPresent
     CaretPresent = $caretPresent
     FocusThreadId = $focusThread
+    GuiMenuActive = if ($guiRead) { $gui.IsMenuActive }
+    GuiMenuOwnerPresent = if ($guiRead) { $gui.MenuOwner -ne [IntPtr]::Zero }
     MozkeyTipLoaded = $mozkeyTipLoaded
     InputServices = $inputServices
     PowerLogStatus = $powerLog
     PowerEvents = $powerEvents
   }
+  if ($TipSnapshot) {
+    $snapshot['TipSnapshotStatus'] = $tipSnapshotStatus
+    $snapshot['TipSnapshotUtc'] = $tipSnapshotUtc
+  }
+  return $snapshot
 }
 
 function Format-JstTimestamp([DateTimeOffset] $Timestamp) {
@@ -200,7 +220,8 @@ function Format-JstTimestamp([DateTimeOffset] $Timestamp) {
 }
 
 function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch] $ResultOnly,
-    [DateTimeOffset] $MarkerUtc = [DateTimeOffset]::UtcNow, [switch] $Standalone, [string] $ObservedAt) {
+    [DateTimeOffset] $MarkerUtc = [DateTimeOffset]::UtcNow, [switch] $Standalone, [string] $ObservedAt,
+    [switch] $TipSnapshot) {
   $operationTime = if ($ObservedAt) {
     [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture)
   }
@@ -220,10 +241,11 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
     Step = $Label
     OperatorResult = $Outcome
   }
+  if ($TipSnapshot) { $observation['TipSnapshotStatus'] = 'Unavailable' }
   Write-JsonFile $file $observation
 
   if (-not $ResultOnly) {
-    $snapshot = try { Get-ForegroundSnapshot $WaitSeconds } catch { $null }
+    $snapshot = try { Get-ForegroundSnapshot $WaitSeconds -TipSnapshot:$TipSnapshot } catch { $null }
     $warning = $null
     if ($null -eq $snapshot) {
       $observation.SnapshotStatus = 'Unavailable'
@@ -243,6 +265,13 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
     }
     Write-JsonFile $file $observation
     if ($warning) { Write-Warning $warning }
+    if ($TipSnapshot) {
+      if ($observation['TipSnapshotStatus'] -eq 'Acknowledged') {
+        Write-Information 'Mozkey の内部状態を記録しました。'
+      } else {
+        Write-Warning "Mozkey の内部状態を採取できませんでした ($($observation['TipSnapshotStatus']))。"
+      }
+    }
   }
   Write-Output $file
 }
@@ -467,8 +496,35 @@ function Invoke-SymptomRecording($Capture, $Listener, $Deadline, $StopRequest) {
   Send-FocusSafeAcknowledgement
 }
 
-function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest) {
-  Write-Information @'
+function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest, [switch] $ImeX, [switch] $TipSnapshot) {
+  if ($TipSnapshot) {
+    Write-Information @"
+空の入力欄にカーソルを置き、Mozkey を選びます。
+Alt＋バッククォートで切り替わることを確認し、A に戻して Ctrl＋Shift＋F8 を押します。
+「Mozkey の内部状態を記録しました」と出たら、同じ欄で Win＋L → 解除します。
+解除直後に Alt＋バッククォートを1回試します。
+  Ctrl＋Shift＋F9   A のまま切り替わらない
+  Ctrl＋Shift＋F10  A から切り替わる
+続けて IME ボタンの左クリックと右クリックを各1回試し、Ctrl＋Shift＋F11 で保存します。
+"@
+    $observations = @{
+      8 = 'baseline-after', 'Observed', 'ロック前の状態を記録しました。'
+      9 = 'unlock-a-stuck', 'SymptomConfirmed', '解除後に A のまま切り替わらない状態を記録しました。'
+      10 = 'unlock-a-recovered', 'SymptomNotObserved', '解除後に切り替わる状態を記録しました。'
+    }
+  } elseif ($ImeX) {
+    Write-Information @'
+待機を開始しました。Zed の入力欄にカーソルを置いたまま、タスクバーの IME 表示を確認してください。
+  Ctrl+Shift+F8   Ｘなしを記録
+  Ctrl+Shift+F9   Ｘありを記録
+  Ctrl+Shift+F11  記録を止めて保存
+'@
+    $observations = @{
+      8 = 'ime-x-absent', 'Observed', 'Ｘなしを記録しました。'
+      9 = 'ime-x-present', 'Observed', 'Ｘありを記録しました。'
+    }
+  } else {
+    Write-Information @'
 記録を開始しました。PowerShell は開いたまま、空の入力欄にカーソルを置いてください。
 ロック解除後は同じ欄で左 Alt＋バッククォートを試します。
 続けて IME ボタンの左クリック、ホバー、右クリックを確認します。
@@ -479,29 +535,35 @@ function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest)
   F11  記録を止めて保存
 記録すると、この画面に結果が出ます。Windows の効果音が有効なら音も鳴ります。
 '@
-
-  $observedUnlock = $false
-  :recording while ($null -ne ($press = Wait-CaptureHotkey $Listener $Deadline $StopRequest)) {
-    if ($press.Number -eq 11) { break }
-
-    switch ($press.Number) {
-      8 { $stepName = 'baseline-after'; $outcome = 'Observed'; $message = 'ロック前の記録を保存しました。' }
-      9 { $stepName = 'unlock-symptom'; $outcome = 'SymptomConfirmed'; $message = '症状ありの記録を保存しました。' }
-      10 { $stepName = 'unlock-no-symptom'; $outcome = 'SymptomNotObserved'; $message = '症状がそろわなかった記録を保存しました。' }
-      default { continue recording }
+    $observations = @{
+      8 = 'baseline-after', 'Observed', 'ロック前の記録を保存しました。'
+      9 = 'unlock-symptom', 'SymptomConfirmed', '症状ありの記録を保存しました。'
+      10 = 'unlock-no-symptom', 'SymptomNotObserved', '症状がそろわなかった記録を保存しました。'
     }
-    $file = Write-CaptureObservation $Capture.Path $stepName $outcome 0 -MarkerUtc $press.ReceivedAt
-    if ($press.Number -in @(9, 10)) { $observedUnlock = $true }
+  }
+
+  $recorded = @{}
+  while ($null -ne ($press = Wait-CaptureHotkey $Listener $Deadline $StopRequest)) {
+    if ($press.Number -eq 11) { break }
+    if (-not $observations.ContainsKey($press.Number)) { continue }
+
+    $stepName, $outcome, $message = $observations[$press.Number]
+    $file = Write-CaptureObservation $Capture.Path $stepName $outcome 0 -MarkerUtc $press.ReceivedAt -TipSnapshot:$TipSnapshot
+    $recorded[$press.Number] = $true
     Write-Information "$message`n$file"
     Send-FocusSafeAcknowledgement
   }
-  if (-not $observedUnlock) {
+  if ($ImeX) {
+    if (-not ($recorded[8] -and $recorded[9])) {
+      Write-Warning 'ＸありとＸなしの両方がそろっていません。取れた記録は保存先で確認できます。'
+    }
+  } elseif (-not ($recorded[9] -or $recorded[10])) {
     Write-Warning 'ロック解除後の結果は記録されていません。取れたログは保存先で確認できます。'
   }
 }
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe,
-    [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $RequireEtw) {
+    [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
   if ($null -eq $lock) { throw '別の記録が進行中です。-Action Status で確認し、終了する場合は -Action Stop を実行してください。' }
@@ -515,6 +577,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
 
     if ($Watch) {
       $focusSafeListener = Register-CaptureHotkeyListener @(9, 11)
+    } elseif ($WatchImeX) {
+      $focusSafeListener = Register-CaptureHotkeyListener @(8, 9, 11)
     } elseif ($FocusSafe) {
       $focusSafeListener = Register-CaptureHotkeyListener
     }
@@ -529,8 +593,9 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       ActiveMinutes = if ($Minutes -gt 0) { $Minutes }
       WindowsSessionId = (Get-Process -Id $PID).SessionId
       SnapshotsOnlyRequested = [bool] $SnapshotsOnly
-      FocusSafeRequested = $FocusSafe -or $Watch
+      FocusSafeRequested = $FocusSafe -or $Watch -or $WatchImeX
     }
+    if ($TipSnapshot) { $manifest['TipSnapshotRequested'] = $true }
     Write-JsonFile (Join-Path $path 'capture.json') $manifest
     Write-TextFileAtomically $currentFile $name
     $capture = [pscustomobject]@{ Path = $path; Manifest = $manifest }
@@ -546,8 +611,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     $request = Join-Path $path 'stop.request'
     if ($Watch) {
       Invoke-SymptomRecording $capture $focusSafeListener $deadline $request
-    } elseif ($FocusSafe) {
-      Invoke-FocusSafeRecording $capture $focusSafeListener $deadline $request
+    } elseif ($FocusSafe -or $WatchImeX) {
+      Invoke-FocusSafeRecording $capture $focusSafeListener $deadline $request -ImeX:$WatchImeX -TipSnapshot:$TipSnapshot
     } elseif ($Guided) {
       Invoke-GuidedRecording $capture $deadline $request $SnapshotDelay
     } else {
@@ -572,21 +637,27 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   Write-Output $path
 }
 
-if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch'))) {
-  throw '-RequireEtw は -Action Record または Watch で使えます。-SnapshotsOnly とは同時に指定できません。'
+if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch', 'WatchImeX'))) {
+  throw '-RequireEtw は -Action Record、Watch、WatchImeX で使えます。-SnapshotsOnly とは同時に指定できません。'
+}
+if ($TipSnapshot -and ($Action -ne 'Record' -or -not $FocusSafe -or -not $RequireEtw)) {
+  throw '-TipSnapshot は -Action Record -FocusSafe -RequireEtw と一緒に指定してください。'
 }
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
 }
-if (($FocusSafe -or $Action -eq 'Watch') -and $ObservedAt) {
+if (($FocusSafe -or $Action -in @('Watch', 'WatchImeX')) -and $ObservedAt) {
   throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。'
 }
 [void][IO.Directory]::CreateDirectory($captureRoot)
 switch ($Action) {
-  'Record' { Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw }
-  'Watch' {
+  'Record' {
+    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
+  }
+  { $_ -in @('Watch', 'WatchImeX') } {
     $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
-    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch -RequireEtw:$RequireEtw
+    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
+      -WatchImeX:($Action -eq 'WatchImeX') -RequireEtw:$RequireEtw
   }
   'Guided' {
     if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で記録する場合は -Action Record を使ってください。' }

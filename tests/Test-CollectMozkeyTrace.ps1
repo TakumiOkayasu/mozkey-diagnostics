@@ -72,6 +72,18 @@ try {
     }
   }
 
+  Invoke-TestCase 'GUI thread flags distinguish native menu modes from unrelated state' {
+    $gui = [Mozkey472Snapshot+GuiThreadInfo]::new()
+    foreach ($flag in @(0x4, 0x8, 0x10)) {
+      $gui.Flags = $flag
+      Assert-True $gui.IsMenuActive "GUI flag $flag did not report an active menu."
+    }
+    foreach ($flag in @(0, 0x1, 0x2)) {
+      $gui.Flags = $flag
+      Assert-True (-not $gui.IsMenuActive) "GUI flag $flag incorrectly reported an active menu."
+    }
+  }
+
   # The production Add-Type calls must retain the same layouts on 32-bit and 64-bit hosts.
   Invoke-TestCase 'the interop buffers retain the Win32 field layout' {
     $index = if ([IntPtr]::Size -eq 8) { 1 } else { 0 }
@@ -263,6 +275,22 @@ try {
     Assert-True ($failed -and -not (Test-Path (Join-Path $fixture.Path 'complete.txt'))) 'Stop failure was reported as completion.'
     Assert-True (-not $exported.Contains($fixture.Path)) 'Decoded an ETL before recovering STOP.'
   }
+  Invoke-TestCase 'focus-safe marks preserve TIP snapshot acknowledgement' {
+    function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
+      Assert-True ($WaitSeconds -eq 0 -and $TipSnapshot) 'The TIP query did not run with the foreground sampling.'
+      return [ordered]@{
+        SnapshotUtc = '2026-12-02T04:45:00.0000000+00:00'
+        FocusPresent = $true
+        TipSnapshotUtc = '2026-12-02T04:45:00.0200000+00:00'
+        TipSnapshotStatus = 'Acknowledged'
+      }
+    }
+    $file = Write-CaptureObservation $captureRoot 'unlock-a-stuck' 'SymptomConfirmed' 0 -TipSnapshot
+    $mark = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+    Assert-True ($mark.TipSnapshotStatus -eq 'Acknowledged' -and $mark.TipSnapshotUtc) 'The marker lost the TIP response.'
+    Assert-True ($mark.OperatorResult -eq 'SymptomConfirmed') 'The operator result was changed.'
+  }
+
   Invoke-TestCase 'failed foreground sampling preserves the operation and its UTC time' {
     function Get-ForegroundSnapshot { throw 'fixture snapshot failure' }
     [void](Write-CaptureObservation $captureRoot 'stuck-alt' 'Fails' 0 -ObservedAt '2026-12-02T13:44:30+09:00' 3>$null)
@@ -441,6 +469,64 @@ try {
     Assert-True ((Get-ObservationIndex $capture.Path).Count -eq 0) 'Stopping Watch produced a symptom outcome.'
   }
 
+  $imeWatchScenarios = @(
+    @{
+      Name = 'IME X watch records repeated observations and finishes only with the stop key'
+      Keys = @(8, 9, 8, 11)
+      Steps = @('ime-x-absent', 'ime-x-present', 'ime-x-absent')
+      SnapshotsOnly = $false
+      ControllerCalls = 'start,stop'
+    }
+    @{
+      Name = 'IME X watch keeps a single observed state without inferring the other state'
+      Keys = @(9, 11)
+      Steps = @('ime-x-present')
+      SnapshotsOnly = $true
+      ControllerCalls = ''
+    }
+  )
+  foreach ($scenario in $imeWatchScenarios) {
+    Invoke-TestCase $scenario.Name {
+      $started = [DateTimeOffset]::Parse('2026-12-04T15:05:00Z')
+      $keys = [pscustomobject]@{ Queue = [Collections.Generic.Queue[object]]::new(); Disposed = $false }
+      for ($index = 0; $index -lt $scenario.Keys.Count; ++$index) {
+        $keys.Queue.Enqueue([pscustomobject]@{
+          Number = $scenario.Keys[$index]
+          ReceivedAt = $started.AddSeconds($index)
+        })
+      }
+      $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { $this.Queue.Dequeue() }
+      $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
+      function Register-CaptureHotkeyListener([int[]] $Numbers) {
+        Assert-True (($Numbers -join ',') -eq '8,9,11') 'IME X watch did not register only its observation and stop keys.'
+        return $keys
+      }
+      function Get-ActiveTime { throw 'IME X watch imposed a deadline without a duration.' }
+      function Send-FocusSafeAcknowledgement {}
+      function Get-ForegroundSnapshot($WaitSeconds) {
+        Assert-True ($WaitSeconds -eq 0) 'IME X watch delayed the foreground snapshot.'
+        return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
+      }
+
+      [void](& $invokeCollector -Action WatchImeX -SnapshotsOnly:$scenario.SnapshotsOnly 3>$null)
+      $capture = Get-CurrentCapture
+      Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'IME X watch did not process F11 and release its listener.'
+      Assert-True (($fakeControllerCalls -join ',') -eq $scenario.ControllerCalls) 'IME X watch handled ETW incorrectly.'
+      Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'IME X watch did not finish the capture.'
+      Assert-True ($null -eq $capture.Manifest.ActiveMinutes) 'IME X watch recorded a duration without -Minutes.'
+      $marks = @(Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json' |
+        Sort-Object Name | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
+      Assert-True ($marks.Count -eq $scenario.Steps.Count) 'IME X watch lost or inferred an observation.'
+      for ($index = 0; $index -lt $marks.Count; ++$index) {
+        $mark = $marks[$index]
+        Assert-True ($mark.Step -eq $scenario.Steps[$index] -and $mark.OperatorResult -eq 'Observed') 'The saved state did not match its key.'
+        Assert-True ([DateTimeOffset] $mark.MarkerUtc -eq $started.AddSeconds($index)) 'IME X watch lost the hotkey timestamp.'
+        Assert-True ($null -eq $mark.OperationUtc -and $null -eq $mark.OperationJst) 'IME X watch invented an operation timestamp.'
+        Assert-True ($mark.SnapshotStatus -eq 'Captured' -and $mark.FocusPresent) 'IME X watch lost the foreground state.'
+      }
+    }
+  }
+
   Invoke-TestCase 'a hotkey registration error aborts before opening a recording' {
     function Register-CaptureHotkeyListener { throw 'fake registration failure' }
     $failure = $null
@@ -485,8 +571,8 @@ try {
         if ($guiRead -or $guiError -eq 0) {
           throw 'The native snapshot query did not report the Win32 error.'
         }
-        for ($run = 0; $run -lt 2; ++$run) {
-          $listener = if ($run -eq 0) { Register-CaptureHotkeyListener @(9, 11) } else { Register-CaptureHotkeyListener }
+        foreach ($numbers in @(@(9, 11), @(8, 9, 11), @())) {
+          $listener = if ($numbers.Count) { Register-CaptureHotkeyListener $numbers } else { Register-CaptureHotkeyListener }
           try {
             if ($null -ne $listener.Read()) { throw 'The idle listener did not return null.' }
           } finally {

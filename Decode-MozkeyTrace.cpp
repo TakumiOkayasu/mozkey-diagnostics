@@ -18,40 +18,79 @@
 #include <string_view>
 #include <system_error>
 
-namespace {
+namespace
+{
 
 using mozkey::trace::Event;
 using mozkey::trace::kWindowsTsfEvents;
 using mozkey::trace::kWindowsTsfUiEvents;
-using mozkey::trace::WindowsEvent;
 using mozkey::trace::Provider;
 using mozkey::trace::Timestamp;
 using mozkey::trace::ToUtcTimestamp;
+using mozkey::trace::WindowsEvent;
 
 constexpr std::size_t kMaxPayloadCharacters = 512;
 constexpr auto sizeof_c16_t = sizeof(char16_t);
 
 constexpr auto kMozkeyEvents = std::to_array<std::string_view>({
-	"tip.lifecycle.activate", "tip.lifecycle.activated",
-	"tip.lifecycle.deactivate", "tip.lifecycle.key_sink",
-	"tip.lifecycle.langbar", "tip.lifecycle.preserved_key",
-	"tip.focus.document", "tip.focus.document_top", "tip.focus.key_sink",
-	"tip.focus.thread_lost", "tip.focus.thread_return",
-	"tip.keyboard.down", "tip.keyboard.down_result", "tip.keyboard.up",
-	"tip.keyboard.up_result", "tip.keyboard.test_down",
-	"tip.keyboard.test_down_result", "tip.keyboard.test_up",
-	"tip.keyboard.test_up_result", "tip.keyboard.preserved",
-	"tip.keyboard.preserved_result", "tip.keyboard.process_result",
-	"tip.button.left", "tip.button.right", "tip.button.popup_call",
-	"tip.button.popup_return", "tip.mode.context", "tip.mode.focus",
-	"tip.mode.edit_request", "tip.mode.edit_session", "tip.mode.edit_result",
-	"tip.mode.left_click", "tip.mode.left_click_result", "tip.mode.open_change",
+	"tip.lifecycle.activate",
+	"tip.lifecycle.activated",
+	"tip.lifecycle.deactivate",
+	"tip.lifecycle.key_sink",
+	"tip.lifecycle.langbar",
+	"tip.lifecycle.preserved_key",
+	"tip.focus.document",
+	"tip.focus.document_top",
+	"tip.focus.key_sink",
+	"tip.focus.langbar",
+	"tip.focus.snapshot",
+	"tip.focus.thread_lost",
+	"tip.focus.thread_return",
+	"tip.langbar.icon",
+	"tip.langbar.update",
+	"tip.keyboard.down",
+	"tip.keyboard.down_result",
+	"tip.keyboard.up",
+	"tip.keyboard.up_result",
+	"tip.keyboard.test_down",
+	"tip.keyboard.test_down_result",
+	"tip.keyboard.test_up",
+	"tip.keyboard.test_up_result",
+	"tip.keyboard.preserved",
+	"tip.keyboard.preserved_result",
+	"tip.keyboard.process_result",
+	"tip.button.left",
+	"tip.button.right",
+	"tip.button.popup_call",
+	"tip.button.popup_return",
+	"tip.mode.context",
+	"tip.mode.focus",
+	"tip.mode.edit_request",
+	"tip.mode.edit_session",
+	"tip.mode.edit_result",
+	"tip.mode.left_click",
+	"tip.mode.left_click_result",
+	"tip.mode.open_change",
 	"tip.mode.server_command",
 });
 constexpr auto kMozkeyBooleanFields = std::to_array<std::string_view>({
-	"closed", "context", "document", "eaten", "foreground", "item_selected",
-	"managed", "menu", "open", "owner", "popup_enabled", "scheduled", "sent",
-	"server_requested", "succeeded",
+	"closed",
+	"context",
+	"disabled",
+	"document",
+	"eaten",
+	"enabled",
+	"foreground",
+	"item_selected",
+	"managed",
+	"menu",
+	"open",
+	"owner",
+	"popup_enabled",
+	"scheduled",
+	"sent",
+	"server_requested",
+	"succeeded",
 });
 
 struct Row
@@ -116,6 +155,15 @@ bool IsMozkeyField(std::string_view field)
 
 	if (name == "schema") {
 		return value == 1;
+	}
+
+	if (name == "variant_type") {
+		return value >= 0 && value <= UINT16_MAX;
+	}
+
+	if (name == "mode") {
+		// Mozkey's CompositionMode runs from DIRECT (0) to HALF_KATAKANA (5).
+		return value >= 0 && value <= 5;
 	}
 
 	if (name == "key" || name == "mapped_key") {
@@ -209,12 +257,17 @@ DecodeResult DecodeEvent(const Event& record)
 std::string FormatCsvRow(std::string_view timestamp, const Event& event, const Row& row)
 {
 	// All variable strings are either our fixed labels or validated tokens.
-	return std::format("{},{},{},{},{},{},{}\n", timestamp, event.process_id, event.thread_id, row.source, event.id, row.event, row.details);
+	return std::format(
+		"{},{},{},{},{},{},{}\n",
+		timestamp, event.process_id, event.thread_id,
+		row.source, event.id, row.event, row.details
+	);
 }
 
 void PrintEvent(const Event& record, DecodeStats& stats)
 {
 	const auto row = DecodeEvent(record);
+
 	if (!row) {
 		if (row.error() == DecodeError::kInvalidMozkeyPayload) {
 			++stats.rejected_mozkey_rows;
@@ -314,10 +367,56 @@ int SelfTest()
 		return 1;
 	}
 
+	auto update_icon = std::to_array(u"tip.langbar.update enabled=0 mode=1");
+	auto read_icon = std::to_array(u"tip.langbar.icon disabled=1 hr=0");
+	auto focus_decision = std::to_array(
+		u"tip.focus.langbar hr=0 document=1 context=1 managed=0 "
+		u"compartment_hr=0 variant_type=3 disabled_value=-1 disabled=1"
+	);
+	const bool decodes_focus_decision = matches_row(
+		TestRecord(focus_decision),
+		"mozkey",
+		"tip.focus.langbar",
+		"hr=0 document=1 context=1 managed=0 compartment_hr=0 variant_type=3 disabled_value=-1 disabled=1"
+	);
+	const bool decodes_update_icon = matches_row(
+		TestRecord(update_icon),
+		"mozkey",
+		"tip.langbar.update",
+		"enabled=0 mode=1"
+	);
+	const bool decodes_read_icon = matches_row(
+		TestRecord(read_icon),
+		"mozkey",
+		"tip.langbar.icon",
+		"disabled=1 hr=0"
+	);
+
+	if (!decodes_focus_decision || !decodes_update_icon || !decodes_read_icon) {
+		std::cerr << "Language bar diagnostic payload test failed.\n";
+		return 1;
+	}
+
+	auto focus_snapshot = std::to_array(
+		u"tip.focus.snapshot hr=0 document=1 top_hr=0 context=1 managed=0"
+	);
+
+	if (
+		!matches_row(
+			TestRecord(focus_snapshot),
+			"mozkey", "tip.focus.snapshot",
+			"hr=0 document=1 top_hr=0 context=1 managed=0"
+	)) {
+		std::cerr << "On-demand focus snapshot payload test failed.\n";
+		return 1;
+	}
+
 	auto unsafe = std::to_array(u"tip.keyboard.down context=1 untrusted=Alice");
 	auto unknown_event = std::to_array(u"UnverifiedText");
 	auto unknown_field = std::to_array(u"tip.keyboard.down context=1 untrusted=123");
 	auto unfiltered_key = std::to_array(u"tip.keyboard.down key=65");
+	auto invalid_variant_type = std::to_array(u"tip.focus.langbar variant_type=65536");
+	auto invalid_mode = std::to_array(u"tip.langbar.update mode=6");
 	auto embedded_null = std::to_array(u"tip.keyboard.down\0 context=1");
 	auto empty_details = std::to_array(u"tip.keyboard.down ");
 	auto empty_field = std::to_array(u"tip.keyboard.down context=1  open=0");
@@ -330,6 +429,8 @@ int SelfTest()
 
 	const std::array malformed {
 		TestRecord(unsafe),
+		TestRecord(invalid_variant_type),
+		TestRecord(invalid_mode),
 		TestRecord(embedded_null),
 		TestRecord(empty_details),
 		TestRecord(empty_field),
@@ -382,6 +483,7 @@ int SelfTest()
 	const Timestamp ticks {134406469230040000};
 	const auto timestamp = ToUtcTimestamp(ticks);
 	const bool utc_matches = timestamp && std::string_view(*timestamp) == "2026-12-02T01:02:03.004Z";
+
 	if (!utc_matches) {
 		std::cerr << "UTC timestamp test failed.\n";
 		return 1;

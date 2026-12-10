@@ -2,6 +2,7 @@
 
 **先に記録の準備をして、症状に気づいたら `Ctrl+Shift+F9` を1回押してください。**
 通常版の Mozkey で、入力欄からフォーカスを移さずにその時点の状態を保存できます。
+IME の `Ｘ` 表示は、[Zed 向けの手順](#zed-で-ime-の表示を記録する)で記録します。
 
 ## ロック解除後の症状を記録する
 
@@ -68,6 +69,47 @@ F9 の記録は `marks-*.json` にあります。
 | `etw-start.txt` / `etw-stop.txt` | ETW の開始 / 停止の詳細 |
 | `decoder.txt` | ETL から CSV への変換の詳細 |
 | `events.etl` | 変換前の ETW ログ。Windows プロバイダーのペイロードを含むため端末内に保管 |
+
+## Zed で IME の表示を記録する
+
+PowerShell 7 以降で次を実行します。引用符の中は、展開したスクリプトのパスに変えてください。
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action WatchImeX -SnapshotsOnly
+```
+
+待機の案内が出たら、Zed の入力欄にカーソルを置きます。
+その入力欄からフォーカスを移さず、タスクバーの IME 表示を見て次のキーを押してください。
+
+| 目的 | キー | `Step` |
+| --- | --- | --- |
+| `Ｘ` が出ていない | `Ctrl+Shift+F8` | `ime-x-absent` |
+| `Ｘ` が出ている | `Ctrl+Shift+F9` | `ime-x-present` |
+| 採取を終了して保存する | `Ctrl+Shift+F11` | |
+
+F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状態を同じ `captures\capture-*` の `marks-*.json` に保存します。
+どちらの目視結果も `OperatorResult` は `Observed` です。押さなかった側は未観察です。
+`SnapshotStatus` が `Unavailable` の場合も、目視結果は残ります。
+保存先に `complete.txt` ができたら採取は完了です。
+
+左 Alt 単独の前後や、Win+L でロックする前と解除した直後を比べる場合も、同じ欄で表示に合うキーを押します。
+`GuiMenuActive` と `GuiMenuOwnerPresent` で、前景ウィンドウを所有するスレッドの Win32 メニューモードと、メニューを所有するウィンドウの有無を確認できます。
+値が `null` の場合は、GUI スレッドの状態を取得できなかったことを示します。
+
+## PR #545 の診断版で A 固定を調べる
+
+PR #545 の診断 DLL を読み込んだアプリを使います。管理者の PowerShell 7 で次を実行します。どのフォルダーからでも実行できます。
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
+```
+
+1. 空の入力欄で Mozkey を選びます。Alt＋バッククォートで切り替わることを確かめ、`A` に戻して `Ctrl+Shift+F8` を押します。「Mozkey の内部状態を記録しました」が出たら、同じ欄で Win＋L を押して解除します。
+2. 解除後、同じ欄で Alt＋バッククォートを1回試します。`A` のままなら `Ctrl+Shift+F9`、切り替わったら `Ctrl+Shift+F10` を押します。続けて IME ボタンを左クリック、右クリックの順に各1回試します。
+3. `Ctrl+Shift+F11` で終了します。マークと `events.csv` は画面に表示された `C:\prog\mozkey-diagnostics\captures\capture-*` に保存されます。
+
+マークの `TipSnapshotStatus` が `Acknowledged` なら、同じ PID と入力欄の TID で `TipSnapshotUtc` 直後に出る `tip.focus.snapshot` を確認します。`document`、`context`、`managed` は、取得できた文書、TSF コンテキスト、Mozkey の内部コンテキストの有無です。
+`Acknowledged` 以外は内部状態を採取できなかったことを示します。キーは `tip.keyboard.preserved` や `tip.keyboard.test_down`、左右クリックは `tip.button.left` と `tip.button.right` で到達を確認します。右クリックが届いた場合は `tip.button.popup_call` も照合します。
 
 ## ロック前後の動作を比較する
 
