@@ -2,9 +2,8 @@
 
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)]
-  [ValidateSet('Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
-  [string] $Action,
+  [ValidateSet('Diagnose', 'Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
+  [string] $Action = 'Diagnose',
 
   [ValidateRange(1, 240)]
   [int] $Minutes = 20,
@@ -26,7 +25,11 @@ param(
   [string] $ObservedAt,
 
   [ValidateRange(0, 30)]
-  [int] $DelaySeconds = 5
+  [int] $DelaySeconds = 5,
+
+  [ValidateSet('A', 'X')]
+  [string] $Symptom,
+  [switch] $NoLock
 )
 
 Set-StrictMode -Version Latest
@@ -100,14 +103,7 @@ function Get-ActiveTime {
   return $ticks
 }
 
-function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
-  Initialize-SnapshotQuery
-  if ($WaitSeconds -gt 0) {
-    Write-Information "対象の入力欄に戻ってください。$WaitSeconds 秒後に入力欄の状態を記録します。"
-    Start-Sleep -Seconds $WaitSeconds
-  }
-
-  $capturedAt = [DateTimeOffset]::UtcNow
+function Get-InputState {
   $window = [Mozkey472Snapshot]::GetForegroundWindow()
   [uint32] $processId = 0
   $threadId = [Mozkey472Snapshot]::GetWindowThreadProcessId($window, [ref] $processId)
@@ -131,16 +127,44 @@ function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
   }
   $stableForeground = $window -ne [IntPtr]::Zero -and
     $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
+  return [ordered]@{
+    Window = $window
+    FocusWindow = $gui.Focus
+    FocusProcessId = $focusProcess
+    ForegroundStableDuringRead = $stableForeground
+    ForegroundProcessId = $processId
+    ForegroundThreadId = $threadId
+    KeyboardLayout = $layout
+    GuiFocusQuerySucceeded = $guiRead
+    GuiFocusQueryError = $guiError
+    FocusPresent = if ($guiRead) { $gui.Focus -ne [IntPtr]::Zero }
+    CaretPresent = if ($guiRead) { $gui.Caret -ne [IntPtr]::Zero }
+    FocusThreadId = $focusThread
+    GuiMenuActive = if ($guiRead) { $gui.IsMenuActive }
+    GuiMenuOwnerPresent = if ($guiRead) { $gui.MenuOwner -ne [IntPtr]::Zero }
+  }
+}
+
+function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
+  Initialize-SnapshotQuery
+  if ($WaitSeconds -gt 0) {
+    Write-Information "対象の入力欄に戻ってください。$WaitSeconds 秒後に入力欄の状態を記録します。"
+    Start-Sleep -Seconds $WaitSeconds
+  }
+
+  $capturedAt = [DateTimeOffset]::UtcNow
+  $snapshot = Get-InputState
+  $processId = $snapshot.ForegroundProcessId
   $tipSnapshotStatus = $null
   $tipSnapshotUtc = $null
   if ($TipSnapshot) {
-    if (-not $stableForeground) {
+    if (-not $snapshot.ForegroundStableDuringRead) {
       $tipSnapshotStatus = 'ForegroundChanged'
-    } elseif (-not $focusThread -or $focusProcess -ne $processId) {
+    } elseif (-not $snapshot.FocusThreadId -or $snapshot.FocusProcessId -ne $processId) {
       $tipSnapshotStatus = 'FocusUnavailable'
     } else {
       $tipSnapshotUtc = [DateTimeOffset]::UtcNow.ToString('o')
-      $tipSnapshotStatus = [Mozkey472Snapshot]::RequestTipSnapshot($window, $focusProcess, $focusThread)
+      $tipSnapshotStatus = [Mozkey472Snapshot]::RequestTipSnapshot($snapshot.Window, $processId, $snapshot.FocusThreadId)
     }
   }
 
@@ -182,32 +206,13 @@ function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
     }
   }
 
-  $focusPresent = $null
-  $caretPresent = $null
-  if ($guiRead) {
-    $focusPresent = $gui.Focus -ne [IntPtr]::Zero
-    $caretPresent = $gui.Caret -ne [IntPtr]::Zero
-  }
-
-  $snapshot = [ordered]@{
-    SnapshotUtc = $capturedAt.ToString('o')
-    ForegroundStableDuringRead = $stableForeground
-    ForegroundApplication = $appName
-    ForegroundProcessId = $processId
-    ForegroundThreadId = $threadId
-    KeyboardLayout = $layout
-    GuiFocusQuerySucceeded = $guiRead
-    GuiFocusQueryError = $guiError
-    FocusPresent = $focusPresent
-    CaretPresent = $caretPresent
-    FocusThreadId = $focusThread
-    GuiMenuActive = if ($guiRead) { $gui.IsMenuActive }
-    GuiMenuOwnerPresent = if ($guiRead) { $gui.MenuOwner -ne [IntPtr]::Zero }
-    MozkeyTipLoaded = $mozkeyTipLoaded
-    InputServices = $inputServices
-    PowerLogStatus = $powerLog
-    PowerEvents = $powerEvents
-  }
+  foreach ($key in 'Window', 'FocusWindow', 'FocusProcessId') { $snapshot.Remove($key) }
+  $snapshot['SnapshotUtc'] = $capturedAt.ToString('o')
+  $snapshot['ForegroundApplication'] = $appName
+  $snapshot['MozkeyTipLoaded'] = $mozkeyTipLoaded
+  $snapshot['InputServices'] = $inputServices
+  $snapshot['PowerLogStatus'] = $powerLog
+  $snapshot['PowerEvents'] = $powerEvents
   if ($TipSnapshot) {
     $snapshot['TipSnapshotStatus'] = $tipSnapshotStatus
     $snapshot['TipSnapshotUtc'] = $tipSnapshotUtc
@@ -267,7 +272,7 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
     if ($warning) { Write-Warning $warning }
     if ($TipSnapshot) {
       if ($observation['TipSnapshotStatus'] -eq 'Acknowledged') {
-        Write-Information 'Mozkey の内部状態を記録しました。'
+        Write-Information '診断 DLL が応答しました。'
       } else {
         Write-Warning "Mozkey の内部状態を採取できませんでした ($($observation['TipSnapshotStatus']))。"
       }
@@ -396,6 +401,32 @@ function Get-CaptureLock {
   catch [IO.IOException] { return $null }
 }
 
+function Export-InputTimeline($Path) {
+  $samples = @(Import-Csv -LiteralPath (Join-Path $Path 'win32.csv'))
+  $target = $samples[0]
+  $events = Join-Path $Path 'events.csv'
+  $matching = if ([IO.File]::Exists($events)) {
+    Import-Csv -LiteralPath $events | Where-Object {
+      $_.PSObject.Properties['pid'] -and $_.PSObject.Properties['tid'] -and
+        $_.pid -eq $target.pid -and $_.tid -eq $target.tid -and
+        $_.utc -ge $target.utc -and $_.utc -le $samples[-1].utc
+    }
+  }
+  @($samples; $matching) | Sort-Object utc -Stable | Select-Object utc, pid, tid, source, event, details |
+    Export-Csv -LiteralPath (Join-Path $Path 'timeline.csv') -Encoding utf8
+  for ($i = 1; $i -lt $samples.Count; $i++) {
+    $reply = $samples[$i]
+    if ($reply.event -ne 'tip.reply' -or $reply.details -ne 'Acknowledged') { continue }
+    $start = $samples[$i - 1]
+    $snapshots = @($matching | Where-Object {
+      $_ -and $_.event -eq 'tip.focus.snapshot' -and $_.utc -ge $start.utc -and $_.utc -le $reply.utc
+    })
+    if ($snapshots.Count -ne 1) {
+      Write-Warning "$($start.event) に対応する tip.focus.snapshot を特定できません。内部状態の比較はできません。"
+    }
+  }
+}
+
 function Complete-Capture($Capture) {
   $etw = Join-Path $Capture.Path 'etw-start.txt'
   $startLog = if ([IO.File]::Exists($etw)) { [IO.File]::ReadAllLines($etw) }
@@ -407,6 +438,14 @@ function Complete-Capture($Capture) {
 
   try { Export-Trace $Capture.Path }
   catch { Write-Warning "ETL を変換できませんでした。events.etl は残っています。`n$($_.Exception.Message)" }
+  if ([IO.File]::Exists((Join-Path $Capture.Path 'win32.csv'))) {
+    try {
+      Export-InputTimeline $Capture.Path
+      Write-Information '入力先の変化は保存先の timeline.csv で確認できます。'
+    } catch {
+      Write-Warning "timeline.csv を作成できませんでした。win32.csv と ETW の記録を確認してください。`n$($_.Exception.Message)"
+    }
+  }
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
 }
 
@@ -427,9 +466,10 @@ function Read-GuidedKey($Prompt, [string[]] $Choices, $Deadline, $StopRequest) {
   }
 }
 
-function Wait-GuidedSnapshot($Deadline, $StopRequest, $Seconds) {
+function Wait-GuidedSnapshot($Deadline, $StopRequest, $Seconds, [string] $Prompt) {
   if ($Seconds -gt 0) {
-    Write-Information "対象の入力欄に戻ってください。$Seconds 秒後に入力欄の状態を記録します。"
+    if (-not $Prompt) { $Prompt = "対象の入力欄に戻ってください。$Seconds 秒後に入力欄の状態を記録します。" }
+    Write-Information $Prompt
     $snapshotAt = (Get-ActiveTime) + [uint64] [TimeSpan]::FromSeconds($Seconds).Ticks
     while ((Get-ActiveTime) -lt $snapshotAt -and (Test-RecordingActive $Deadline $StopRequest)) {
       Start-Sleep -Milliseconds 100
@@ -501,7 +541,7 @@ function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest,
     Write-Information @"
 空の入力欄にカーソルを置き、Mozkey を選びます。
 Alt＋バッククォートで切り替わることを確認し、A に戻して Ctrl＋Shift＋F8 を押します。
-「Mozkey の内部状態を記録しました」と出たら、同じ欄で Win＋L → 解除します。
+「診断 DLL が応答しました」と出たら、Win+L でロックして解除します。
 解除直後に Alt＋バッククォートを1回試します。
   Ctrl＋Shift＋F9   A のまま切り替わらない
   Ctrl＋Shift＋F10  A から切り替わる
@@ -562,7 +602,176 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
   }
 }
 
-function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe,
+function Read-DiagnosisChoice {
+  if ([Console]::IsInputRedirected) { throw '症状を選ぶには、キー入力できる PowerShell で実行してください。' }
+  Write-Information @'
+いま起きている症状は？
+  1  IME が「A」から「あ」に切り替わらない
+  2  入力欄にカーソルがあるのに、IME に「×」が出る
+  Q  終了
+
+先に対象アプリとこの画面を並べ、パスワードや個人情報を含まない空の入力欄を用意してください。
+番号を選んだら対象アプリに戻り、この画面の案内を待ってください。
+'@
+  do {
+    $answer = Read-Host '1、2、Q のいずれかを入力して Enter を押してください'
+    if ($null -eq $answer) { return 'q' }
+  } until ($answer.Trim() -in @('1','2','q'))
+  return $answer.Trim()
+}
+
+function Wait-SessionUnlock($Deadline, $StopRequest, $Rows) {
+  $id = "Mozkey472-$([Guid]::NewGuid())"
+  Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName SessionSwitch -SourceIdentifier $id
+  try {
+    Write-Information 'Win+L でロックしてください。解除後はキーもマウスも操作せず、次の案内を待ってください。'
+    $locked = $false
+    while (Test-RecordingActive $Deadline $StopRequest) {
+      $notice = Wait-Event -SourceIdentifier $id -Timeout 1
+      if (-not $notice) { continue }
+      Remove-Event -EventIdentifier $notice.EventIdentifier
+      if ($notice.SourceEventArgs.Reason -eq 'SessionLock') {
+        Add-InputSample $Rows 'session.lock' -Time $notice.TimeGenerated
+        $locked = $true
+      }
+      if ($locked -and $notice.SourceEventArgs.Reason -eq 'SessionUnlock') {
+        Add-InputSample $Rows 'session.unlock' -Time $notice.TimeGenerated
+        return Test-RecordingActive $Deadline $StopRequest
+      }
+    }
+    return $false
+  } finally {
+    Unregister-Event -SourceIdentifier $id
+    Remove-Event -SourceIdentifier $id -ErrorAction SilentlyContinue
+  }
+}
+
+function Test-InputTarget($Target, $State) {
+  return $State.ForegroundStableDuringRead -and $State.GuiFocusQuerySucceeded -and $State.FocusPresent -and
+    $State.FocusThreadId -and $State.ForegroundProcessId -and $State.ForegroundProcessId -eq $State.FocusProcessId -and
+    $State.ForegroundProcessId -eq $Target.ForegroundProcessId -and $State.FocusThreadId -eq $Target.FocusThreadId -and
+    $State.Window -eq $Target.Window -and $State.FocusWindow -eq $Target.FocusWindow
+}
+
+function Test-ToggleChord($State) {
+  return [Mozkey472Snapshot]::IsToggleChordDown($State.Window, $State.FocusWindow, $State.ForegroundThreadId)
+}
+
+function Request-InputSnapshot($State) {
+  return [Mozkey472Snapshot]::RequestTipSnapshot($State.Window, $State.ForegroundProcessId, $State.FocusThreadId)
+}
+
+function Add-InputSample($Rows, $Name, $State, $Details, [DateTime] $Time = [DateTime]::UtcNow) {
+  if ($State -and -not $Details) {
+    $Details = "stable=$($State.ForegroundStableDuringRead) gui=$($State.GuiFocusQuerySucceeded) " +
+      "focus=$($State.FocusPresent) caret=$($State.CaretPresent) menu=$($State.GuiMenuActive) " +
+      "owner=$($State.GuiMenuOwnerPresent) layout=$($State.KeyboardLayout)"
+  }
+  $Rows.Add([pscustomobject]@{
+    utc = $Time.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    pid = if ($State) { $State.ForegroundProcessId }
+    tid = if ($State) { $State.FocusThreadId }
+    source = 'win32'
+    event = $Name
+    details = $Details
+  })
+}
+
+function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot) {
+  Add-InputSample $Rows $Name $State
+  if (-not $TipSnapshot) { return $true }
+
+  $reply = Request-InputSnapshot $State
+  Add-InputSample $Rows 'tip.reply' $State $reply
+  if ($reply -eq 'Acknowledged') { return $true }
+
+  Write-Warning "内部状態を取得できません ($Name / $reply)。入力先と診断 DLL を確認してください。"
+  return $false
+}
+
+function Wait-InputReturn($Rows, $Target, $Deadline, $StopRequest) {
+  if (-not (Wait-SessionUnlock $Deadline $StopRequest $Rows)) {
+    Write-Warning '解除を確認する前に記録が終了しました。'
+    return
+  }
+  $state = Get-InputState
+  Add-InputSample $Rows 'unlock' $state
+  $limit = (Get-ActiveTime) + [TimeSpan]::FromSeconds(5).Ticks
+  while (-not (Test-InputTarget $Target $state) -and (Get-ActiveTime) -lt $limit) {
+    if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+    Start-Sleep -Milliseconds 50
+    $state = Get-InputState
+  }
+  return $state
+}
+
+function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
+  if ($Symptom -eq 'A') {
+    Write-Information '同じ入力欄で左 Alt+バッククォートを1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
+  } else {
+    Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
+  }
+  $end = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
+  $previous = $Target
+  $held = $false
+  while (Test-RecordingActive $Deadline $StopRequest) {
+    $current = Get-InputState
+    if (-not (Test-InputTarget $Target $current) -or (Get-ActiveTime) -ge $end) { return $current }
+    if ($previous.GuiMenuActive -ne $current.GuiMenuActive -or
+        $previous.GuiMenuOwnerPresent -ne $current.GuiMenuOwnerPresent -or
+        $previous.KeyboardLayout -ne $current.KeyboardLayout -or $previous.CaretPresent -ne $current.CaretPresent) {
+      Add-InputSample $Rows 'change' $current
+    }
+    if ($Symptom -eq 'A') {
+      $down = Test-ToggleChord $current
+      if ($down -and -not $held) { Add-InputSample $Rows 'toggle.chord' $current }
+      $held = $down
+    }
+    $previous = $current
+    Start-Sleep -Milliseconds 20
+  }
+}
+
+function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Delay, [switch] $NoLock, [switch] $TipSnapshot) {
+  $prompt = "$Delay 秒以内に対象アプリの空の入力欄にカーソルを置いてください。"
+  if ($Symptom -eq 'A') { $prompt += ' IME を「A」にしてください。' }
+  if (-not (Wait-GuidedSnapshot $Deadline $StopRequest $Delay $prompt)) { return }
+  $target = Get-InputState
+  $rows = [Collections.Generic.List[object]]::new()
+  Add-InputSample $rows 'baseline' $target
+  try {
+    if (-not (Test-InputTarget $target $target)) {
+      Write-Warning '入力先を確認できません。対象アプリの空の入力欄でやり直してください。'
+      return
+    }
+
+    $before = if ($NoLock) { Get-InputState } else { Wait-InputReturn $rows $target $Deadline $StopRequest }
+    if (-not $before -or -not (Test-RecordingActive $Deadline $StopRequest)) { return }
+    if (-not (Test-InputTarget $target $before)) {
+      Add-InputSample $rows 'target.unavailable' $before
+      Write-Warning '最初と同じ入力先を確認できません。切り替えを試さずに記録を終了します。'
+      return
+    }
+    if (-not (Save-InputBoundary $rows 'before' $before -TipSnapshot:$TipSnapshot)) { return }
+    if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+
+    $after = Watch-InputChanges $rows $before $Symptom $Deadline $StopRequest
+    if (-not $after) { return }
+    if (-not (Test-InputTarget $target $after)) {
+      Add-InputSample $rows 'target.unavailable' $after
+      Write-Warning '入力先が変わったか、確認できなくなったため、比較を中止しました。'
+      return
+    }
+    [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
+    if ($Symptom -eq 'A' -and $rows.event -notcontains 'toggle.chord') {
+      Write-Warning '同時押しを確認できませんでした。短い操作は記録に残らない場合があります。'
+    }
+  } finally {
+    $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8
+  }
+}
+
+function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe, [string] $Symptom, [switch] $NoLock,
     [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
@@ -596,6 +805,10 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       FocusSafeRequested = $FocusSafe -or $Watch -or $WatchImeX
     }
     if ($TipSnapshot) { $manifest['TipSnapshotRequested'] = $true }
+    if ($Symptom) {
+      $manifest['Symptom'] = $Symptom
+      $manifest['NoLock'] = [bool]$NoLock
+    }
     Write-JsonFile (Join-Path $path 'capture.json') $manifest
     Write-TextFileAtomically $currentFile $name
     $capture = [pscustomobject]@{ Path = $path; Manifest = $manifest }
@@ -609,7 +822,9 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
 
     $deadline = if ($Minutes -gt 0) { (Get-ActiveTime) + [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks }
     $request = Join-Path $path 'stop.request'
-    if ($Watch) {
+    if ($Symptom) {
+      Invoke-InputDiagnosis $capture $Symptom $deadline $request $SnapshotDelay -NoLock:$NoLock -TipSnapshot:$TipSnapshot
+    } elseif ($Watch) {
       Invoke-SymptomRecording $capture $focusSafeListener $deadline $request
     } elseif ($FocusSafe -or $WatchImeX) {
       Invoke-FocusSafeRecording $capture $focusSafeListener $deadline $request -ImeX:$WatchImeX -TipSnapshot:$TipSnapshot
@@ -637,20 +852,37 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   Write-Output $path
 }
 
-if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch', 'WatchImeX'))) {
-  throw '-RequireEtw は -Action Record、Watch、WatchImeX で使えます。-SnapshotsOnly とは同時に指定できません。'
+if ($Action -ne 'Diagnose' -and ($Symptom -or $NoLock)) {
+  throw '-Symptom と -NoLock は -Action Diagnose で使えます。'
 }
-if ($TipSnapshot -and ($Action -ne 'Record' -or -not $FocusSafe -or -not $RequireEtw)) {
-  throw '-TipSnapshot は -Action Record -FocusSafe -RequireEtw と一緒に指定してください。'
+if ($Action -eq 'Diagnose' -and ($SnapshotsOnly -or $DelaySeconds -eq 0)) {
+  throw '診断では -SnapshotsOnly を外し、-DelaySeconds に1から30までの秒数を指定してください。'
+}
+if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Diagnose', 'Record', 'Watch', 'WatchImeX'))) {
+  throw '-RequireEtw は Diagnose、Record、Watch、WatchImeX で使えます。-SnapshotsOnly とは同時に指定できません。'
+}
+if ($TipSnapshot -and $Action -ne 'Diagnose' -and ($Action -ne 'Record' -or -not $FocusSafe -or -not $RequireEtw)) {
+  throw '-TipSnapshot は Diagnose または Record -FocusSafe -RequireEtw で使えます。'
 }
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
 }
-if (($FocusSafe -or $Action -in @('Watch', 'WatchImeX')) -and $ObservedAt) {
+if (($FocusSafe -or $Action -in @('Diagnose', 'Watch', 'WatchImeX')) -and $ObservedAt) {
   throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。'
 }
 [void][IO.Directory]::CreateDirectory($captureRoot)
 switch ($Action) {
+  'Diagnose' {
+    if (-not $Symptom) {
+      switch (Read-DiagnosisChoice) {
+        '1' { $Symptom = 'A' }
+        '2' { $Symptom = 'X' }
+        'q' { return }
+      }
+    }
+    Invoke-Recording -Minutes $Minutes -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
+      -TipSnapshot:$TipSnapshot -RequireEtw:($RequireEtw -or $TipSnapshot)
+  }
   'Record' {
     Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
   }

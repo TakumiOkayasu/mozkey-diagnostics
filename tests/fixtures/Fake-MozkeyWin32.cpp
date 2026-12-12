@@ -42,7 +42,8 @@ enum class Scenario : int {
 	PostStalled,
 	UnregisterRejected,
 	EtwStopRejected,
-	StartupRollbackRejected
+	StartupRollbackRejected,
+	Diagnosis
 };
 
 constexpr std::uint32_t kThreadId = 1;
@@ -205,7 +206,7 @@ Window* GetForegroundWindow() {
 }
 
 std::uint32_t GetWindowThreadProcessId(Window*, std::uint32_t* process) {
-	*process = 0;
+	*process = scenario == Scenario::Diagnosis ? 12 : 0;
 	return kThreadId;
 }
 
@@ -216,6 +217,17 @@ int GetGUIThreadInfo(std::uint32_t, GuiThreadInfo* info) {
 	}
 	info->focus = &foregroundWindow;
 	return 1;
+}
+
+int QueryUnbiasedInterruptTime(std::uint64_t* ticks) {
+	static std::uint64_t clock {};
+	clock += 5000000;
+	*ticks = clock;
+	return 1;
+}
+
+std::int16_t GetAsyncKeyState(int key) {
+	return key == 0xA4 || key == 0xC0 ? -32768 : 0;
 }
 
 KeyboardLayout* GetKeyboardLayout(std::uint32_t) {
