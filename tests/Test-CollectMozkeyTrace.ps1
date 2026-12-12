@@ -356,9 +356,10 @@ try {
     Assert-True ((Get-ObservationIndex $path).Count -eq 0) 'Mark wrote an observation after the recording ended.'
   }
 
-  # The operator sees each instruction before its corresponding snapshot, and the recording saves itself.
-  Invoke-TestCase 'a timed comparison prompts for the switch only after the first TIP response' {
+  # Choosing A shows the switch instruction only after the first TIP response and saves both marks.
+  Invoke-TestCase 'the symptom menu starts the timed comparison for a stuck A' {
     $sample = [pscustomobject]@{ Count = 0 }
+    function Read-DiagnosisChoice { return '1' }
     function Register-CaptureHotkeyListener { throw 'A timed comparison must not register hotkeys.' }
     function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
       Assert-True ($WaitSeconds -eq 0 -and $TipSnapshot) 'The comparison did not request the TIP snapshot.'
@@ -368,7 +369,7 @@ try {
       return [ordered]@{ SnapshotUtc = $now; TipSnapshotUtc = $now; TipSnapshotStatus = 'Acknowledged' }
     }
 
-    $output = @(& $invokeCollector -Action Record -RequireEtw -TipSnapshot 3>$null 6>&1)
+    $output = @(& $invokeCollector 3>$null 6>&1)
     $messages = ($output | Where-Object { $_ -is [Management.Automation.InformationRecord] }) -join "`n"
     $expectedOrder = '(?s)1/2.*30 秒.*Win\+L.*fixture snapshot 1.*2/2.*10 秒.*左 Alt\+バッククォートを1回.*fixture snapshot 2.*記録を保存.*記録を終了しました'
     Assert-True ($messages -match $expectedOrder) 'The operator instructions did not bracket the two samples.'
@@ -377,6 +378,14 @@ try {
     Assert-True ($marks.Count -eq 2 -and $marks['unlock-before'] -and $marks['unlock-after-alt']) 'The comparison did not save the before and after marks.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop' -and
       (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) 'The comparison did not finish ETW.'
+  }
+
+  Invoke-TestCase 'leaving the symptom menu does not start a recording' {
+    function Read-DiagnosisChoice { return 'q' }
+    function Invoke-Recording { throw 'The menu started a recording after the operator quit.' }
+
+    [void](& $invokeCollector -Action Diagnose)
+    Assert-True (-not (Test-Path -LiteralPath $currentFile)) 'The menu published a capture after the operator quit.'
   }
 
   # The first failed attempt is saved, but the operator is never prompted to change the input state.
@@ -581,14 +590,21 @@ try {
       Name = 'IME X watch records repeated observations and finishes only with the stop key'
       Keys = @(8, 9, 8, 11)
       Steps = @('ime-x-absent', 'ime-x-present', 'ime-x-absent')
-      SnapshotsOnly = $false
+      Arguments = @{ Action = 'WatchImeX' }
       ControllerCalls = 'start,stop'
     }
     @{
       Name = 'IME X watch keeps a single observed state without inferring the other state'
       Keys = @(9, 11)
       Steps = @('ime-x-present')
-      SnapshotsOnly = $true
+      Arguments = @{ Action = 'WatchImeX'; SnapshotsOnly = $true }
+      ControllerCalls = ''
+    }
+    @{
+      Name = 'the symptom menu records IME X without ETW or a TIP request'
+      Keys = @(9, 8, 11)
+      Steps = @('ime-x-present', 'ime-x-absent')
+      Arguments = @{ Action = 'Diagnose' }
       ControllerCalls = ''
     }
   )
@@ -610,12 +626,14 @@ try {
       }
       function Get-ActiveTime { throw 'IME X watch imposed a deadline without a duration.' }
       function Send-FocusSafeAcknowledgement {}
-      function Get-ForegroundSnapshot($WaitSeconds) {
-        Assert-True ($WaitSeconds -eq 0) 'IME X watch delayed the foreground snapshot.'
+      function Read-DiagnosisChoice { return '2' }
+      function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
+        Assert-True ($WaitSeconds -eq 0 -and -not $TipSnapshot) 'IME X watch delayed sampling or requested TIP state.'
         return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
       }
 
-      [void](& $invokeCollector -Action WatchImeX -SnapshotsOnly:$scenario.SnapshotsOnly 3>$null)
+      $arguments = $scenario.Arguments
+      [void](& $invokeCollector @arguments 3>$null)
       $capture = Get-CurrentCapture
       Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'IME X watch did not process F11 and release its listener.'
       Assert-True (($fakeControllerCalls -join ',') -eq $scenario.ControllerCalls) 'IME X watch handled ETW incorrectly.'

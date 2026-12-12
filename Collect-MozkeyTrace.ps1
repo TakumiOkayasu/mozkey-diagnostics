@@ -2,9 +2,8 @@
 
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)]
-  [ValidateSet('Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
-  [string] $Action,
+  [ValidateSet('Diagnose', 'Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
+  [string] $Action = 'Diagnose',
 
   [ValidateRange(1, 240)]
   [int] $Minutes = 20,
@@ -428,6 +427,27 @@ function Read-GuidedKey($Prompt, [string[]] $Choices, $Deadline, $StopRequest) {
   }
 }
 
+function Read-DiagnosisChoice {
+  if ([Console]::IsInputRedirected) {
+    throw '症状を選ぶには、キー入力できる PowerShell で実行してください。'
+  }
+
+  Write-Information @'
+いま起きている症状は？
+  1  A のまま切り替わらない
+     管理者の PowerShell と診断 DLL が必要です。
+  2  × が表示される
+     通常版の Mozkey で記録できます。
+  Q  終了
+'@
+  do {
+    $choice = Read-Host '1、2、Q のいずれかを入力してください'
+    if ($null -eq $choice) { return 'q' }
+    $choice = $choice.Trim()
+  } until ($choice -in @('1', '2', 'q'))
+  return $choice
+}
+
 function Wait-ForegroundSnapshot($Deadline, $StopRequest, $Seconds,
     [string] $Prompt = "対象の入力欄に戻ってください。$Seconds 秒後に入力欄の状態を記録します。") {
   if ($Seconds -gt 0) {
@@ -447,9 +467,9 @@ function Invoke-TimedTipRecording($Capture, $Deadline, $StopRequest, $BeforeSeco
       Seconds = $BeforeSeconds
       Prompt = @"
 1/2 操作前の採取まで $BeforeSeconds 秒
-この画面と対象アプリを並べ、空の入力欄で Mozkey を A にしてください。
-再現する回では、この間に Win+L でロックして解除します。
-解除後は元の入力欄のまま、2/2 の案内が出るまでキーやマウスの操作を待ってください。
+対象アプリの空の入力欄にカーソルを置き、IME の表示を A にしてください。
+ロック解除後の症状を調べる回は、この間に Win+L でロックして解除してください。
+2/2 の案内が出るまで、元の入力欄でキーやマウスを操作せずに待ってください。
 "@
     }
     @{
@@ -457,8 +477,8 @@ function Invoke-TimedTipRecording($Capture, $Deadline, $StopRequest, $BeforeSeco
       Seconds = 10
       Prompt = @'
 2/2 操作後の採取まで 10 秒
-今、同じ入力欄で左 Alt+バッククォートを1回だけ押してください。
-IME の表示を控え、そのまま入力欄で待ってください。
+同じ入力欄で左 Alt+バッククォートを1回だけ押してください。
+IME の表示を控え、採取が終わるまで同じ欄で待ってください。
 '@
     }
   )
@@ -475,7 +495,7 @@ IME の表示を控え、そのまま入力欄で待ってください。
       return
     }
   }
-  Write-Information '2回の採取が終わりました。記録を保存します。保存後に marks-*.json と events.csv を確認してください。'
+  Write-Information '2回の採取が終わりました。記録を保存します。保存先で marks-*.json と events.csv を確認してください。'
 }
 
 function Invoke-GuidedRecording($Capture, $Deadline, $StopRequest, $SnapshotDelay) {
@@ -555,14 +575,14 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
     }
   } elseif ($ImeX) {
     Write-Information @'
-待機を開始しました。Zed の入力欄にカーソルを置いたまま、タスクバーの IME 表示を確認してください。
-  Ctrl+Shift+F8   Ｘなしを記録
-  Ctrl+Shift+F9   Ｘありを記録
+待機を開始しました。対象アプリの入力欄にカーソルを置き、タスクバーの表示に合うキーを押してください。
+  Ctrl+Shift+F8   × が出ていない
+  Ctrl+Shift+F9   × が出ている
   Ctrl+Shift+F11  記録を止めて保存
 '@
     $observations = @{
-      8 = 'ime-x-absent', 'Observed', 'Ｘなしを記録しました。'
-      9 = 'ime-x-present', 'Observed', 'Ｘありを記録しました。'
+      8 = 'ime-x-absent', 'Observed', '× が出ていない状態を記録しました。'
+      9 = 'ime-x-present', 'Observed', '× が出ている状態を記録しました。'
     }
   } else {
     Write-Information @'
@@ -596,7 +616,7 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
   }
   if ($ImeX) {
     if (-not ($recorded[8] -and $recorded[9])) {
-      Write-Warning 'ＸありとＸなしの両方がそろっていません。取れた記録は保存先で確認できます。'
+      Write-Warning '× が出た回と出ていない回の記録がそろっていません。採れた分は保存先で確認できます。'
     }
   } elseif (-not ($recorded[9] -or $recorded[10])) {
     Write-Warning 'ロック解除後の結果は記録されていません。取れたログは保存先で確認できます。'
@@ -605,6 +625,9 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe,
     [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
+  if ($TipSnapshot -and -not $FocusSafe -and $SnapshotDelay -eq 0) {
+    throw '操作前の待機時間には -DelaySeconds で 1～30 秒を指定してください。'
+  }
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
   if ($null -eq $lock) { throw '別の記録が進行中です。-Action Status で確認し、終了する場合は -Action Stop を実行してください。' }
@@ -693,18 +716,24 @@ if (($FocusSafe -or $Action -in @('Watch', 'WatchImeX')) -and $ObservedAt) {
   throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。'
 }
 [void][IO.Directory]::CreateDirectory($captureRoot)
+$timedSnapshotDelay = if ($PSBoundParameters.ContainsKey('DelaySeconds')) { $DelaySeconds } else { 30 }
+$watchMinutes = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
 switch ($Action) {
-  'Record' {
-    $snapshotDelay = if ($PSBoundParameters.ContainsKey('DelaySeconds')) { $DelaySeconds } else { 30 }
-    if ($TipSnapshot -and -not $FocusSafe -and $snapshotDelay -eq 0) {
-      throw '操作前の待機時間には -DelaySeconds で 1～30 秒を指定してください。'
+  'Diagnose' {
+    switch (Read-DiagnosisChoice) {
+      '1' {
+        if ($SnapshotsOnly) { throw 'A の操作前後を採るには ETW が必要です。-SnapshotsOnly を外して起動してください。' }
+        Invoke-Recording -Minutes $Minutes -RequireEtw -TipSnapshot -SnapshotDelay $timedSnapshotDelay
+      }
+      '2' { Invoke-Recording -Minutes $watchMinutes -SnapshotsOnly -WatchImeX }
     }
+  }
+  'Record' {
     Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw `
-      -TipSnapshot:$TipSnapshot -SnapshotDelay $snapshotDelay
+      -TipSnapshot:$TipSnapshot -SnapshotDelay $timedSnapshotDelay
   }
   { $_ -in @('Watch', 'WatchImeX') } {
-    $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
-    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
+    Invoke-Recording -Minutes $watchMinutes -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
       -WatchImeX:($Action -eq 'WatchImeX') -RequireEtw:$RequireEtw
   }
   'Guided' {
