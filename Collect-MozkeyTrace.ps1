@@ -266,7 +266,7 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
     if ($warning) { Write-Warning $warning }
     if ($TipSnapshot) {
       if ($observation['TipSnapshotStatus'] -eq 'Acknowledged') {
-        Write-Information 'Mozkey の内部状態を記録しました。'
+        Write-Information '診断 DLL が応答しました。'
       } else {
         Write-Warning "Mozkey の内部状態を採取できませんでした ($($observation['TipSnapshotStatus']))。"
       }
@@ -432,20 +432,39 @@ function Read-DiagnosisChoice {
     throw '症状を選ぶには、キー入力できる PowerShell で実行してください。'
   }
 
-  Write-Information @'
-いま起きている症状は？
-  1  A のまま切り替わらない
-     管理者の PowerShell と診断 DLL が必要です。
-  2  × が表示される
-     通常版の Mozkey で記録できます。
-  Q  終了
-'@
   do {
-    $choice = Read-Host '1、2、Q のいずれかを入力してください'
+    $choice = Read-Host '1、2、Q のいずれかを入力して Enter を押してください'
     if ($null -eq $choice) { return 'q' }
     $choice = $choice.Trim()
   } until ($choice -in @('1', '2', 'q'))
   return $choice
+}
+
+function Select-DiagnosisAction {
+  Write-Information @'
+いま起きている症状は？
+  1  IME が「A」から「あ」に切り替わらない
+  2  入力欄にカーソルがあるのに、IME に「×」が出る
+  Q  終了
+'@
+  switch (Read-DiagnosisChoice) {
+    'q' { return }
+    '2' { return 'WatchImeX' }
+  }
+
+  Write-Information @'
+どちらの方法で記録しますか？
+  1  症状が出たときの入力先を記録する
+     通常版の Mozkey や付属の DLL をお使いの方はこちらを選んでください。
+  2  切り替え操作の前後で Mozkey の内部状態を比べる
+     内部状態の取得に対応した診断 DLL と管理者権限が必要です。
+     対象アプリとこの画面を並べてから選んでください。
+  Q  終了
+'@
+  switch (Read-DiagnosisChoice) {
+    '1' { return 'Watch' }
+    '2' { return 'Record' }
+  }
 }
 
 function Wait-ForegroundSnapshot($Deadline, $StopRequest, $Seconds,
@@ -460,42 +479,44 @@ function Wait-ForegroundSnapshot($Deadline, $StopRequest, $Seconds,
   return Test-RecordingActive $Deadline $StopRequest
 }
 
-function Invoke-TimedTipRecording($Capture, $Deadline, $StopRequest, $BeforeSeconds) {
-  $steps = @(
-    @{
-      Name = 'unlock-before'
-      Seconds = $BeforeSeconds
-      Prompt = @"
-1/2 操作前の採取まで $BeforeSeconds 秒
-対象アプリの空の入力欄にカーソルを置き、IME の表示を A にしてください。
-ロック解除後の症状を調べる回は、この間に Win+L でロックして解除してください。
-2/2 の案内が出るまで、元の入力欄でキーやマウスを操作せずに待ってください。
-"@
-    }
-    @{
-      Name = 'unlock-after-alt'
-      Seconds = 10
-      Prompt = @'
-2/2 操作後の採取まで 10 秒
-同じ入力欄で左 Alt+バッククォートを1回だけ押してください。
-IME の表示を控え、採取が終わるまで同じ欄で待ってください。
-'@
-    }
-  )
-  foreach ($step in $steps) {
-    $markerUtc = [DateTimeOffset]::UtcNow
-    if (-not (Test-RecordingActive $Deadline $StopRequest) -or
-        -not (Wait-ForegroundSnapshot $Deadline $StopRequest $step.Seconds -Prompt $step.Prompt)) {
-      Write-Warning '採取の途中で記録が終了しました。改めて記録を始めてください。'
-      return
-    }
-    $observation = Write-CaptureObservation $Capture.Path $step.Name 'Observed' 0 -MarkerUtc $markerUtc -TipSnapshot -AsObservation
-    if ($observation.TipSnapshotStatus -ne 'Acknowledged') {
-      Write-Warning '比較を中止しました。対象の入力欄と診断 DLL を確認して、もう一度実行してください。'
-      return
-    }
+function Invoke-TimedTipSnapshot($Capture, $Deadline, $StopRequest, $Step, $Seconds, $Prompt) {
+  $markerUtc = [DateTimeOffset]::UtcNow
+  if (-not (Test-RecordingActive $Deadline $StopRequest) -or
+      -not (Wait-ForegroundSnapshot $Deadline $StopRequest $Seconds -Prompt $Prompt)) {
+    Write-Warning '途中で記録が終了しました。最初からやり直してください。'
+    return
   }
-  Write-Information '2回の採取が終わりました。記録を保存します。保存先で marks-*.json と events.csv を確認してください。'
+  return Write-CaptureObservation $Capture.Path $Step 'Observed' 0 -MarkerUtc $markerUtc -TipSnapshot -AsObservation
+}
+
+function Invoke-TimedTipRecording($Capture, $Deadline, $StopRequest, $BeforeSeconds) {
+  $before = Invoke-TimedTipSnapshot $Capture $Deadline $StopRequest 'unlock-before' $BeforeSeconds @"
+[1/2] $BeforeSeconds 秒後に、切り替え前の状態を記録します。
+空の入力欄にカーソルを置き、IME を「A」にしてください。
+ロック解除後の症状を調べる場合は、この時間内に Win+L でロックして解除してください。
+次の案内が出るまで、入力欄を移動せずに待ってください。解除後はキーもマウスも操作しないでください。
+"@
+  if ($null -eq $before) { return }
+  if ($before.TipSnapshotStatus -ne 'Acknowledged') {
+    Write-Warning '操作前の状態を取得できませんでした。入力欄と診断 DLL を確認して、もう一度実行してください。'
+    return
+  }
+
+  $after = Invoke-TimedTipSnapshot $Capture $Deadline $StopRequest 'unlock-after-alt' 10 @'
+[2/2] 同じ入力欄で、左 Alt+バッククォートを1回だけ押してください。
+IME の表示と操作時刻を紙か別の端末に控えてください。
+10 秒後に自動で記録するまで、同じ入力欄で待ってください。
+'@
+  if ($null -eq $after) { return }
+  if ($after.TipSnapshotStatus -ne 'Acknowledged') {
+    Write-Warning '操作後の状態を取得できず、比較できません。操作前の記録は残ります。'
+    return
+  }
+  if ($before.ForegroundProcessId -ne $after.ForegroundProcessId -or $before.FocusThreadId -ne $after.FocusThreadId) {
+    Write-Warning '操作の前後で入力先が変わったため、比較できません。同じ入力欄でもう一度実行してください。'
+    return
+  }
+  Write-Information '保存が終わったら、events.csv に操作前と操作後の tip.focus.snapshot があるか確認してください。'
 }
 
 function Invoke-GuidedRecording($Capture, $Deadline, $StopRequest, $SnapshotDelay) {
@@ -559,14 +580,16 @@ function Invoke-SymptomRecording($Capture, $Listener, $Deadline, $StopRequest) {
 function Invoke-FocusSafeRecording($Capture, $Listener, $Deadline, $StopRequest, [switch] $ImeX, [switch] $TipSnapshot) {
   if ($TipSnapshot) {
     Write-Information @"
-空の入力欄にカーソルを置き、Mozkey を選びます。
-Alt＋バッククォートで切り替わることを確認し、A に戻して Ctrl＋Shift＋F8 を押します。
-「Mozkey の内部状態を記録しました」と出たら、同じ欄で Win＋L → 解除します。
-解除直後に Alt＋バッククォートを1回試します。
-  Ctrl＋Shift＋F9   A のまま切り替わらない
-  Ctrl＋Shift＋F10  A から切り替わる
-続けて IME ボタンの左クリックと右クリックを各1回試し、Ctrl＋Shift＋F11 で保存します。
-切り替え前から採る場合は -Action Record -RequireEtw -TipSnapshot を使ってください。
+ロック前と解除後に切り替えを試した結果を記録します。
+解除後にキーを押す前の状態も調べるには、-FocusSafe を外して起動してください。
+
+1. 空の入力欄で Mozkey を選び、左 Alt+バッククォートで切り替わるか確認してください。
+2. IME を「A」に戻し、Ctrl+Shift+F8 を押してください。
+3. 「診断 DLL が応答しました」と出たら、Win+L でロックして解除してください。
+4. 同じ入力欄で左 Alt+バッククォートを1回押し、結果に合うキーを押してください。
+   Ctrl+Shift+F9   「A」のまま
+   Ctrl+Shift+F10  「あ」に切り替わった
+5. IME ボタンを左クリック、右クリックの順に1回ずつ試し、Ctrl+Shift+F11 で保存してください。
 "@
     $observations = @{
       8 = 'baseline-after', 'Observed', 'ロック前の状態を記録しました。'
@@ -575,10 +598,11 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
     }
   } elseif ($ImeX) {
     Write-Information @'
-待機を開始しました。対象アプリの入力欄にカーソルを置き、タスクバーの表示に合うキーを押してください。
-  Ctrl+Shift+F8   × が出ていない
-  Ctrl+Shift+F9   × が出ている
-  Ctrl+Shift+F11  記録を止めて保存
+入力欄にカーソルを置いたまま、タスクバーの IME 表示に合わせてキーを押してください。
+  「×」が出ている      Ctrl+Shift+F9
+  「×」が出ていない    Ctrl+Shift+F8
+同じ欄で表示が変わったら、もう一方のキーを押してください。
+片方しか記録できなくても、Ctrl+Shift+F11 で保存して終了できます。
 '@
     $observations = @{
       8 = 'ime-x-absent', 'Observed', '× が出ていない状態を記録しました。'
@@ -616,7 +640,7 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
   }
   if ($ImeX) {
     if (-not ($recorded[8] -and $recorded[9])) {
-      Write-Warning '× が出た回と出ていない回の記録がそろっていません。採れた分は保存先で確認できます。'
+      Write-Warning '「×」の有無を比較するには、同じ入力欄で両方の状態を記録してください。'
     }
   } elseif (-not ($recorded[9] -or $recorded[10])) {
     Write-Warning 'ロック解除後の結果は記録されていません。取れたログは保存先で確認できます。'
@@ -712,22 +736,25 @@ if ($TipSnapshot -and $Action -ne 'Mark' -and ($Action -ne 'Record' -or -not $Re
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
 }
-if (($FocusSafe -or $Action -in @('Watch', 'WatchImeX')) -and $ObservedAt) {
+if ($ObservedAt -and ($FocusSafe -or $Action -in @('Diagnose', 'Watch', 'WatchImeX') -or ($TipSnapshot -and $Action -eq 'Record'))) {
   throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。'
+}
+if ($Action -eq 'Diagnose') {
+  $selection = Select-DiagnosisAction
+  if (-not $selection) { return }
+  $Action = $selection
+  if ($Action -eq 'Record') {
+    if ($SnapshotsOnly) { throw '操作の前後を比べるには、-SnapshotsOnly を外して起動してください。' }
+    $RequireEtw = $true
+    $TipSnapshot = $true
+  } else {
+    $SnapshotsOnly = $true
+  }
 }
 [void][IO.Directory]::CreateDirectory($captureRoot)
 $timedSnapshotDelay = if ($PSBoundParameters.ContainsKey('DelaySeconds')) { $DelaySeconds } else { 30 }
 $watchMinutes = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
 switch ($Action) {
-  'Diagnose' {
-    switch (Read-DiagnosisChoice) {
-      '1' {
-        if ($SnapshotsOnly) { throw 'A の操作前後を採るには ETW が必要です。-SnapshotsOnly を外して起動してください。' }
-        Invoke-Recording -Minutes $Minutes -RequireEtw -TipSnapshot -SnapshotDelay $timedSnapshotDelay
-      }
-      '2' { Invoke-Recording -Minutes $watchMinutes -SnapshotsOnly -WatchImeX }
-    }
-  }
   'Record' {
     Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw `
       -TipSnapshot:$TipSnapshot -SnapshotDelay $timedSnapshotDelay
@@ -757,6 +784,7 @@ switch ($Action) {
         throw '内部状態の採取には Mozkey の ETW 記録が必要です。etw-start.txt で start_status=0 と mozkey_enable=0 を確認してください。'
       }
       $stopRequest = Join-Path $capture.Path 'stop.request'
+      Initialize-SnapshotQuery
       if (-not (Wait-ForegroundSnapshot $null $stopRequest $DelaySeconds) -or
           [IO.File]::Exists((Join-Path $capture.Path 'complete.txt')) -or
           [IO.File]::Exists((Join-Path $capture.Path 'etw-stop.txt'))) {

@@ -297,7 +297,10 @@ try {
         TipSnapshotStatus = 'Acknowledged'
       }
     }
-    $file = Write-CaptureObservation $captureRoot 'unlock-a-stuck' 'SymptomConfirmed' 0 -TipSnapshot
+    $output = @(Write-CaptureObservation $captureRoot 'unlock-a-stuck' 'SymptomConfirmed' 0 -TipSnapshot 6>&1)
+    $file = $output[-1]
+    Assert-True (($output -join ' ') -match '診断 DLL が応答' -and
+      ($output -join ' ') -notmatch '内部状態を記録しました') 'An ACK alone cannot prove that ETW recorded the event.'
     $mark = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
     Assert-True ($mark.TipSnapshotStatus -eq 'Acknowledged' -and $mark.TipSnapshotUtc) 'The marker lost the TIP response.'
     Assert-True ($mark.OperatorResult -eq 'SymptomConfirmed') 'The operator result was changed.'
@@ -306,8 +309,11 @@ try {
   # Both timed marks can sample the TIP in a single active ETW capture without a hotkey.
   Invoke-TestCase 'timed TIP marks record both sides of the operation without a hotkey' {
     $path = Initialize-TimedMarkFixture
-    $clock = [pscustomobject]@{ Ticks = [uint64] 0 }
+    # Mark runs in a different shell from Record. Its first clock read needs its own Win32 bindings.
+    $clock = [pscustomobject]@{ Ticks = [uint64] 0; Ready = $false }
+    function Initialize-SnapshotQuery { $clock.Ready = $true }
     function Get-ActiveTime {
+      Assert-True $clock.Ready 'Mark read the clock before loading Mozkey472Snapshot.'
       $clock.Ticks += [uint64] [TimeSpan]::FromSeconds(1).Ticks
       return $clock.Ticks
     }
@@ -358,33 +364,75 @@ try {
 
   # Choosing A shows the switch instruction only after the first TIP response and saves both marks.
   Invoke-TestCase 'the symptom menu starts the timed comparison for a stuck A' {
-    $sample = [pscustomobject]@{ Count = 0 }
-    function Read-DiagnosisChoice { return '1' }
+    $choices = [Collections.Generic.Queue[string]]::new([string[]]@('1','2'))
+    function Read-DiagnosisChoice { $choices.Dequeue() }
+    $sample = [pscustomobject]@{ Count = 0; Ticks = [uint64]0 }
+    function Get-ActiveTime { return $sample.Ticks }
+    function Start-Sleep($Milliseconds) { $sample.Ticks += [TimeSpan]::FromMilliseconds($Milliseconds).Ticks }
     function Register-CaptureHotkeyListener { throw 'A timed comparison must not register hotkeys.' }
     function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
       Assert-True ($WaitSeconds -eq 0 -and $TipSnapshot) 'The comparison did not request the TIP snapshot.'
       $sample.Count++
       Write-Information "fixture snapshot $($sample.Count)"
       $now = [DateTimeOffset]::UtcNow.ToString('o')
-      return [ordered]@{ SnapshotUtc = $now; TipSnapshotUtc = $now; TipSnapshotStatus = 'Acknowledged' }
+      return [ordered]@{
+        SnapshotUtc = $now; TipSnapshotUtc = $now; TipSnapshotStatus = 'Acknowledged'
+        ForegroundProcessId = 10; FocusThreadId = 20
+        ElapsedSeconds = [TimeSpan]::FromTicks($sample.Ticks).TotalSeconds
+      }
     }
 
     $output = @(& $invokeCollector 3>$null 6>&1)
     $messages = ($output | Where-Object { $_ -is [Management.Automation.InformationRecord] }) -join "`n"
-    $expectedOrder = '(?s)1/2.*30 秒.*Win\+L.*fixture snapshot 1.*2/2.*10 秒.*左 Alt\+バッククォートを1回.*fixture snapshot 2.*記録を保存.*記録を終了しました'
-    Assert-True ($messages -match $expectedOrder) 'The operator instructions did not bracket the two samples.'
+    Assert-True ($choices.Count -eq 0) 'A started ETW without asking which build was available.'
+    $first = $messages.IndexOf('fixture snapshot 1')
+    $switchAt = $messages.IndexOf('左 Alt+バッククォート')
+    Assert-True ($first -ge 0 -and $first -lt $switchAt -and $switchAt -lt $messages.IndexOf('fixture snapshot 2')) 'The switch must be requested between snapshots.'
     $capture = Get-CurrentCapture
     $marks = Get-ObservationIndex $capture.Path
-    Assert-True ($marks.Count -eq 2 -and $marks['unlock-before'] -and $marks['unlock-after-alt']) 'The comparison did not save the before and after marks.'
+    Assert-True ($marks.Count -eq 2 -and $marks['unlock-before'].ElapsedSeconds -eq 30 -and
+      $marks['unlock-after-alt'].ElapsedSeconds -eq 40) 'The two snapshots did not follow the 30 s and 10 s waits.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop' -and
       (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) 'The comparison did not finish ETW.'
   }
 
-  Invoke-TestCase 'leaving the symptom menu does not start a recording' {
-    function Read-DiagnosisChoice { return 'q' }
+  # Even two ACKs cannot establish a comparison if the foreground process or focus thread changed.
+  Invoke-TestCase 'timed comparison warns when either target identifier changes and keeps both marks' {
+    foreach ($changed in 'ForegroundProcessId', 'FocusThreadId') {
+      $sample = [ordered]@{ ForegroundProcessId = 10; FocusThreadId = 20; TipSnapshotStatus = 'Acknowledged' }
+      function Get-ForegroundSnapshot {
+        $sample[$changed]++
+        return $sample
+      }
+      $output = @(& $invokeCollector -Action Record -RequireEtw -TipSnapshot 3>&1)
+      $warnings = ($output | Where-Object { $_ -is [Management.Automation.WarningRecord] }) -join ' '
+      Assert-True ($warnings -match '入力先.*比較できません') "No warning for a changed $changed."
+      $marks = Get-ObservationIndex (Get-CurrentCapture).Path
+      Assert-True ($marks.Count -eq 2 -and
+        $marks['unlock-before'].$changed -ne $marks['unlock-after-alt'].$changed) 'The two observations must remain available.'
+    }
+  }
+
+  # The bundled DLL cannot answer a TIP request. Ordinary A reports must still work without ETW.
+  Invoke-TestCase 'the standard A option starts the one-shot watch without ETW or TIP' {
+    function Read-DiagnosisChoice { return '1' }
+    function Invoke-Recording([switch] $Watch, [switch] $SnapshotsOnly, [int] $Minutes,
+        [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
+      Assert-True ($Watch -and $SnapshotsOnly -and $Minutes -eq 0) 'Expected an unlimited snapshot-only Watch.'
+      Assert-True (-not ($WatchImeX -or $RequireEtw -or $TipSnapshot)) 'The standard watch requested IME X or TIP tracing.'
+      return 'watch-started'
+    }
+    Assert-True ((& $invokeCollector) -eq 'watch-started') 'The A option did not start Watch.'
+  }
+
+  Invoke-TestCase 'leaving either menu does not start a recording' {
+    function Read-DiagnosisChoice { $choices.Dequeue() }
     function Invoke-Recording { throw 'The menu started a recording after the operator quit.' }
 
-    [void](& $invokeCollector -Action Diagnose)
+    foreach ($path in 'q', '1q') {
+      $choices = [Collections.Generic.Queue[string]]::new([string[]]$path.ToCharArray())
+      [void](& $invokeCollector -Action Diagnose)
+    }
     Assert-True (-not (Test-Path -LiteralPath $currentFile)) 'The menu published a capture after the operator quit.'
   }
 
@@ -397,14 +445,36 @@ try {
     $output = @(& $invokeCollector -Action Record -RequireEtw -TipSnapshot -DelaySeconds 10 3>&1 6>&1)
     $messages = ($output | Where-Object { $_ -is [Management.Automation.InformationRecord] }) -join "`n"
     $warnings = ($output | Where-Object { $_ -is [Management.Automation.WarningRecord] }) -join "`n"
-    Assert-True ($messages -match '1/2 操作前の採取まで 10 秒' -and
-      $messages -notmatch '2/2 操作後|左 Alt\+バッククォートを1回') 'The operator was prompted to switch after a failed first sample.'
+    Assert-True ($messages -match '10 秒' -and
+      $messages -notmatch '2/2|左 Alt\+バッククォート') 'The operator was prompted to switch after a failed first sample.'
     Assert-True ($warnings -match '診断 DLL' -and $warnings -match 'もう一度実行') 'The failure did not tell the operator how to retry.'
     $capture = Get-CurrentCapture
     $marks = Get-ObservationIndex $capture.Path
     Assert-True ($marks.Count -eq 1 -and $marks['unlock-before'].TipSnapshotStatus -eq 'NotAcknowledged') 'The failed before mark was lost or an after mark was added.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop' -and
       (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) 'The comparison did not save the failed run.'
+  }
+
+  # A stop between samples must suppress the switch instruction. A failed second sample must retain the first.
+  Invoke-TestCase 'interrupted comparisons preserve the before mark and stop ETW' {
+    foreach ($stop in $true, $false) {
+      $responses = [Collections.Generic.Queue[string]]::new([string[]]@('Acknowledged','SendFailed'))
+      function Get-ForegroundSnapshot {
+        if ($stop) { [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '') }
+        return [ordered]@{ TipSnapshotStatus = $responses.Dequeue(); ForegroundProcessId = 10; FocusThreadId = 20 }
+      }
+      $fakeControllerCalls.Clear()
+      $output = (& $invokeCollector -Action Record -RequireEtw -TipSnapshot 3>&1 6>&1) -join ' '
+      $marks = Get-ObservationIndex (Get-CurrentCapture).Path
+      Assert-True ($marks['unlock-before'].TipSnapshotStatus -eq 'Acknowledged') 'Lost the first response.'
+      Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'ETW was not stopped exactly once.'
+      if ($stop) {
+        Assert-True ($marks.Count -eq 1 -and $output -notmatch '左 Alt') 'The operator was told to switch after STOP.'
+      } else {
+        Assert-True ($marks['unlock-after-alt'].TipSnapshotStatus -eq 'SendFailed' -and
+          $output -match '操作後.*比較できません') 'The missing second response was not identified.'
+      }
+    }
   }
 
   Invoke-TestCase 'failed foreground sampling preserves the operation and its UTC time' {

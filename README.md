@@ -1,46 +1,45 @@
 # Mozkey #472 の検証とログの取り方
 
-配布ファイルを同じフォルダーに展開し、Windows の PowerShell 7 でそのフォルダーを開いてください。
-次のコマンドを実行すると「いま起きている症状は？」と表示されます。
+**ロック解除後の状態を調べるときは、ロックする前に診断を始めてください。**
+症状が出てから PowerShell に移ると、元の入力欄からフォーカスが外れます。
+
+配布ファイルを同じフォルダーに展開してください。
+Windows の PowerShell 7 以降で[そのフォルダーを開き](#powershell-を開く)、次のコマンドを実行します。
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 ```
 
-| 選択 | 症状 | 記録するもの | 準備 |
-| --- | --- | --- | --- |
-| `1` | `A` のまま切り替わらない | [切り替え操作の前後の内部状態](#切り替え操作の前後を採る) | 管理者の PowerShell、採取要求に応答する診断 DLL |
-| `2` | `×` が表示される | [IME の表示と入力先の状態](#ime-の表示を記録する) | 通常版の Mozkey |
+「いま起きている症状は？」と表示されたら、番号を入力して Enter を押してください。
+`1` を選ぶと、記録方法を選ぶ画面が開きます。どちらの画面でも `Q` で終了できます。
 
-## ロック解除後の症状を記録する
+| 症状 | 選ぶ順番 | 記録方法 |
+| --- | --- | --- |
+| `A` から `あ` に切り替わらない | `1` → `1` | [通常版で入力先を記録する](#a-のまま切り替わらないとき) |
+| `A` から `あ` に切り替わらない | `1` → `2` | [操作前後の内部状態を比べる](#切り替え操作の前後を比べる) (対応する診断 DLL と管理者権限が必要) |
+| 入力欄にカーソルがあるのに `×` が出る | `2` | [通常版で表示とメニューの状態を記録する](#ime-の表示を記録する) |
 
-### ロック前に準備する
+## A のまま切り替わらないとき
 
-通常版の Mozkey で、症状に気づいた時点の入力先の状態を1回記録します。
-採取まで同じ入力欄にフォーカスを置いたままにできます。
-
-1. 配布ファイルを同じフォルダーに展開します。Windows の PowerShell 7 以降 (`pwsh`) で、
-   引用符の中をスクリプトのパスに変えて実行してください。
-
-   ```powershell
-   pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch -SnapshotsOnly
-   ```
-
+1. `1` → `1` の順に選びます。
 2. 「待機を開始しました」と表示されたら、PowerShell を開いたまま普段どおりに作業します。
-3. 入力切り替えなどの不具合に気づいたら、その入力欄で `Ctrl+Shift+F9` を押してください。
-   キー入力を受け取った時刻と入力先の状態を保存し、自動で終了します。
+3. 症状に気づいたら、その入力欄で `Ctrl+Shift+F9` を1回押してください。
+   キーを受け取った時刻と入力先の状態を保存し、自動で終了します。
 
 ショートカットを登録できない場合は、同じキーを使うアプリを閉じてやり直してください。
+この方法で分かるのは、ショートカットを押した時点の状態です。
+キーを押す前の状態を調べるには、[タイマーを使います](#切り替え操作の前後を比べる)。
 
-発生前からの Windows のイベント (ETW) も必要なら、PowerShell を「管理者として実行」で開き、
-引用符の中をスクリプトのパスに変えて次を実行します。
+メニューを使わずに始める場合は、次のコマンドを実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Watch -SnapshotsOnly
 ```
 
-待機中の Windows イベントを ETW で記録し、`Ctrl+Shift+F9` で記録を止めるとログを CSV に変換します。
-ETW を開始できなくても、待機の案内が出れば症状に気づいた時刻と入力先の状態を記録できます。
+待機中の Windows イベント (ETW) も必要な場合は、管理者として PowerShell を開き、
+上のコマンドから `-SnapshotsOnly` を外してください。
+`Ctrl+Shift+F9` で記録を止めるとログを CSV に変換します。
+ETW を開始できなくても、待機の案内が出れば時刻と入力先の状態は記録できます。
 
 ### 記録を止める
 
@@ -83,94 +82,133 @@ F9 の記録は `marks-*.json` にあります。
 
 ## IME の表示を記録する
 
-症状の選択画面で `2` を選びます。コマンドで直接始める場合は、展開先で次を実行してください。
+1. 最初の画面で `2` を選びます。
+2. 対象アプリの入力欄にカーソルを置いたまま、タスクバーの IME 表示に合うキーを押してください。
+3. 同じ入力欄で表示が変わったら、もう一方のキーを押してください。
+4. `Ctrl+Shift+F11` で保存して終了します。片方だけでも保存できます。
+
+| IME の表示 | 押すキー | 保存される `Step` |
+| --- | --- | --- |
+| `×` が出ている | `Ctrl+Shift+F9` | `ime-x-present` |
+| `×` が出ていない | `Ctrl+Shift+F8` | `ime-x-absent` |
+
+左 Alt だけを押したときや、`Win+L` でロックして解除したときも、操作の前後で同じように記録できます。
+メニューを使わずに始める場合は、次のコマンドを実行します。
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action WatchImeX -SnapshotsOnly
 ```
 
-対象アプリの入力欄にカーソルを置きます。
-その欄からフォーカスを移さず、タスクバーの IME 表示に合うキーを押してください。
+### 表示とメニューの状態を比べる
 
-| 目的 | キー | `Step` |
-| --- | --- | --- |
-| `×` が出ていない | `Ctrl+Shift+F8` | `ime-x-absent` |
-| `×` が出ている | `Ctrl+Shift+F9` | `ime-x-present` |
-| 採取を終了して保存する | `Ctrl+Shift+F11` | |
+保存先の `captures\capture-*` に `complete.txt` ができたら、`marks-*.json` を開きます。
+`Step` はキーを押した人が見た表示です。どちらも `OperatorResult` は `Observed` です。
+`SnapshotStatus` が `Unavailable` でも、選んだ表示は残ります。
 
-F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状態を同じ `captures\capture-*` の `marks-*.json` に保存します。
-どちらの目視結果も `OperatorResult` は `Observed` です。押さなかった側は未観察です。
-`SnapshotStatus` が `Unavailable` の場合も、目視結果は残ります。
-保存先に `complete.txt` ができたら採取は完了です。
+| 項目 | `true` の意味 |
+| --- | --- |
+| `GuiMenuActive` | 前面のウィンドウを所有するスレッドが Win32 のメニューモードに入っている |
+| `GuiMenuOwnerPresent` | メニューを所有するウィンドウがある |
 
-左 Alt 単独の前後や `Win+L` でのロック前後を比べるときも、同じ欄で表示に合うキーを押します。
-`GuiMenuActive` は前面ウィンドウを所有するスレッドが Win32 のメニューモードに入っているか、
-`GuiMenuOwnerPresent` はメニューを所有するウィンドウがあるかどうかを示します。
 `null` は GUI スレッドの状態を取得できなかったことを示します。
+ショートカットを押すとメニューの状態が変わる可能性があります。
+この記録だけでは、押す直前の状態や `×` が出た原因は分かりません。
 
-## 切り替え操作の前後を採る
+## 切り替え操作の前後を比べる
 
-ロック解除後、左 Alt+バッククォートを押す前に、同じ入力欄の内部状態をタイマーで採ります。
-[Mozkey PR #545] ではキーの事前判定や IME を開く要求で内部コンテキストを作るため、
-採取ショートカットの修飾キーも Mozkey に届けば状態を変える可能性があります。
+**左 Alt+バッククォートは、画面に `[2/2]` が出てから押してください。**
+[Mozkey PR #545] では、キー入力の事前判定や IME を開く処理で内部コンテキストを作成します。
+先に切り替えを試すと、操作前の状態が分からなくなる可能性があります。
+タイマーを使うのは、記録用のショートカットでも修飾キーが Mozkey に届く可能性があるためです。
 
-対象アプリに内部状態の採取要求に応答する診断 DLL を読み込ませます。
-PR #545 の本体差分と下記の v1.2.0 用パッチには、この受信処理が含まれていません。
-最初はロックを省いて手順を通し、正常時の `tip.focus.snapshot` と切り替えキーの受信が記録されるか確認します。
+### 準備
 
-1. 対象アプリと管理者の PowerShell 7 を並べ、症状の選択画面で `1` を選びます。
-   コマンドで直接始める場合は、展開先で次を実行してください。
+[内部状態の取得要求](interop/Mozkey472Snapshot.cs)に応答する診断 DLL を対象アプリに読み込ませてください。
+付属の隔離テスト用 DLL、下記の v1.2.0 用パッチ、PR #545 の変更だけでは、この手順は使えません。
+
+対象アプリと管理者として開いた PowerShell を並べます。
+初回はロックせず、通常どおり切り替わるときに `tip.focus.snapshot` と切り替えキーの受信を記録できるか確かめてください。
+
+### 操作手順
+
+1. 最初の画面で `1`、次の画面で `2` を選びます。次のコマンドでも開始できます。
 
    ```powershell
    pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -RequireEtw -TipSnapshot
    ```
 
-2. `1/2 操作前の採取` が出たら、対象アプリの空の入力欄で IME の表示を `A` にします。
-   症状を再現する回は30秒以内に `Win+L` でロックして解除します。
-   次の案内が出るまで、元の入力欄でキーやマウスを操作せずに待ってください。
-3. `2/2 操作後の採取` が出たら、同じ欄で左 Alt+バッククォートを1回だけ押します。
-   操作時刻と IME の表示を控え、10秒後の採取が終わるまで同じ欄で待ってください。
-4. `記録を終了しました` が出たら、表示された `captures\capture-*` を開きます。
-   `unlock-before` と `unlock-after-alt` のマークを `events.csv` と照合します。
+2. `[1/2]` が出たら、対象アプリの空の入力欄にカーソルを置き、IME を `A` にします。
+   ロック解除後の症状を調べるときは、30秒以内に `Win+L` でロックして解除します。
+   解除後はキーもマウスも操作せず、次の案内を待ってください。
+3. `[2/2]` が出たら、同じ入力欄で左 Alt+バッククォートを1回だけ押します。
+   操作時刻と IME の表示を紙か別の端末に控え、10秒後の記録が終わるまで同じ欄で待ちます。
+4. 「記録を終了しました」と表示されたら、画面に出た保存先を開きます。
 
-最初の採取に失敗すると、記録を保存して終了します。対象の入力欄と診断 DLL を確かめてから取り直してください。
-解除や切り替えが採取時刻に間に合わなかった回も取り直します。
-
-30秒を超えるロック、左右クリック、左 Alt 単独、操作なしの比較では、`-Action Record -RequireEtw` で記録を始めます。
-別の PowerShell で `-Action Mark -TipSnapshot` を2回続けて実行するブロックを用意してください。
-`-Step` で前後の目印を、`-DelaySeconds` で各採取までの待機時間を指定します。
-ロック時間が長い回はブロックの先頭に `Start-Sleep` を入れ、解除後に最初の採取が行われるようにしてください。
-採取が終わるまで同じ入力欄にフォーカスを置き、最後に `-Action Stop` で保存します。
+操作前に DLL から応答がなければ、切り替えを促さずに終了します。
+操作後に応答がなかった場合も、操作前の記録は残ります。
+時間内にロックを解除できなかった場合や、入力先が変わった場合は、最初からやり直してください。
 
 ### 操作前後のログを照合する
 
-両マークで `ForegroundProcessId` と `FocusThreadId` が一致することを確認します。
-`GuiFocusQuerySucceeded` と `ForegroundStableDuringRead` は、どちらのマークでも `true` が必要です。
-入力欄が同じかは目視でも確認してください。記録した PID と TID はスレッドまでの識別情報です。
-両方の `TipSnapshotStatus` が `Acknowledged` なら、同じ `pid` と `tid` で各 `TipSnapshotUtc` と同じミリ秒か、その直後にある
-`tip.focus.snapshot` を `events.csv` の `utc` 列で探します。タイマーで採取した場合、`MarkerUtc` は待機開始前の時刻です。
-応答や対応するイベントが欠けた回は、内部状態の比較を保留します。
+1. 保存先の `marks-*.json` で、`Step` が `unlock-before` と `unlock-after-alt` のファイルを開きます。
+   両方で `GuiFocusQuerySucceeded` と `ForegroundStableDuringRead` が `true`、
+   `TipSnapshotStatus` が `Acknowledged` であることを確認します。
+2. 2件の `ForegroundProcessId` と `FocusThreadId` がそれぞれ一致するか確認します。
+   同じスレッドに複数の入力欄がある場合、ログだけでは同じ欄かどうかを判別できません。
+3. `events.csv` で、同じ `pid` と `tid` の `tip.focus.snapshot` を探します。
+   `utc` 列の時刻が各 `TipSnapshotUtc` と同じミリ秒か、その直後の行を確認してください。
+   `MarkerUtc` はタイマーの待機を始める前の時刻です。
 
-`hr` と `top_hr` で読み取り結果を確認し、`document`、`context`、`managed` を比べます。
-順に、TSF の文書、スタック先頭の TSF コンテキスト、その Mozkey 内部コンテキストの有無です。
-左クリックによる IME の切り替えではスタック底のコンテキストを使うため、`tip.mode.context` の値も照合します。
+`Acknowledged` は DLL が応答したことを示します。
+対応するイベントが片方でも見つからない場合や、どのイベントか特定できない場合は比較できません。
 
-| 目視とログ | 読み方 |
+`hr` と `top_hr` で読み取りに成功したかを確かめ、次の3項目を比べます。
+
+| 項目 | `1` の意味 |
 | --- | --- |
-| 操作前は `document=1 context=1 managed=0`。切り替えの受信を挟み `managed=1` | 採取の間に内部コンテキストが作られた。操作との因果は、間のフォーカス通知や操作を挟まない回も見て判断する |
-| 切り替え後も `A` で操作に対応する `tip.keyboard.preserved` または `tip.keyboard.test_down` がある | 操作が Mozkey の処理に到達した。`*_result` の `eaten` と `open` で処理結果を確認する |
-| 切り替え後も `A` で受信イベントが見つからない | 正常時の受信と ETW の欠落を確かめる。Alt 修飾が落ちて対象外のキーとして届いた可能性も残る |
-| `×` が出ている | `document`、`context` と `GuiMenuActive` を照合する。文書とコンテキストを取得できる場合も、TSF の `GUID_COMPARTMENT_KEYBOARD_DISABLED` や表示更新は別途調べる |
+| `document` | TSF の文書がある |
+| `context` | スタックの先頭に TSF コンテキストがある |
+| `managed` | そのコンテキストに対応する Mozkey の内部コンテキストがある |
 
-左右クリックの到達は `tip.button.left` / `tip.button.right`、右クリックのメニュー呼び出しは `tip.button.popup_call` で確認します。
-通常版でも、IME の表示と Win32 のメニュー状態を照合できます。[IME の表示を記録する](#ime-の表示を記録する)
+たとえば、前後とも `document=1 context=1` で、`managed` が `0` から `1` に変わった場合、
+2回の記録の間に内部コンテキストが作られたことが分かります。
+切り替え操作が原因かを調べるには、途中のフォーカス通知を確認し、何も操作しなかった場合とも比べます。
+
+| 症状 | 次に確認すること |
+| --- | --- |
+| `A` のまま | 操作に対応する `tip.keyboard.preserved` または `tip.keyboard.test_down` があれば、Mozkey にキーが届いています。`*_result` の `eaten` と `open` を確認します。 |
+| `A` のままで受信記録がない | 正常時に同じイベントが出るか、ETW に欠落がないかを確認します。Alt の情報が失われ、別のキーとして届いた可能性もあります。 |
+| `×` が出る | `document`、`context` と `GuiMenuActive` を照合します。文書とコンテキストがあっても、TSF の `GUID_COMPARTMENT_KEYBOARD_DISABLED` や表示の更新は別途確認が必要です。 |
+
+### ロックが30秒を超える場合や、ほかの操作を試す場合
+
+管理者の PowerShell で `-Action Record -RequireEtw` を指定して記録を始めます。
+別の PowerShell で展開先を開き、次のコードをまとめて実行してください。
+最初の30秒間に対象の入力欄に戻ります。
+ロックが長引く場合は、先頭に `Start-Sleep` を入れて最初の記録を解除後に合わせます。
+
+```powershell
+$trace = '.\Collect-MozkeyTrace.ps1'
+$before = & $trace -Action Mark -TipSnapshot -Step before -DelaySeconds 30
+if ($before -and (Get-Content -LiteralPath $before -Raw | ConvertFrom-Json).TipSnapshotStatus -eq 'Acknowledged') {
+  & $trace -Action Mark -TipSnapshot -Step after -DelaySeconds 10
+}
+```
+
+最初に「診断 DLL が応答しました」と出たら、次の記録までに調べたい操作を1つだけ試します。
+応答がなければ2回目の記録には進みません。
+何も操作しない場合も含め、記録中は同じ入力欄にフォーカスを置き、最後に `-Action Stop` で保存します。
+
+左 Alt 単独のほか、左右のクリックも試せます。`tip.button.left` と `tip.button.right` はクリックの受信を示します。
+左クリックではスタックの底のコンテキストを使うため、`tip.mode.context` も照合してください。
+右クリックでは `tip.button.popup_call` の `owner` を確認します。
 
 [Mozkey PR #545]: https://github.com/koyasi777/mozkey/pull/545
 
 ## ロック前後の動作を比較する
 
 ロック前と解除直後に同じ操作を試して比べる場合は、`Record -FocusSafe` を使います。
-解除直後の初回操作より前に内部状態を採る場合は、[切り替え操作の前後を採る](#切り替え操作の前後を採る)を参照してください。
+解除後にキーを押す前の状態も調べるには、[タイマーを使って操作前後を比べてください](#切り替え操作の前後を比べる)。
 Mozkey 本体の状態を調べる場合は、[診断版](#診断版-mozkey-を導入する)を入れ、管理者の PowerShell を開いてください。
 `-RequireEtw` を付けると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で記録を終了し、`etw-start.txt` に結果を残します。
 入力先の状態だけを記録する場合は `-RequireEtw` の代わりに `-SnapshotsOnly` を指定してください。
@@ -222,7 +260,7 @@ PowerShell に切り替えられる場合に使います。
 | --- | --- |
 | 質問に答えながら記録 | `-Action Guided` |
 | 記録中に操作時刻を指定してマークを付ける | `-Action Mark` と `-ObservedAt` |
-| ETW 記録中にタイマーで Mozkey の内部状態を採る | `-Action Mark -TipSnapshot -DelaySeconds 30` |
+| ETW 記録中にタイマーで Mozkey の内部状態を記録 | `-Action Mark -TipSnapshot -DelaySeconds 30` |
 | 現在の入力先の状態だけを保存 | `-Action Snapshot` |
 
 ### PowerShell を開く
