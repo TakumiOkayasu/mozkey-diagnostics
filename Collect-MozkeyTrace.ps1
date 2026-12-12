@@ -401,6 +401,20 @@ function Get-CaptureLock {
   catch [IO.IOException] { return $null }
 }
 
+# HRESULT failures are not evidence of an absent document, context or private context.
+function Test-FocusSnapshot([string] $Details) {
+  $fields = @{}
+  foreach ($token in $Details.Split(' ')) {
+    if ($token -cnotmatch '^(hr|top_hr|document|context|managed)=([0-9]+)$') { return $false }
+    $key = $Matches[1]
+    $value = 0
+    if ($fields.ContainsKey($key) -or -not [int]::TryParse($Matches[2], [ref] $value)) { return $false }
+    $fields[$key] = $value
+  }
+  return $fields.Count -eq 5 -and $fields.document -le 1 -and
+    $fields.context -le $fields.document -and $fields.managed -le $fields.context
+}
+
 function Export-InputTimeline($Path) {
   $samples = @(Import-Csv -LiteralPath (Join-Path $Path 'win32.csv'))
   $target = $samples[0]
@@ -419,10 +433,12 @@ function Export-InputTimeline($Path) {
     if ($reply.event -ne 'tip.reply' -or $reply.details -ne 'Acknowledged') { continue }
     $start = $samples[$i - 1]
     $snapshots = @($matching | Where-Object {
-      $_ -and $_.event -eq 'tip.focus.snapshot' -and $_.utc -ge $start.utc -and $_.utc -le $reply.utc
+      $_ -and $_.source -eq 'mozkey' -and $_.event -eq 'tip.focus.snapshot' -and $_.utc -ge $start.utc -and $_.utc -le $reply.utc
     })
     if ($snapshots.Count -ne 1) {
       Write-Warning "$($start.event) に対応する tip.focus.snapshot を特定できません。内部状態の比較はできません。"
+    } elseif (-not (Test-FocusSnapshot $snapshots[0].details)) {
+      Write-Warning "$($start.event) の内部状態を比較できません。timeline.csv で tip.focus.snapshot の取得結果を確認してください。"
     }
   }
 }

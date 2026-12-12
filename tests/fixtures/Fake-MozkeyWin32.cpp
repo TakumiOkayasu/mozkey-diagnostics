@@ -5,6 +5,7 @@
 #include <ctime>
 #include <mutex>
 #include <optional>
+#include <string_view>
 
 namespace {
 struct Window {};
@@ -45,7 +46,9 @@ enum class Scenario : int {
 	StartupRollbackRejected,
 	Diagnosis,
 	Occupied,
-	ReadFailure
+	ReadFailure,
+	Tip,
+	SplitBurst
 };
 
 constexpr std::uint32_t kThreadId = 1;
@@ -69,9 +72,12 @@ std::atomic_int unregisterCalls {0};
 thread_local unsigned int owned = 0;
 std::uint64_t postTimeMs = 0;
 Window foregroundWindow;
+Window otherProcess, otherThread, tip;
+unsigned int requests = 0;
 Window receiver;
 bool windowOpen = false;
 bool listening = false;
+unsigned int registrationAttempts = 0;
 struct Device {
 	std::uint16_t page, usage;
 	std::uint32_t flags;
@@ -169,7 +175,14 @@ int PeekMessageW(Message* msg, Window* window, std::uint32_t first, std::uint32_
 		nextPacket >= std::size(kBurst)) {
 		return 0;
 	}
-	*msg = {window, first, 1, ++nextPacket, nextPacket, 0, 0, 0};
+	// Force the collector to remember Alt across two separate reads.
+	static bool paused = false;
+	if (scenario == Scenario::SplitBurst && nextPacket == 6 && !paused) {
+		paused = true;
+		return 0;
+	}
+	++nextPacket;
+	*msg = {window, first, 1, nextPacket, nextPacket, 0, 0, 0};
 	return 1;
 }
 
@@ -243,9 +256,42 @@ Window* GetForegroundWindow() {
 	return &foregroundWindow;
 }
 
-std::uint32_t GetWindowThreadProcessId(Window*, std::uint32_t* process) {
+std::uint32_t GetWindowThreadProcessId(Window* window, std::uint32_t* process) {
 	*process = scenario >= Scenario::Diagnosis ? 12 : 0;
-	return kThreadId;
+	if (window == &otherProcess) {
+		*process = 13;
+	}
+	return window == &otherThread ? 2 : kThreadId;
+}
+
+// Present two unrelated message windows before the one owned by the focused thread.
+unsigned RegisterWindowMessageW(const char16_t* name) {
+	const bool snapshot = std::u16string_view(name) ==
+		u"Mozkey.472.FocusSnapshot.v2.{D6229DFA-F7EE-4D79-A935-73E69D63799B}";
+	return snapshot ? 0xc472 : 0;
+}
+
+Window* FindWindowExW(std::intptr_t parent, Window* after, const char16_t* name, void*) {
+	if (parent != -3 || std::u16string_view(name) != u"Mozc Immersive Task Message Window") {
+		return nullptr;
+	}
+	if (!after) {
+		return &otherProcess;
+	}
+	if (after == &otherProcess) {
+		return &otherThread;
+	}
+	return after == &otherThread ? &tip : nullptr;
+}
+
+std::intptr_t SendMessageTimeoutW(Window* window, unsigned message, std::uintptr_t, std::intptr_t,
+	unsigned, unsigned timeout, std::uintptr_t* response) {
+	if (window != &tip || message != 0xc472 || timeout != 250) {
+		return 0;
+	}
+	// A delivered message with a different response is not an acknowledgement.
+	*response = ++requests == 1 ? 0x472 : 0x473;
+	return 1;
 }
 
 int GetGUIThreadInfo(std::uint32_t, GuiThreadInfo* info) {
@@ -288,6 +334,7 @@ unsigned GetRegisteredRawInputDevices(Device* devices, unsigned* count, unsigned
 }
 
 int RegisterRawInputDevices(Device* device, unsigned count, unsigned size) {
+	++registrationAttempts;
 	if (count != 1 || size != sizeof(Device) || device->page != 1 || device->usage != 6) {
 		return 0;
 	}
@@ -320,6 +367,10 @@ unsigned GetTickCount() {
 
 int RawInputReleased() {
 	return !listening && !windowOpen;
+}
+
+unsigned RawRegistrationAttempts() {
+	return registrationAttempts;
 }
 
 KeyboardLayout* GetKeyboardLayout(std::uint32_t) {

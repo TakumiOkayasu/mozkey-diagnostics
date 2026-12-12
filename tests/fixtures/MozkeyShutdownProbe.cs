@@ -16,6 +16,7 @@ public static class MozkeyShutdownProbe
 
     [DllImport("win32-fixture")] public static extern void Configure(int mode);
     [DllImport("win32-fixture")] public static extern int RawInputReleased();
+    [DllImport("win32-fixture")] public static extern uint RawRegistrationAttempts();
     [DllImport("win32-fixture")] public static extern uint Registrations();
     [DllImport("win32-fixture")] public static extern int PostCalls();
     [DllImport("win32-fixture")] public static extern int UnregisterCalls();
