@@ -130,7 +130,7 @@ enum class DecodeError
 
 using DecodeResult = std::expected<Row, DecodeError>;
 
-bool IsMozkeyField(std::string_view field)
+bool IsMozkeyField(std::string_view event, std::string_view field)
 {
 	const auto equals = field.find('=');
 
@@ -150,6 +150,14 @@ bool IsMozkeyField(std::string_view field)
 	}
 
 	if (name == "hr" || name == "session_hr") {
+		return true;
+	}
+
+	if (event == "tip.focus.snapshot" && name == "top_hr") {
+		return true;
+	}
+
+	if (event == "tip.focus.langbar" && (name == "compartment_hr" || name == "disabled_value")) {
 		return true;
 	}
 
@@ -221,8 +229,8 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 
 	const bool has_details = event_end != std::string_view::npos;
 	const auto details = has_details ? text.substr(event_end + 1) : std::string_view {};
-	const bool has_valid_fields = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [](auto field) {
-		return IsMozkeyField(std::string_view(field));
+	const bool has_valid_fields = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [event](auto field) {
+		return IsMozkeyField(*event, std::string_view(field));
 	});
 
 	if (has_details && !has_valid_fields) {
@@ -411,7 +419,16 @@ int SelfTest()
 		return 1;
 	}
 
+	auto failed_top = std::to_array(u"tip.focus.snapshot hr=0 document=1 top_hr=-2147467259 context=0 managed=0");
+	if (!matches_row(TestRecord(failed_top), "mozkey", "tip.focus.snapshot",
+		"hr=0 document=1 top_hr=-2147467259 context=0 managed=0")) {
+		std::cerr << "GetTop failure was dropped.\n";
+		return 1;
+	}
+
 	auto unsafe = std::to_array(u"tip.keyboard.down context=1 untrusted=Alice");
+	auto misplaced_status = std::to_array(u"tip.keyboard.down top_hr=0");
+	auto invalid_status = std::to_array(u"tip.focus.snapshot top_hr=2147483648");
 	auto unknown_event = std::to_array(u"UnverifiedText");
 	auto unknown_field = std::to_array(u"tip.keyboard.down context=1 untrusted=123");
 	auto unfiltered_key = std::to_array(u"tip.keyboard.down key=65");
@@ -429,6 +446,8 @@ int SelfTest()
 
 	const std::array malformed {
 		TestRecord(unsafe),
+		TestRecord(misplaced_status),
+		TestRecord(invalid_status),
 		TestRecord(invalid_variant_type),
 		TestRecord(invalid_mode),
 		TestRecord(embedded_null),

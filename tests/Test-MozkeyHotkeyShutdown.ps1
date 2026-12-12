@@ -21,7 +21,9 @@ $cases = @(
   @{ Name = 'one unregister call rejected'; Mode = 3; Warning = '解除.*Windows エラー 5'; Parked = $false; RejectUnregister = $true }
   @{ Name = 'post and ETW stop both rejected'; Mode = 4; Warning = 'Windows エラー 1816'; Parked = $true; RejectEtw = $true }
   @{ Name = 'startup registration and rollback rejected'; Mode = 5; RejectStartup = $true }
-  @{ Name = 'diagnosis observes the toggle without registering it'; Mode = 6 }
+  @{ Name = 'two short chords and repeat in one batch'; Mode = 6 }
+  @{ Name = 'an existing keyboard registration is not replaced'; Mode = 7 }
+  @{ Name = 'a read failure releases Raw Input'; Mode = 8 }
 )
 
 function Assert-True($Condition, $Message) {
@@ -41,11 +43,11 @@ function Initialize-ShutdownProbe($Bundle) {
   Add-Type -LiteralPath (Join-Path $PSScriptRoot 'fixtures/MozkeyShutdownProbe.cs')
 
   $interop = Join-Path $Bundle 'interop'
-  foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs') {
+  foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs', 'Mozkey472Toggle.cs') {
     Add-Type -LiteralPath (Join-Path $interop $file)
   }
   $shim = Join-Path (Split-Path -Parent $Bundle) 'win32.so'
-  [MozkeyShutdownProbe]::Load($shim, [Mozkey472FocusSafeKeys].Assembly, [Mozkey472Snapshot].Assembly)
+  [MozkeyShutdownProbe]::Load($shim, [Mozkey472FocusSafeKeys].Assembly, [Mozkey472Snapshot].Assembly, [Mozkey472Toggle].Assembly)
 }
 
 function Assert-StartupRollback($CaptureRoot, $Failure) {
@@ -174,12 +176,22 @@ if ($PSCmdlet.ParameterSetName -eq 'Case') {
     Initialize-ShutdownProbe $Bundle
     [MozkeyShutdownProbe]::Configure($case.Mode)
     try {
-      if ($case.Mode -eq 6) {
+      if ($case.Mode -ge 6) {
         $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
-        $output = @(& $collector -Symptom A -NoLock 6>$null)
-        $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
-        Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.chord,after') 'Missed the held toggle or counted it twice.'
+        $failure = $null
+        try { $output = @(& $collector -Symptom A -NoLock 6>$null) } catch { $failure = $_ }
+        Assert-True ([MozkeyShutdownProbe]::RawInputReleased()) 'Leaked a keyboard registration or window.'
         Assert-True ([MozkeyShutdownProbe]::Registrations() -eq 0 -and [MozkeyShutdownProbe]::UnregisterCalls() -eq 0) 'A diagnostic hotkey was registered.'
+        if ($case.Mode -eq 6) {
+          if ($failure) { throw $failure }
+          $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
+          $expected = 'baseline,before,toggle.chord,toggle.release,toggle.chord,toggle.release,after'
+          Assert-True (($rows.event -join ',') -eq $expected) "Unexpected events: $($rows.event)"
+          Assert-True ($rows[2].utc -lt $rows[3].utc) 'Lost the message times.'
+        } else {
+          $reason = if ($case.Mode -eq 7) { '登録済み' } else { 'GetRawInputData' }
+          Assert-True ($failure -and $failure.Exception.Message -match $reason) "Missing failure for $reason."
+        }
       } else {
         Invoke-WatchCase $case $Bundle
       }
@@ -208,7 +220,7 @@ try {
     $interop = Join-Path $caseBundle 'interop'
     [void] [IO.Directory]::CreateDirectory($interop)
     Copy-Item -LiteralPath (Join-Path $CollectorRoot 'Collect-MozkeyTrace.ps1') -Destination $caseBundle
-    foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs') {
+    foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs', 'Mozkey472Toggle.cs') {
       Copy-Item -LiteralPath (Join-Path $CollectorRoot "interop/$file") -Destination $interop
     }
     foreach ($file in 'MozkeyTraceControl.exe', 'Decode-MozkeyTrace.exe') {

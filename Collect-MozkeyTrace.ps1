@@ -653,8 +653,11 @@ function Test-InputTarget($Target, $State) {
     $State.Window -eq $Target.Window -and $State.FocusWindow -eq $Target.FocusWindow
 }
 
-function Test-ToggleChord($State) {
-  return [Mozkey472Snapshot]::IsToggleChordDown($State.Window, $State.FocusWindow, $State.ForegroundThreadId)
+function New-ToggleListener {
+  if (-not ('Mozkey472Toggle' -as [type])) {
+    Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472Toggle.cs')
+  }
+  return [Mozkey472Toggle]::new()
 }
 
 function Request-InputSnapshot($State) {
@@ -706,27 +709,45 @@ function Wait-InputReturn($Rows, $Target, $Deadline, $StopRequest) {
 }
 
 function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
-  if ($Symptom -eq 'A') {
-    Write-Information '同じ入力欄で左 Alt+バッククォートを1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
-  } else {
-    Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
+  $listener = $null
+  try {
+    if ($Symptom -eq 'A') {
+      $listener = New-ToggleListener
+      $ready = Get-InputState
+      if (-not (Test-InputTarget $Target $ready)) { return $ready }
+      if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+      Write-Information '同じ入力欄で左 Alt+バッククォートを1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
+    } else {
+      Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
+    }
+    return Read-InputChanges $Rows $Target $listener $Deadline $StopRequest
+  } finally {
+    if ($listener) { $listener.Dispose() }
   }
+}
+
+function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
   $end = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
   $previous = $Target
-  $held = $false
   while (Test-RecordingActive $Deadline $StopRequest) {
     $current = Get-InputState
-    if (-not (Test-InputTarget $Target $current) -or (Get-ActiveTime) -ge $end) { return $current }
+    if (-not (Test-InputTarget $Target $current)) { return $current }
     if ($previous.GuiMenuActive -ne $current.GuiMenuActive -or
         $previous.GuiMenuOwnerPresent -ne $current.GuiMenuOwnerPresent -or
         $previous.KeyboardLayout -ne $current.KeyboardLayout -or $previous.CaretPresent -ne $current.CaretPresent) {
       Add-InputSample $Rows 'change' $current
     }
-    if ($Symptom -eq 'A') {
-      $down = Test-ToggleChord $current
-      if ($down -and -not $held) { Add-InputSample $Rows 'toggle.chord' $current }
-      $held = $down
+    if ($Listener) {
+      $edges = $Listener.Read()
+      if ($edges) {
+        $verified = Get-InputState
+        if (-not (Test-InputTarget $Target $verified)) { return $verified }
+      }
+      foreach ($edge in $edges) {
+        Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details 'Raw Input'
+      }
     }
+    if ((Get-ActiveTime) -ge $end) { return $current }
     $previous = $current
     Start-Sleep -Milliseconds 20
   }
@@ -764,7 +785,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
     }
     [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
     if ($Symptom -eq 'A' -and $rows.event -notcontains 'toggle.chord') {
-      Write-Warning '同時押しを確認できませんでした。短い操作は記録に残らない場合があります。'
+      Write-Warning '左 Alt+バッククォートを検出できませんでした。Mozkey に届いたかどうかは判断できません。'
     }
   } finally {
     $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8

@@ -1,6 +1,6 @@
 ﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '',
   Justification = 'The imported collector functions and fake controller read test fixtures in their caller scope.')]
-param([switch] $NativeHotkeys)
+param([switch] $NativeHotkeys, [switch] $NativeTip)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -77,7 +77,7 @@ function New-InputState([int] $Focus = 91, [bool] $Menu = $false) {
 
 try {
   Invoke-TestCase 'each interop source compiles independently with Add-Type' {
-    foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys')) {
+    foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys', 'Mozkey472Toggle')) {
       Add-Type -LiteralPath (Join-Path $interopSourceRoot "$typeName.cs")
       Assert-True ($null -ne ($typeName -as [type])) "$typeName was not loaded."
     }
@@ -146,7 +146,7 @@ try {
   # Validate the actual declarations loaded separately by PowerShell.
   Invoke-TestCase 'P/Invoke uses system DLLs and exact Win32 entry points' {
     $flags = [Reflection.BindingFlags] 'Static, Public, NonPublic, DeclaredOnly'
-    foreach ($interop in @([Mozkey472Snapshot], [Mozkey472FocusSafeKeys])) {
+    foreach ($interop in @([Mozkey472Snapshot], [Mozkey472FocusSafeKeys], [Mozkey472Toggle])) {
       $imports = @(foreach ($type in $interop.Assembly.GetTypes()) {
         $type.GetMethods($flags) | Where-Object { $_.Attributes.HasFlag([Reflection.MethodAttributes]::PinvokeImpl) }
       })
@@ -298,9 +298,20 @@ try {
       }
       function Get-InputState {
         $calls.Add('sample')
-        return New-InputState -Menu ($calls.Count -eq 4)
+        return New-InputState -Menu (@($calls -eq 'sample').Count -ge 3)
       }
-      function Test-ToggleChord { $calls.Add('chord'); return $true }
+      function New-ToggleListener {
+        $calls.Add('chord')
+        $listener = [pscustomobject]@{ ReadOnce = $false }
+        $listener | Add-Member ScriptMethod Read {
+          if (-not $this.ReadOnce) {
+            $this.ReadOnce = $true
+            [pscustomobject]@{ Name = 'toggle.chord'; Utc = [DateTime]::UtcNow }
+          }
+        }
+        $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
+        return $listener
+      }
       $messages = (& $invokeCollector 3>$null 6>&1) -join ' '
       $capture = Get-CurrentCapture
       $rows = @(Import-Csv (Join-Path $capture.Path 'timeline.csv'))
@@ -309,6 +320,7 @@ try {
       Assert-True (($rows.event -join ',') -match '^baseline,unlock,before,.*after') 'Wrong order of observations.'
       Assert-True ($rows.details -match 'menu=True') 'A menu transition disappeared.'
       if ($choice -eq '1') {
+        Assert-True ($calls.Contains('disposed')) 'Raw input is still active after diagnosis.'
         Assert-True ($messages -match '左 Alt' -and @($rows | Where-Object event -eq 'toggle.chord').Count -eq 1) 'A held toggle must be recorded once.'
       } else {
         Assert-True ($messages -notmatch '左 Alt' -and -not $calls.Contains('chord')) 'The X path must observe without a toggle.'
@@ -348,7 +360,7 @@ try {
   Invoke-TestCase 'an invalid target preserves the failure without asking for a toggle' {
     function Read-DiagnosisChoice { '1' }
     function Wait-SessionUnlock { $attempt.Unlocked = $true; return $true }
-    function Test-ToggleChord { throw 'Sampled outside the target.' }
+    function New-ToggleListener { throw 'Sampled outside the target.' }
     function Get-InputState {
       $focus = if ($attempt.Unlocked) { $next } else { 91 }
       return New-InputState -Focus $focus
@@ -387,7 +399,12 @@ try {
     function Wait-SessionUnlock { throw 'Control run waited for a lock.' }
     function Get-InputState { New-InputState }
     function Request-InputSnapshot { $calls.Add('tip'); return $ack }
-    function Test-ToggleChord { $calls.Add('toggle'); return $false }
+    function New-ToggleListener {
+      $listener = [pscustomobject]@{}
+      $listener | Add-Member ScriptMethod Read { $calls.Add('toggle') }
+      $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
+      return $listener
+    }
     foreach ($ack in 'SendFailed','Acknowledged') {
       $calls = [Collections.Generic.List[string]]::new()
       $output = (& $invokeCollector -Symptom A -NoLock -TipSnapshot 3>&1 6>&1) -join ' '
@@ -397,9 +414,34 @@ try {
       if ($ack -eq 'SendFailed') {
         Assert-True ($calls.Count -eq 1 -and $output -notmatch '左 Alt') 'Missing ACK must suppress the toggle prompt.'
       } else {
-        Assert-True (($calls -join ',') -match '^tip,(toggle,)+tip$') 'Expected TIP calls on both sides of the switch.'
+        Assert-True (($calls -join ',') -match '^tip,(toggle,)+disposed,tip$') 'Expected TIP calls on both sides of the switch.'
         Assert-True ($output -match 'tip.focus.snapshot' -and $rows.event -notcontains 'toggle.chord') 'Missing evidence was reported as success.'
       }
+    }
+  }
+
+  # The operator can switch windows during registration or while the queue is being drained.
+  foreach ($when in 'register','read') {
+    Invoke-TestCase "discard input when the field changes during $when" {
+      $state = @{ Focus = 91; Closed = $false; Ticks = [uint64]0 }
+      function Get-ActiveTime { $state.Ticks += [TimeSpan]::FromMilliseconds(250).Ticks; $state.Ticks }
+      function Start-Sleep {}
+      function Get-InputState { New-InputState -Focus $state.Focus }
+      function New-ToggleListener {
+        if ($when -eq 'register') { $state.Focus = 92 }
+        $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Read {
+          $state.Focus = 92
+          [pscustomobject]@{ Name = 'toggle.chord'; Utc = [DateTime]::UtcNow }
+        }
+        $listener | Add-Member ScriptMethod Dispose { $state.Closed = $true }
+        return $listener
+      }
+      $output = (& $invokeCollector -Symptom A -NoLock 3>&1 6>&1) -join ' '
+      $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
+      Assert-True ($state.Closed -and $rows[-1].event -eq 'target.unavailable') 'Did not release the listener on focus change.'
+      Assert-True ($rows.event -notcontains 'toggle.chord') 'Attributed a different field input to the target.'
+      if ($when -eq 'register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }
   }
 
@@ -758,6 +800,22 @@ try {
     $capture = Get-CurrentCapture
     Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Timeout did not finish.'
     Assert-True (@(Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json').Count -eq 0) 'An outcome was inferred from timeout.'
+  }
+
+  # Real Windows only. Exercise both requests without sending a shortcut or locking the PC.
+  if ($NativeTip) {
+    Invoke-TestCase 'the installed TIP emits one complete snapshot per passive request' {
+      $paths = @(& $collector -Symptom X -NoLock -TipSnapshot -DelaySeconds 10 -WarningAction Stop)
+      $timeline = @(Import-Csv -LiteralPath (Join-Path $paths[-1] 'timeline.csv'))
+      $replies = @($timeline | Where-Object { $_.event -eq 'tip.reply' -and $_.details -eq 'Acknowledged' })
+      $snapshots = @($timeline | Where-Object { $_.event -eq 'tip.focus.snapshot' -and $_.source -eq 'mozkey' })
+      Assert-True ($replies.Count -eq 2 -and $snapshots.Count -eq 2) 'Missing TIP acknowledgement or ETW event.'
+      foreach ($snapshot in $snapshots) {
+        foreach ($field in 'hr','document','top_hr','context','managed') {
+          Assert-True ($snapshot.details -match "(^| )$field=-?[0-9]+( |$)") "Missing snapshot field $field."
+        }
+      }
+    }
   }
 
   if ($NativeHotkeys) {

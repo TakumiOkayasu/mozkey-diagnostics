@@ -43,7 +43,9 @@ enum class Scenario : int {
 	UnregisterRejected,
 	EtwStopRejected,
 	StartupRollbackRejected,
-	Diagnosis
+	Diagnosis,
+	Occupied,
+	ReadFailure
 };
 
 constexpr std::uint32_t kThreadId = 1;
@@ -67,6 +69,37 @@ std::atomic_int unregisterCalls {0};
 thread_local unsigned int owned = 0;
 std::uint64_t postTimeMs = 0;
 Window foregroundWindow;
+Window receiver;
+bool windowOpen = false;
+bool listening = false;
+struct Device {
+	std::uint16_t page, usage;
+	std::uint32_t flags;
+	Window* target;
+};
+struct Header {
+	std::uint32_t type, size;
+	std::uintptr_t device, param;
+};
+struct Keyboard {
+	std::uint16_t scan, flags, reserved, key;
+	std::uint32_t message, extra;
+};
+struct Packet {
+	Header header;
+	Keyboard keyboard;
+};
+// Queue a whole burst between samples: unrelated key, right Alt, two short
+// chords with different release orders, and a repeat of the first keydown.
+constexpr Keyboard kBurst[] {
+	{0x1e, 0, 0, 0x41}, {0x38, 2, 0, 0x12}, {0x29, 0, 0, 0xc0},
+	{0x29, 1, 0, 0xc0}, {0x38, 3, 0, 0x12}, {0x38, 0, 0, 0x12},
+	{0x29, 0, 0, 0xc0}, {0x29, 0, 0, 0xc0}, {0x29, 1, 0, 0xc0},
+	{0x29, 0, 0, 0xc0}, {0x38, 1, 0, 0x12}, {0x29, 1, 0, 0xc0},
+	// Alt and the key come from different keyboards.
+	{0x38, 0, 0, 0x12}, {0x29, 0, 0, 0xc0}, {0x29, 1, 0, 0xc0}
+};
+unsigned int nextPacket = 0;
 } // namespace
 
 // Match the names and parameter layouts used by the production P/Invoke declarations.
@@ -131,8 +164,13 @@ int UnregisterHotKey(Window* window, int id) {
 	return 1;
 }
 
-int PeekMessageW(Message*, Window*, std::uint32_t, std::uint32_t, std::uint32_t) {
-	return 0;
+int PeekMessageW(Message* msg, Window* window, std::uint32_t first, std::uint32_t last, std::uint32_t remove) {
+	if (!listening || window != &receiver || first != 0xff || last != first || remove != 1 ||
+		nextPacket >= std::size(kBurst)) {
+		return 0;
+	}
+	*msg = {window, first, 1, ++nextPacket, nextPacket, 0, 0, 0};
+	return 1;
 }
 
 int GetMessageW(Message* message, Window*, std::uint32_t, std::uint32_t) {
@@ -206,7 +244,7 @@ Window* GetForegroundWindow() {
 }
 
 std::uint32_t GetWindowThreadProcessId(Window*, std::uint32_t* process) {
-	*process = scenario == Scenario::Diagnosis ? 12 : 0;
+	*process = scenario >= Scenario::Diagnosis ? 12 : 0;
 	return kThreadId;
 }
 
@@ -226,8 +264,62 @@ int QueryUnbiasedInterruptTime(std::uint64_t* ticks) {
 	return 1;
 }
 
-std::int16_t GetAsyncKeyState(int key) {
-	return key == 0xA4 || key == 0xC0 ? -32768 : 0;
+Window* CreateWindowExW(unsigned, const char16_t*, const char16_t*, unsigned,
+	int, int, int, int, std::intptr_t parent, void*, void*, void*) {
+	windowOpen = parent == -3;
+	return windowOpen ? &receiver : nullptr;
+}
+
+int DestroyWindow(Window* handle) {
+	windowOpen = handle != &receiver;
+	return !windowOpen;
+}
+
+unsigned GetRegisteredRawInputDevices(Device* devices, unsigned* count, unsigned size) {
+	if (size != sizeof(Device)) {
+		return ~0u;
+	}
+	*count = scenario == Scenario::Occupied ? 1 : 0;
+	if (devices && *count) {
+		devices[0] = {1, 6, 0, &foregroundWindow};
+		return 1;
+	}
+	return 0;
+}
+
+int RegisterRawInputDevices(Device* device, unsigned count, unsigned size) {
+	if (count != 1 || size != sizeof(Device) || device->page != 1 || device->usage != 6) {
+		return 0;
+	}
+	if (device->flags == 1 && !device->target) {
+		listening = false;
+		return 1;
+	}
+	listening = device->flags == 0x100 && device->target == &receiver && windowOpen;
+	return listening;
+}
+
+unsigned GetRawInputData(std::uintptr_t id, unsigned command, Packet* data, unsigned* size, unsigned header) {
+	if (scenario == Scenario::ReadFailure || !id || id > std::size(kBurst) ||
+		command != 0x10000003 || header != sizeof(Header) || *size < sizeof(Packet)) {
+		return ~0u;
+	}
+	// Allow both keyboard-only and full RAWINPUT union sizes.
+	const unsigned bytes = sizeof(Packet) + (id == 7 ? 8u : 0u);
+	if (*size < bytes) {
+		return ~0u;
+	}
+	const auto device = id > 13 ? 43u : 42u;
+	*data = {{1, bytes, device, 1}, kBurst[id - 1]};
+	return bytes;
+}
+
+unsigned GetTickCount() {
+	return 16;
+}
+
+int RawInputReleased() {
+	return !listening && !windowOpen;
 }
 
 KeyboardLayout* GetKeyboardLayout(std::uint32_t) {
