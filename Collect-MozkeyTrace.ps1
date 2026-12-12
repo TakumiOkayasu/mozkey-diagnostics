@@ -221,7 +221,7 @@ function Format-JstTimestamp([DateTimeOffset] $Timestamp) {
 
 function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch] $ResultOnly,
     [DateTimeOffset] $MarkerUtc = [DateTimeOffset]::UtcNow, [switch] $Standalone, [string] $ObservedAt,
-    [switch] $TipSnapshot) {
+    [switch] $TipSnapshot, [switch] $AsObservation) {
   $operationTime = if ($ObservedAt) {
     [DateTimeOffset]::Parse($ObservedAt, [Globalization.CultureInfo]::InvariantCulture)
   }
@@ -273,6 +273,7 @@ function Write-CaptureObservation($Path, $Label, $Outcome, $WaitSeconds, [switch
       }
     }
   }
+  if ($AsObservation) { return $observation }
   Write-Output $file
 }
 
@@ -427,15 +428,54 @@ function Read-GuidedKey($Prompt, [string[]] $Choices, $Deadline, $StopRequest) {
   }
 }
 
-function Wait-GuidedSnapshot($Deadline, $StopRequest, $Seconds) {
+function Wait-ForegroundSnapshot($Deadline, $StopRequest, $Seconds,
+    [string] $Prompt = "対象の入力欄に戻ってください。$Seconds 秒後に入力欄の状態を記録します。") {
   if ($Seconds -gt 0) {
-    Write-Information "対象の入力欄に戻ってください。$Seconds 秒後に入力欄の状態を記録します。"
+    Write-Information $Prompt
     $snapshotAt = (Get-ActiveTime) + [uint64] [TimeSpan]::FromSeconds($Seconds).Ticks
     while ((Get-ActiveTime) -lt $snapshotAt -and (Test-RecordingActive $Deadline $StopRequest)) {
       Start-Sleep -Milliseconds 100
     }
   }
   return Test-RecordingActive $Deadline $StopRequest
+}
+
+function Invoke-TimedTipRecording($Capture, $Deadline, $StopRequest, $BeforeSeconds) {
+  $steps = @(
+    @{
+      Name = 'unlock-before'
+      Seconds = $BeforeSeconds
+      Prompt = @"
+1/2 操作前の採取まで $BeforeSeconds 秒
+この画面と対象アプリを並べ、空の入力欄で Mozkey を A にしてください。
+再現する回では、この間に Win+L でロックして解除します。
+解除後は元の入力欄のまま、2/2 の案内が出るまでキーやマウスの操作を待ってください。
+"@
+    }
+    @{
+      Name = 'unlock-after-alt'
+      Seconds = 10
+      Prompt = @'
+2/2 操作後の採取まで 10 秒
+今、同じ入力欄で左 Alt+バッククォートを1回だけ押してください。
+IME の表示を控え、そのまま入力欄で待ってください。
+'@
+    }
+  )
+  foreach ($step in $steps) {
+    $markerUtc = [DateTimeOffset]::UtcNow
+    if (-not (Test-RecordingActive $Deadline $StopRequest) -or
+        -not (Wait-ForegroundSnapshot $Deadline $StopRequest $step.Seconds -Prompt $step.Prompt)) {
+      Write-Warning '採取の途中で記録が終了しました。改めて記録を始めてください。'
+      return
+    }
+    $observation = Write-CaptureObservation $Capture.Path $step.Name 'Observed' 0 -MarkerUtc $markerUtc -TipSnapshot -AsObservation
+    if ($observation.TipSnapshotStatus -ne 'Acknowledged') {
+      Write-Warning '比較を中止しました。対象の入力欄と診断 DLL を確認して、もう一度実行してください。'
+      return
+    }
+  }
+  Write-Information '2回の採取が終わりました。記録を保存します。保存後に marks-*.json と events.csv を確認してください。'
 }
 
 function Invoke-GuidedRecording($Capture, $Deadline, $StopRequest, $SnapshotDelay) {
@@ -465,7 +505,7 @@ function Invoke-GuidedRecording($Capture, $Deadline, $StopRequest, $SnapshotDela
       Write-CaptureObservation $Capture.Path "$phase-$operation" $outcome 0 -ResultOnly
     }
 
-    if (-not (Wait-GuidedSnapshot $Deadline $StopRequest $SnapshotDelay)) { return }
+    if (-not (Wait-ForegroundSnapshot $Deadline $StopRequest $SnapshotDelay)) { return }
     Write-CaptureObservation $Capture.Path "$phase-after" 'Observed' 0
   }
 }
@@ -506,6 +546,7 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
   Ctrl＋Shift＋F9   A のまま切り替わらない
   Ctrl＋Shift＋F10  A から切り替わる
 続けて IME ボタンの左クリックと右クリックを各1回試し、Ctrl＋Shift＋F11 で保存します。
+切り替え前から採る場合は -Action Record -RequireEtw -TipSnapshot を使ってください。
 "@
     $observations = @{
       8 = 'baseline-after', 'Observed', 'ロック前の状態を記録しました。'
@@ -613,6 +654,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       Invoke-SymptomRecording $capture $focusSafeListener $deadline $request
     } elseif ($FocusSafe -or $WatchImeX) {
       Invoke-FocusSafeRecording $capture $focusSafeListener $deadline $request -ImeX:$WatchImeX -TipSnapshot:$TipSnapshot
+    } elseif ($TipSnapshot) {
+      Invoke-TimedTipRecording $capture $deadline $request $SnapshotDelay
     } elseif ($Guided) {
       Invoke-GuidedRecording $capture $deadline $request $SnapshotDelay
     } else {
@@ -640,8 +683,8 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
 if ($RequireEtw -and ($SnapshotsOnly -or $Action -notin @('Record', 'Watch', 'WatchImeX'))) {
   throw '-RequireEtw は -Action Record、Watch、WatchImeX で使えます。-SnapshotsOnly とは同時に指定できません。'
 }
-if ($TipSnapshot -and ($Action -ne 'Record' -or -not $FocusSafe -or -not $RequireEtw)) {
-  throw '-TipSnapshot は -Action Record -FocusSafe -RequireEtw と一緒に指定してください。'
+if ($TipSnapshot -and $Action -ne 'Mark' -and ($Action -ne 'Record' -or -not $RequireEtw)) {
+  throw '-TipSnapshot は -Action Mark または -Action Record -RequireEtw と一緒に指定してください。'
 }
 if ($FocusSafe -and $Action -ne 'Record') {
   throw '-FocusSafe は -Action Record と一緒に指定してください。'
@@ -652,7 +695,12 @@ if (($FocusSafe -or $Action -in @('Watch', 'WatchImeX')) -and $ObservedAt) {
 [void][IO.Directory]::CreateDirectory($captureRoot)
 switch ($Action) {
   'Record' {
-    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
+    $snapshotDelay = if ($PSBoundParameters.ContainsKey('DelaySeconds')) { $DelaySeconds } else { 30 }
+    if ($TipSnapshot -and -not $FocusSafe -and $snapshotDelay -eq 0) {
+      throw '操作前の待機時間には -DelaySeconds で 1～30 秒を指定してください。'
+    }
+    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw `
+      -TipSnapshot:$TipSnapshot -SnapshotDelay $snapshotDelay
   }
   { $_ -in @('Watch', 'WatchImeX') } {
     $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
@@ -672,7 +720,22 @@ switch ($Action) {
     if (-not $capture -or (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
       throw '記録は実行されていません。-Action Record で開始するか、-Action Snapshot で状態を保存してください。'
     }
-    Write-CaptureObservation $capture.Path $Step $Result $DelaySeconds -ObservedAt $ObservedAt
+    $markerUtc = [DateTimeOffset]::UtcNow
+    if ($TipSnapshot) {
+      $etwStart = Join-Path $capture.Path 'etw-start.txt'
+      $startLog = if ([IO.File]::Exists($etwStart)) { [IO.File]::ReadAllLines($etwStart) }
+      if ('start_status=0' -notin $startLog -or 'mozkey_enable=0' -notin $startLog) {
+        throw '内部状態の採取には Mozkey の ETW 記録が必要です。etw-start.txt で start_status=0 と mozkey_enable=0 を確認してください。'
+      }
+      $stopRequest = Join-Path $capture.Path 'stop.request'
+      if (-not (Wait-ForegroundSnapshot $null $stopRequest $DelaySeconds) -or
+          [IO.File]::Exists((Join-Path $capture.Path 'complete.txt')) -or
+          [IO.File]::Exists((Join-Path $capture.Path 'etw-stop.txt'))) {
+        throw '内部状態を採取する前に記録が終了したか、停止が始まりました。'
+      }
+      $DelaySeconds = 0
+    }
+    Write-CaptureObservation $capture.Path $Step $Result $DelaySeconds -MarkerUtc $markerUtc -ObservedAt $ObservedAt -TipSnapshot:$TipSnapshot
   }
   'Stop' {
     $lock = Get-CaptureLock

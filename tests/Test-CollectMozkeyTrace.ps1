@@ -8,7 +8,10 @@ $ErrorActionPreference = 'Stop'
 # Load the collection functions without dispatching a command or calling Win32.
 $collector = Join-Path $PSScriptRoot '../Collect-MozkeyTrace.ps1'
 $ast = . (Join-Path $PSScriptRoot 'Import-TestScriptFunctions.ps1') $collector
-$dispatchSource = $ast.EndBlock.Statements[-1].Extent.Text
+$lastFunction = $ast.EndBlock.Statements |
+  Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } |
+  Select-Object -Last 1
+$dispatchSource = $ast.Extent.Text.Substring($lastFunction.Extent.EndOffset - $ast.Extent.StartOffset)
 $invokeCollector = [scriptblock]::Create("$($ast.ParamBlock.Extent.Text)`n$dispatchSource")
 $interopSourceRoot = Join-Path $PSScriptRoot '../interop'
 
@@ -62,6 +65,15 @@ function Get-ObservationIndex($Path) {
     $marks[$mark.Step] = $mark
   }
   return $marks
+}
+
+function Initialize-TimedMarkFixture([int] $MozkeyEnableCode = 0) {
+  $id = [Guid]::NewGuid().ToString('N')
+  $path = Initialize-CaptureFolder 'capture' $id
+  Write-JsonFile (Join-Path $path 'capture.json') @{ Session = "Mozkey472-$id" }
+  Write-TextFileAtomically $currentFile (Split-Path -Leaf $path)
+  [IO.File]::WriteAllLines((Join-Path $path 'etw-start.txt'), @('start_status=0', "mozkey_enable=$MozkeyEnableCode"))
+  return $path
 }
 
 try {
@@ -291,6 +303,101 @@ try {
     Assert-True ($mark.OperatorResult -eq 'SymptomConfirmed') 'The operator result was changed.'
   }
 
+  # Both timed marks can sample the TIP in a single active ETW capture without a hotkey.
+  Invoke-TestCase 'timed TIP marks record both sides of the operation without a hotkey' {
+    $path = Initialize-TimedMarkFixture
+    $clock = [pscustomobject]@{ Ticks = [uint64] 0 }
+    function Get-ActiveTime {
+      $clock.Ticks += [uint64] [TimeSpan]::FromSeconds(1).Ticks
+      return $clock.Ticks
+    }
+    function Register-CaptureHotkeyListener { throw 'A timed mark must not register hotkeys.' }
+    function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
+      Assert-True ($WaitSeconds -eq 0 -and $TipSnapshot) 'The delayed mark did not request a TIP snapshot.'
+      $now = [DateTimeOffset]::UtcNow.ToString('o')
+      return [ordered]@{ SnapshotUtc = $now; TipSnapshotUtc = $now; TipSnapshotStatus = 'Acknowledged' }
+    }
+
+    [void](& $invokeCollector -Action Mark -TipSnapshot -Step unlock-before -DelaySeconds 1)
+    [void](& $invokeCollector -Action Mark -TipSnapshot -Step unlock-after-alt -DelaySeconds 1)
+    $marks = Get-ObservationIndex $path
+    Assert-True ($marks.Count -eq 2 -and $clock.Ticks -ge [TimeSpan]::FromSeconds(4).Ticks) 'The two delayed marks did not finish waiting.'
+    foreach ($step in @('unlock-before', 'unlock-after-alt')) {
+      $mark = $marks[$step]
+      Assert-True ($mark.TipSnapshotStatus -eq 'Acknowledged' -and $mark.TipSnapshotUtc) 'The mark lost the TIP response.'
+      Assert-True ($mark.OperatorResult -eq 'Observed' -and $null -eq $mark.OperationUtc) 'The mark invented an operation result or time.'
+    }
+    Assert-True ($fakeControllerCalls.Count -eq 0) 'Mark started or stopped the existing ETW session.'
+  }
+
+  Invoke-TestCase 'a timed TIP mark requires a successful Mozkey ETW provider' {
+    $path = Initialize-TimedMarkFixture -MozkeyEnableCode 5
+    function Get-ForegroundSnapshot { throw 'A TIP snapshot is useless without its trace provider.' }
+
+    $failure = $null
+    try { & $invokeCollector -Action Mark -TipSnapshot -Step unlock-before -DelaySeconds 0 } catch { $failure = $_ }
+    Assert-True ($failure -and $failure.Exception.Message -like '*mozkey_enable=0*') 'Mark did not report the missing Mozkey provider.'
+    Assert-True ((Get-ObservationIndex $path).Count -eq 0) 'Mark wrote an observation without the Mozkey provider.'
+  }
+
+  Invoke-TestCase 'a timed TIP mark does not sample after its recording ends' {
+    $path = Initialize-TimedMarkFixture
+    $clock = [pscustomobject]@{ Ticks = [uint64] 0 }
+    function Get-ActiveTime {
+      [IO.File]::WriteAllText((Join-Path $path 'complete.txt'), 'fixture')
+      $clock.Ticks += [uint64] [TimeSpan]::FromSeconds(1).Ticks
+      return $clock.Ticks
+    }
+    function Get-ForegroundSnapshot { throw 'A timed mark must not query a completed recording.' }
+
+    $failure = $null
+    try { & $invokeCollector -Action Mark -TipSnapshot -Step unlock-before -DelaySeconds 1 } catch { $failure = $_ }
+    Assert-True ($failure -and $failure.Exception.Message -like '*記録が終了*') 'Mark did not report that the recording ended.'
+    Assert-True ((Get-ObservationIndex $path).Count -eq 0) 'Mark wrote an observation after the recording ended.'
+  }
+
+  # The operator sees each instruction before its corresponding snapshot, and the recording saves itself.
+  Invoke-TestCase 'a timed comparison prompts for the switch only after the first TIP response' {
+    $sample = [pscustomobject]@{ Count = 0 }
+    function Register-CaptureHotkeyListener { throw 'A timed comparison must not register hotkeys.' }
+    function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
+      Assert-True ($WaitSeconds -eq 0 -and $TipSnapshot) 'The comparison did not request the TIP snapshot.'
+      $sample.Count++
+      Write-Information "fixture snapshot $($sample.Count)"
+      $now = [DateTimeOffset]::UtcNow.ToString('o')
+      return [ordered]@{ SnapshotUtc = $now; TipSnapshotUtc = $now; TipSnapshotStatus = 'Acknowledged' }
+    }
+
+    $output = @(& $invokeCollector -Action Record -RequireEtw -TipSnapshot 3>$null 6>&1)
+    $messages = ($output | Where-Object { $_ -is [Management.Automation.InformationRecord] }) -join "`n"
+    $expectedOrder = '(?s)1/2.*30 秒.*Win\+L.*fixture snapshot 1.*2/2.*10 秒.*左 Alt\+バッククォートを1回.*fixture snapshot 2.*記録を保存.*記録を終了しました'
+    Assert-True ($messages -match $expectedOrder) 'The operator instructions did not bracket the two samples.'
+    $capture = Get-CurrentCapture
+    $marks = Get-ObservationIndex $capture.Path
+    Assert-True ($marks.Count -eq 2 -and $marks['unlock-before'] -and $marks['unlock-after-alt']) 'The comparison did not save the before and after marks.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop' -and
+      (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) 'The comparison did not finish ETW.'
+  }
+
+  # The first failed attempt is saved, but the operator is never prompted to change the input state.
+  Invoke-TestCase 'a failed first TIP snapshot skips the switch prompt and saves the failure' {
+    function Get-ForegroundSnapshot {
+      return [ordered]@{ TipSnapshotStatus = 'NotAcknowledged' }
+    }
+
+    $output = @(& $invokeCollector -Action Record -RequireEtw -TipSnapshot -DelaySeconds 10 3>&1 6>&1)
+    $messages = ($output | Where-Object { $_ -is [Management.Automation.InformationRecord] }) -join "`n"
+    $warnings = ($output | Where-Object { $_ -is [Management.Automation.WarningRecord] }) -join "`n"
+    Assert-True ($messages -match '1/2 操作前の採取まで 10 秒' -and
+      $messages -notmatch '2/2 操作後|左 Alt\+バッククォートを1回') 'The operator was prompted to switch after a failed first sample.'
+    Assert-True ($warnings -match '診断 DLL' -and $warnings -match 'もう一度実行') 'The failure did not tell the operator how to retry.'
+    $capture = Get-CurrentCapture
+    $marks = Get-ObservationIndex $capture.Path
+    Assert-True ($marks.Count -eq 1 -and $marks['unlock-before'].TipSnapshotStatus -eq 'NotAcknowledged') 'The failed before mark was lost or an after mark was added.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop' -and
+      (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) 'The comparison did not save the failed run.'
+  }
+
   Invoke-TestCase 'failed foreground sampling preserves the operation and its UTC time' {
     function Get-ForegroundSnapshot { throw 'fixture snapshot failure' }
     [void](Write-CaptureObservation $captureRoot 'stuck-alt' 'Fails' 0 -ObservedAt '2026-12-02T13:44:30+09:00' 3>$null)
@@ -358,10 +465,10 @@ try {
     $request = Join-Path $captureRoot 'guided.stop'
     [IO.File]::WriteAllText($request, '')
     Assert-True ($null -eq (Read-GuidedKey 'stop test' @('q') 101 $request)) 'Key wait ignored STOP.'
-    Assert-True (-not (Wait-GuidedSnapshot 101 $request 10)) 'Snapshot wait ignored STOP.'
+    Assert-True (-not (Wait-ForegroundSnapshot 101 $request 10)) 'Snapshot wait ignored STOP.'
     $request = Join-Path $captureRoot 'not-requested.stop'
     Assert-True ($null -eq (Read-GuidedKey 'timeout test' @('q') 100 $request)) 'Key wait ignored its deadline.'
-    Assert-True (-not (Wait-GuidedSnapshot 100 $request 10)) 'Snapshot wait ignored its deadline.'
+    Assert-True (-not (Wait-ForegroundSnapshot 100 $request 10)) 'Snapshot wait ignored its deadline.'
   }
 
   Invoke-TestCase 'focus-safe keys save operator outcomes and immediately sample the foreground' {
