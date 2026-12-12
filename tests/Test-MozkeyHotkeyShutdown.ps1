@@ -21,6 +21,7 @@ $cases = @(
   @{ Name = 'one unregister call rejected'; Mode = 3; Warning = '解除.*Windows エラー 5'; Parked = $false; RejectUnregister = $true }
   @{ Name = 'post and ETW stop both rejected'; Mode = 4; Warning = 'Windows エラー 1816'; Parked = $true; RejectEtw = $true }
   @{ Name = 'startup registration and rollback rejected'; Mode = 5; RejectStartup = $true }
+  @{ Name = 'diagnosis observes the toggle without registering it'; Mode = 6 }
 )
 
 function Assert-True($Condition, $Message) {
@@ -173,7 +174,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Case') {
     Initialize-ShutdownProbe $Bundle
     [MozkeyShutdownProbe]::Configure($case.Mode)
     try {
-      Invoke-WatchCase $case $Bundle
+      if ($case.Mode -eq 6) {
+        $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
+        $output = @(& $collector -Symptom A -NoLock 6>$null)
+        $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
+        Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.chord,after') 'Missed the held toggle or counted it twice.'
+        Assert-True ([MozkeyShutdownProbe]::Registrations() -eq 0 -and [MozkeyShutdownProbe]::UnregisterCalls() -eq 0) 'A diagnostic hotkey was registered.'
+      } else {
+        Invoke-WatchCase $case $Bundle
+      }
     } finally {
       [MozkeyShutdownProbe]::FinishFixture()
     }
