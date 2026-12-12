@@ -21,7 +21,11 @@ $cases = @(
   @{ Name = 'one unregister call rejected'; Mode = 3; Warning = '解除.*Windows エラー 5'; Parked = $false; RejectUnregister = $true }
   @{ Name = 'post and ETW stop both rejected'; Mode = 4; Warning = 'Windows エラー 1816'; Parked = $true; RejectEtw = $true }
   @{ Name = 'startup registration and rollback rejected'; Mode = 5; RejectStartup = $true }
-  @{ Name = 'diagnosis observes the toggle without registering it'; Mode = 6 }
+  @{ Name = 'two short chords and repeat in one batch'; Mode = 6; Input = 'A' }
+  @{ Name = 'an existing keyboard registration is not replaced'; Mode = 7; Input = 'A'; Failure = '登録済み'; RegistrationCalls = 0 }
+  @{ Name = 'a read failure releases Raw Input'; Mode = 8; Input = 'A'; Failure = 'GetRawInputData'; RegistrationCalls = 2 }
+  @{ Name = 'the focused TIP acknowledges only the first request'; Mode = 9; Input = 'X' }
+  @{ Name = 'Alt remains down across two Raw Input reads'; Mode = 10; Input = 'A' }
 )
 
 function Assert-True($Condition, $Message) {
@@ -41,11 +45,11 @@ function Initialize-ShutdownProbe($Bundle) {
   Add-Type -LiteralPath (Join-Path $PSScriptRoot 'fixtures/MozkeyShutdownProbe.cs')
 
   $interop = Join-Path $Bundle 'interop'
-  foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs') {
+  foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs', 'Mozkey472Toggle.cs') {
     Add-Type -LiteralPath (Join-Path $interop $file)
   }
   $shim = Join-Path (Split-Path -Parent $Bundle) 'win32.so'
-  [MozkeyShutdownProbe]::Load($shim, [Mozkey472FocusSafeKeys].Assembly, [Mozkey472Snapshot].Assembly)
+  [MozkeyShutdownProbe]::Load($shim, [Mozkey472FocusSafeKeys].Assembly, [Mozkey472Snapshot].Assembly, [Mozkey472Toggle].Assembly)
 }
 
 function Assert-StartupRollback($CaptureRoot, $Failure) {
@@ -168,18 +172,59 @@ function Invoke-IsolatedCase($Case, $Bundle) {
   }
 }
 
+function Invoke-InputCase($Case, $Bundle) {
+  $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
+  $passive = $Case.Input -eq 'X'
+  $failure = $null
+  try {
+    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
+  } catch { $failure = $_ }
+
+  Assert-True ([MozkeyShutdownProbe]::RawInputReleased()) 'Leaked a keyboard registration or window.'
+  Assert-True ([MozkeyShutdownProbe]::Registrations() -eq 0 -and [MozkeyShutdownProbe]::UnregisterCalls() -eq 0) 'A diagnostic hotkey was registered.'
+  $attempts = [MozkeyShutdownProbe]::RawRegistrationAttempts()
+  if ($Case['Failure']) {
+    Assert-True ($failure -and $failure.Exception.Message -match $Case.Failure) "Missing failure for $($Case.Failure)."
+    Assert-True ($attempts -eq $Case.RegistrationCalls) "Unexpected Raw Input registration/removal calls: $attempts."
+    $captures = Join-Path $Bundle 'captures'
+    $capture = Join-Path $captures ([IO.File]::ReadAllText((Join-Path $captures 'current.txt')).Trim())
+    $partial = @(Import-Csv (Join-Path $capture 'timeline.csv'))
+    Assert-True (($partial.event -join ',') -eq 'baseline,before') 'Lost the pre-operation sample or reported a false result on failure.'
+    Assert-True (Test-Path (Join-Path $Bundle 'etw-stop-uptime')) 'The ETW controller never received Stop.'
+    Assert-True (Test-Path (Join-Path $capture 'complete.txt')) 'ETW cleanup did not complete.'
+    return
+  }
+
+  if ($failure) { throw $failure }
+  $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
+  if ($passive) {
+    Assert-True ($attempts -eq 0) 'The X path subscribed to keyboard input.'
+    Assert-True (($rows.event -join ',') -eq 'baseline,before,tip.reply,after,tip.reply') 'Missing passive boundaries.'
+    Assert-True ($rows[2].details -eq 'Acknowledged' -and $rows[4].details -eq 'NotAcknowledged') 'Wrong task window or acknowledgement.'
+    return
+  }
+
+  # The fixture sends the first chord at 7 ms, repeats at 8 and releases at 9.
+  # The second starts at 10 ms and ends when Alt is released at 11, not 12.
+  $expected = 'baseline,before,toggle.chord,toggle.release,toggle.chord,toggle.release,after'
+  Assert-True (($rows.event -join ',') -eq $expected) "Unexpected events: $($rows.event)"
+  $times = foreach ($edge in $rows[2..5]) {
+    Assert-True ($edge.source -eq 'win32' -and $edge.pid -eq '12' -and $edge.tid -eq '1') 'Wrong input target.'
+    Assert-True ($edge.details -eq 'Raw Input') 'Unexpected key or device data in the log.'
+    [DateTimeOffset]::Parse($edge.utc).ToUnixTimeMilliseconds()
+  }
+  $offsets = $times | ForEach-Object { $_ - $times[0] }
+  Assert-True (($offsets -join ',') -eq '0,2,3,4') "Wrong chord timing in milliseconds: $offsets."
+}
+
 if ($PSCmdlet.ParameterSetName -eq 'Case') {
   $case = $cases[$Mode]
   try {
     Initialize-ShutdownProbe $Bundle
     [MozkeyShutdownProbe]::Configure($case.Mode)
     try {
-      if ($case.Mode -eq 6) {
-        $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
-        $output = @(& $collector -Symptom A -NoLock 6>$null)
-        $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
-        Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.chord,after') 'Missed the held toggle or counted it twice.'
-        Assert-True ([MozkeyShutdownProbe]::Registrations() -eq 0 -and [MozkeyShutdownProbe]::UnregisterCalls() -eq 0) 'A diagnostic hotkey was registered.'
+      if ($case['Input']) {
+        Invoke-InputCase $case $Bundle
       } else {
         Invoke-WatchCase $case $Bundle
       }
@@ -208,7 +253,7 @@ try {
     $interop = Join-Path $caseBundle 'interop'
     [void] [IO.Directory]::CreateDirectory($interop)
     Copy-Item -LiteralPath (Join-Path $CollectorRoot 'Collect-MozkeyTrace.ps1') -Destination $caseBundle
-    foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs') {
+    foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs', 'Mozkey472Toggle.cs') {
       Copy-Item -LiteralPath (Join-Path $CollectorRoot "interop/$file") -Destination $interop
     }
     foreach ($file in 'MozkeyTraceControl.exe', 'Decode-MozkeyTrace.exe') {

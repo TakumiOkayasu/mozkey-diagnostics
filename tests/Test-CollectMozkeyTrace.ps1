@@ -1,6 +1,6 @@
 ﻿[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '',
   Justification = 'The imported collector functions and fake controller read test fixtures in their caller scope.')]
-param([switch] $NativeHotkeys)
+param([switch] $NativeHotkeys, [switch] $NativeTip)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -75,9 +75,38 @@ function New-InputState([int] $Focus = 91, [bool] $Menu = $false) {
   }
 }
 
+# Check the raw CSVs independently of the collector's timeline and warning logic.
+# A reply can have the same millisecond timestamp as the corresponding ETW event.
+function Assert-PassiveTipCapture($Path) {
+  $samples = @(Import-Csv (Join-Path $Path 'win32.csv') | Where-Object event -ne 'change')
+  $sequence = $samples.event -join ','
+  Assert-True ($sequence -eq 'baseline,before,tip.reply,after,tip.reply') "Incomplete passive capture: $sequence"
+  $target = $samples[0]
+  $events = @(Import-Csv (Join-Path $Path 'events.csv') | Where-Object {
+    $_.source -eq 'mozkey' -and $_.event -eq 'tip.focus.snapshot' -and
+      $_.pid -eq $target.pid -and $_.tid -eq $target.tid
+  })
+  foreach ($index in 1,3) {
+    $request = $samples[$index]
+    $reply = $samples[$index + 1]
+    $phase = $request.event
+    foreach ($sample in $request,$reply) {
+      Assert-True ($sample.pid -eq $target.pid -and $sample.tid -eq $target.tid) "Input target changed during $phase."
+    }
+    Assert-True ($reply.details -eq 'Acknowledged') "$phase did not receive a TIP acknowledgement."
+    $matching = @($events | Where-Object { $_.utc -ge $request.utc -and $_.utc -le $reply.utc })
+    Assert-True ($matching.Count -eq 1) "Expected one snapshot during $phase, found $($matching.Count)."
+    # The Windows smoke test uses a known, focused, empty document in Notepad.
+    $fields = $matching[0].details.Split(' ')
+    Assert-True ($fields.Count -eq 5 -and $fields -contains 'document=1' -and $fields -contains 'context=1' -and
+      $fields -contains 'hr=0' -and $fields -contains 'top_hr=0' -and
+      ($fields -contains 'managed=0' -or $fields -contains 'managed=1')) "Unexpected $phase state: $fields"
+  }
+}
+
 try {
   Invoke-TestCase 'each interop source compiles independently with Add-Type' {
-    foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys')) {
+    foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys', 'Mozkey472Toggle')) {
       Add-Type -LiteralPath (Join-Path $interopSourceRoot "$typeName.cs")
       Assert-True ($null -ne ($typeName -as [type])) "$typeName was not loaded."
     }
@@ -146,7 +175,7 @@ try {
   # Validate the actual declarations loaded separately by PowerShell.
   Invoke-TestCase 'P/Invoke uses system DLLs and exact Win32 entry points' {
     $flags = [Reflection.BindingFlags] 'Static, Public, NonPublic, DeclaredOnly'
-    foreach ($interop in @([Mozkey472Snapshot], [Mozkey472FocusSafeKeys])) {
+    foreach ($interop in @([Mozkey472Snapshot], [Mozkey472FocusSafeKeys], [Mozkey472Toggle])) {
       $imports = @(foreach ($type in $interop.Assembly.GetTypes()) {
         $type.GetMethods($flags) | Where-Object { $_.Attributes.HasFlag([Reflection.MethodAttributes]::PinvokeImpl) }
       })
@@ -250,6 +279,7 @@ try {
       '2026-12-12T01:00:02.100Z,12,35,mozkey,tip.keyboard.down,,'
       '2026-12-12T01:00:02.200Z,13,34,mozkey,tip.keyboard.down,,'
       '2026-12-12T00:59:59.999Z,12,34,mozkey,tip.keyboard.down,,'
+      '2026-12-12T01:00:03.001Z,12,34,mozkey,tip.keyboard.up,,'
     ))
     Export-InputTimeline $captureRoot
     $rows = @(Import-Csv $timeline)
@@ -257,10 +287,12 @@ try {
     Assert-True ($rows[3].details -eq 'managed=0') 'Lost the pre-handler observation.'
   }
 
-  # One unrelated snapshot or two ambiguous candidates cannot validate a boundary.
-  Invoke-TestCase 'TIP evidence must fall between its own request and reply' {
+  # A successful reply does not prove the decoder received a usable snapshot.
+  # Use distinct states so a repeated first response cannot stand in for the second.
+  Invoke-TestCase 'only one complete Mozkey snapshot per request permits comparison' {
+    $header = 'utc,pid,tid,source,event,details'
     [IO.File]::WriteAllLines((Join-Path $captureRoot 'win32.csv'), @(
-      'utc,pid,tid,source,event,details'
+      $header
       '2026-12-12T01:00:00.000Z,12,34,win32,baseline,'
       '2026-12-12T01:00:01.000Z,12,34,win32,before,'
       '2026-12-12T01:00:01.100Z,12,34,win32,tip.reply,Acknowledged'
@@ -268,50 +300,96 @@ try {
       '2026-12-12T01:00:11.100Z,12,34,win32,tip.reply,Acknowledged'
     ))
     $events = Join-Path $captureRoot 'events.csv'
-    [IO.File]::WriteAllLines($events, @(
-      'utc,pid,tid,source,event,details'
-      '2026-12-12T01:00:01.000Z,12,34,mozkey,tip.focus.snapshot,managed=0'
-      '2026-12-12T01:00:10.999Z,12,34,mozkey,tip.focus.snapshot,managed=1'
-    ))
-    $warning = @(Export-InputTimeline $captureRoot 3>&1)
-    Assert-True ($warning.Count -eq 1 -and $warning[0] -match 'after') 'Matched a snapshot before the second request.'
-    $row = '2026-12-12T01:00:11.002Z,12,34,mozkey,tip.focus.snapshot,managed=1'
-    Add-Content -LiteralPath $events -Value $row
-    Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Rejected a unique matching pair.'
-    Add-Content -LiteralPath $events -Value $row
-    Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 1) 'Accepted an ambiguous second snapshot.'
+    $before = 'hr=0 document=1 top_hr=0 context=1 managed=0'
+    $after = 'hr=0 document=1 top_hr=0 context=1 managed=1'
+    $first = "2026-12-12T01:00:01.000Z,12,34,mozkey,tip.focus.snapshot,$before"
+    $last = "2026-12-12T01:00:11.100Z,12,34,mozkey,tip.focus.snapshot,$after"
+    [IO.File]::WriteAllLines($events, @($header,$first,$last))
+    Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Rejected a pair on the inclusive time boundaries.'
+    Assert-PassiveTipCapture $captureRoot
+    $timeline = Join-Path $captureRoot 'timeline.csv'
+    $pair = @(Import-Csv $timeline | Where-Object event -eq 'tip.focus.snapshot')
+    Assert-True ($pair.Count -eq 2 -and $pair[0].details -eq $before -and $pair[1].details -eq $after) 'Changed the evidence.'
+
+    $cases = [ordered]@{
+      'before request' = @($last.Replace('11.100Z','10.999Z'))
+      'wrong source' = @($last.Replace('mozkey','windows-tsf'))
+      'wrong thread' = @($last.Replace(',34,',',35,'))
+      'duplicate' = @($last,$last)
+      'incomplete' = @($last.Replace($after,'managed=1'))
+      'invalid flag' = @($last.Replace('document=1','document=2'))
+      'overflow' = @($last.Replace('top_hr=0','top_hr=2147483648'))
+      'conflicting flags' = @($last.Replace('context=1','context=0'))
+      'duplicate field' = @($last.Replace('document=1','managed=0'))
+      'GetTop failed' = @($last.Replace($after,'hr=0 document=1 top_hr=-2147467259 context=0 managed=0'))
+      'GetFocus failed' = @($last.Replace($after,'hr=-1 document=0 top_hr=1 context=0 managed=0'))
+    }
+    foreach ($case in $cases.GetEnumerator()) {
+      [IO.File]::WriteAllLines($events, [string[]](@($header,$first) + $case.Value))
+      $warning = @(Export-InputTimeline $captureRoot 3>&1)
+      Assert-True ($warning.Count -eq 1 -and $warning[0] -match 'after') "Invalid comparison for $($case.Key)."
+      if ($case.Key -like '*failed') {
+        $raw = @(Import-Csv $timeline | Where-Object event -eq 'tip.focus.snapshot')
+        Assert-True ($raw.Count -eq 2 -and $raw[-1].details -match 'hr=-') 'Lost the HRESULT needed for diagnosis.'
+      }
+    }
+
+    # Two events for one request must not satisfy the real Windows test.
+    [IO.File]::WriteAllLines($events, @($header,$first,$last.Replace('11.100Z','01.050Z')))
+    $failure = $null
+    try { Assert-PassiveTipCapture $captureRoot } catch { $failure = $_ }
+    Assert-True ($failure -and $failure.Exception.Message -match 'before, found 2') 'Two snapshots from the same request passed the smoke test.'
+
+    # A successful query with no focused document is evidence, not an API error.
+    $absent = $last.Replace($after,'hr=0 document=0 top_hr=1 context=0 managed=0')
+    [IO.File]::WriteAllLines($events, @($header,$first,$absent))
+    Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Discarded a confirmed absence.'
   }
 
-  # The menu starts ETW before lock. No hotkey or TIP query may precede the first passive observation.
+  # Only sleep advances virtual time. The menu opens and closes during the
+  # observation, so neither boundary alone can satisfy the change assertions.
   foreach ($choice in '1', '2') {
-    Invoke-TestCase "diagnosis $choice records the input path before prompting and saves the timeline" {
-      $calls = [Collections.Generic.List[string]]::new()
-      $clock = @{ Ticks = [uint64]0 }
+    Invoke-TestCase "diagnosis $choice observes a transient menu over ten seconds" {
+      $clock = @{ Ms = 0; UnlockedAt = $null; Closed = $false; Reads = 0 }
       function Read-DiagnosisChoice { $choice }
-      function Get-ActiveTime { $clock.Ticks += [TimeSpan]::FromMilliseconds(250).Ticks; $clock.Ticks }
-      function Start-Sleep($Milliseconds) {}
+      function Get-ActiveTime {
+        if (++$clock.Reads -gt 100000) { throw 'The clock stopped advancing.' }
+        return [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks
+      }
+      function Start-Sleep($Milliseconds) {
+        $clock.Ms += $Milliseconds
+        if ($clock.Ms -gt 20000) { throw 'Diagnosis exceeded its time budget.' }
+      }
       function Register-CaptureHotkeyListener { throw 'Diagnostic hotkeys would disturb the experiment.' }
       function Wait-SessionUnlock {
         Assert-True (($fakeControllerCalls -join ',') -eq 'start') 'ETW was not running at lock time.'
-        $calls.Add('unlock')
+        $clock.UnlockedAt = $clock.Ms
         return $true
       }
       function Get-InputState {
-        $calls.Add('sample')
-        return New-InputState -Menu ($calls.Count -eq 4)
+        $elapsed = $clock.Ms - $clock.UnlockedAt
+        $sample = New-InputState -Menu ($null -ne $clock.UnlockedAt -and $elapsed -ge 3000 -and $elapsed -lt 4000)
+        if ($null -ne $clock.UnlockedAt) { $sample.KeyboardLayout = '0x04110411' }
+        return $sample
       }
-      function Test-ToggleChord { $calls.Add('chord'); return $true }
+      function New-ToggleListener {
+        if ($choice -ne '1') { throw 'The X path must never subscribe to keyboard input.' }
+        $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Read {}
+        $listener | Add-Member ScriptMethod Dispose { $clock.Closed = $true }
+        return $listener
+      }
       $messages = (& $invokeCollector 3>$null 6>&1) -join ' '
-      $capture = Get-CurrentCapture
-      $rows = @(Import-Csv (Join-Path $capture.Path 'timeline.csv'))
+      $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
       Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Expected one ETW session.'
-      Assert-True (($calls[0..2] -join ',') -eq 'sample,unlock,sample') 'Missing the pre-lock or immediate post-unlock observation.'
-      Assert-True (($rows.event -join ',') -match '^baseline,unlock,before,.*after') 'Wrong order of observations.'
-      Assert-True ($rows.details -match 'menu=True') 'A menu transition disappeared.'
+      Assert-True ($clock.UnlockedAt -eq 5000 -and $clock.Ms - $clock.UnlockedAt -eq 10000) 'Wrong setup or observation duration.'
+      Assert-True (($rows.event -join ',') -eq 'baseline,unlock,before,change,change,after') 'Missing or spurious menu transition.'
+      Assert-True ($rows[0].details -match 'layout=0x04090409' -and $rows[1].details -match 'layout=0x04110411') 'Mixed up the lock boundaries.'
+      Assert-True ($rows[3].details -match 'menu=True' -and $rows[4].details -match 'menu=False') 'Wrong menu state or order.'
       if ($choice -eq '1') {
-        Assert-True ($messages -match '左 Alt' -and @($rows | Where-Object event -eq 'toggle.chord').Count -eq 1) 'A held toggle must be recorded once.'
+        Assert-True ($clock.Closed -and $messages -match '左 Alt') 'Missing toggle instruction or cleanup.'
       } else {
-        Assert-True ($messages -notmatch '左 Alt' -and -not $calls.Contains('chord')) 'The X path must observe without a toggle.'
+        Assert-True ($messages -match '×' -and $messages -notmatch '左 Alt') 'The X path must observe without a toggle.'
       }
     }
   }
@@ -344,20 +422,28 @@ try {
     }
   }
 
-  # A missing focus and a different field on the same thread must both suppress the switch instruction.
-  Invoke-TestCase 'an invalid target preserves the failure without asking for a toggle' {
+  # A reused HWND is insufficient if its owner, thread or GUI state changed.
+  Invoke-TestCase 'invalid or replaced targets suppress both sampling and the toggle prompt' {
     function Read-DiagnosisChoice { '1' }
     function Wait-SessionUnlock { $attempt.Unlocked = $true; return $true }
-    function Test-ToggleChord { throw 'Sampled outside the target.' }
+    function New-ToggleListener { throw 'Sampled outside the target.' }
+    function Request-InputSnapshot { throw 'Requested a snapshot of an unrelated target.' }
     function Get-InputState {
-      $focus = if ($attempt.Unlocked) { $next } else { 91 }
-      return New-InputState -Focus $focus
+      $state = New-InputState
+      if ($attempt.Unlocked) {
+        foreach ($key in $changes.Keys) { $state[$key] = $changes[$key] }
+      }
+      return $state
     }
-    foreach ($next in 0,92) {
+    foreach ($changes in @(
+      @{ FocusPresent = $false; FocusWindow = 0 }, @{ FocusWindow = 92 }, @{ Window = 92 },
+      @{ FocusThreadId = 35 }, @{ FocusProcessId = 13 }, @{ ForegroundProcessId = 13; FocusProcessId = 13 },
+      @{ GuiFocusQuerySucceeded = $false }, @{ ForegroundStableDuringRead = $false }
+    )) {
       $attempt = @{ Unlocked = $false }
-      $output = (& $invokeCollector 3>&1 6>&1) -join ' '
+      $output = (& $invokeCollector -TipSnapshot 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
-      Assert-True ($output -notmatch '左 Alt' -and $rows[-1].event -eq 'target.unavailable') 'Unrelated targets were compared.'
+      Assert-True ($output -notmatch '左 Alt' -and ($rows.event -join ',') -eq 'baseline,unlock,target.unavailable') "Compared an invalid target: $($changes.Keys)."
     }
   }
 
@@ -379,27 +465,76 @@ try {
     Assert-True ($rows[-1].event -eq 'after') 'The comparison did not finish after recovery.'
   }
 
-  # In control runs the test field never loses focus. An ACK is not evidence of a decoded event.
-  Invoke-TestCase 'a requested TIP comparison brackets the switch and aborts on missing acknowledgement' {
-    $clock = @{ Ticks = [uint64]0 }
-    function Get-ActiveTime { $clock.Ticks += [TimeSpan]::FromMilliseconds(500).Ticks; $clock.Ticks }
-    function Start-Sleep {}
-    function Wait-SessionUnlock { throw 'Control run waited for a lock.' }
-    function Get-InputState { New-InputState }
-    function Request-InputSnapshot { $calls.Add('tip'); return $ack }
-    function Test-ToggleChord { $calls.Add('toggle'); return $false }
-    foreach ($ack in 'SendFailed','Acknowledged') {
+  # Check both the prompt seen by the operator and the evidence stored on disk.
+  # No ETW rows are provided: each acknowledged request needs its own warning.
+  foreach ($responses in @(
+    @{ Before = 'SendFailed' },
+    @{ Before = 'Acknowledged'; After = 'NotAcknowledged' },
+    @{ Before = 'Acknowledged'; After = 'Acknowledged' }
+  )) {
+    $name = if ($responses.ContainsKey('After')) { "after $($responses.After)" } else { 'abort on missing initial reply' }
+    Invoke-TestCase "TIP requests and toggle prompt: $name" {
+      $clock = @{ Ticks = [uint64]0 }
       $calls = [Collections.Generic.List[string]]::new()
-      $output = (& $invokeCollector -Symptom A -NoLock -TipSnapshot 3>&1 6>&1) -join ' '
-      $capture = Get-CurrentCapture
-      $rows = @(Import-Csv (Join-Path $capture.Path 'timeline.csv'))
-      Assert-True ($rows.details -match $ack) 'Missing the TIP response.'
-      if ($ack -eq 'SendFailed') {
-        Assert-True ($calls.Count -eq 1 -and $output -notmatch '左 Alt') 'Missing ACK must suppress the toggle prompt.'
-      } else {
-        Assert-True (($calls -join ',') -match '^tip,(toggle,)+tip$') 'Expected TIP calls on both sides of the switch.'
-        Assert-True ($output -match 'tip.focus.snapshot' -and $rows.event -notcontains 'toggle.chord') 'Missing evidence was reported as success.'
+      $replies = [Collections.Generic.Queue[string]]::new()
+      $replies.Enqueue($responses.Before)
+      if ($responses.ContainsKey('After')) { $replies.Enqueue($responses.After) }
+      function Get-ActiveTime { $clock.Ticks += [TimeSpan]::FromMilliseconds(500).Ticks; $clock.Ticks }
+      function Start-Sleep {}
+      function Wait-SessionUnlock { throw 'Control run waited for a lock.' }
+      function Get-InputState { New-InputState }
+      function Request-InputSnapshot {
+        $calls.Add('tip')
+        return $replies.Dequeue()
       }
+      function New-ToggleListener {
+        $calls.Add('listen')
+        $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Read {}
+        $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
+        return $listener
+      }
+      $warnings = @(& $invokeCollector -Symptom A -NoLock -TipSnapshot 3>&1 6>&1 | ForEach-Object {
+        if ($_ -is [Management.Automation.InformationRecord] -and $_.MessageData -match '左 Alt') { $calls.Add('prompt') }
+        if ($_ -is [Management.Automation.WarningRecord]) { $_.Message }
+      })
+      $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'win32.csv'))
+      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,listen,prompt,disposed,tip' } else { 'tip' }
+      $expectedRows = if ($responses.ContainsKey('After')) { 'baseline,before,tip.reply,after,tip.reply' } else { 'baseline,before,tip.reply' }
+      Assert-True (($calls -join ',') -eq $expectedCalls) "Wrong prompt or request order: $calls"
+      Assert-True (($rows.event -join ',') -eq $expectedRows) "Lost a boundary or response: $($rows.event)"
+      Assert-True ($rows[2].details -eq $responses.Before) 'Wrong pre-operation response.'
+      if ($responses.ContainsKey('After')) { Assert-True ($rows[4].details -eq $responses.After) 'Wrong post-operation response.' }
+      foreach ($phase in $responses.Keys) {
+        $reason = if ($responses[$phase] -eq 'Acknowledged') { 'tip\.focus\.snapshot' } else { $responses[$phase] }
+        $matching = @($warnings | Where-Object { $_ -match $phase -and $_ -match $reason })
+        Assert-True ($matching.Count -eq 1) "Expected one $phase warning for $reason."
+      }
+    }
+  }
+
+  # The operator can switch windows during registration or while the queue is being drained.
+  foreach ($when in 'register','read') {
+    Invoke-TestCase "discard input when the field changes during $when" {
+      $state = @{ Focus = 91; Closed = $false; Ticks = [uint64]0 }
+      function Get-ActiveTime { $state.Ticks += [TimeSpan]::FromMilliseconds(250).Ticks; $state.Ticks }
+      function Start-Sleep {}
+      function Get-InputState { New-InputState -Focus $state.Focus }
+      function New-ToggleListener {
+        if ($when -eq 'register') { $state.Focus = 92 }
+        $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Read {
+          $state.Focus = 92
+          [pscustomobject]@{ Name = 'toggle.chord'; Utc = [DateTime]::UtcNow }
+        }
+        $listener | Add-Member ScriptMethod Dispose { $state.Closed = $true }
+        return $listener
+      }
+      $output = (& $invokeCollector -Symptom A -NoLock 3>&1 6>&1) -join ' '
+      $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
+      Assert-True ($state.Closed -and $rows[-1].event -eq 'target.unavailable') 'Did not release the listener on focus change.'
+      Assert-True ($rows.event -notcontains 'toggle.chord') 'Attributed a different field input to the target.'
+      if ($when -eq 'register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }
   }
 
@@ -758,6 +893,14 @@ try {
     $capture = Get-CurrentCapture
     Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Timeout did not finish.'
     Assert-True (@(Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json').Count -eq 0) 'An outcome was inferred from timeout.'
+  }
+
+  # Real Windows only. Exercise both requests without sending a shortcut or locking the PC.
+  if ($NativeTip) {
+    Invoke-TestCase 'the installed TIP emits one complete snapshot per passive request' {
+      $paths = @(& $collector -Symptom X -NoLock -TipSnapshot -DelaySeconds 10 -WarningAction Stop)
+      Assert-PassiveTipCapture $paths[-1]
+    }
   }
 
   if ($NativeHotkeys) {

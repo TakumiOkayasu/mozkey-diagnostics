@@ -62,23 +62,6 @@ public static class Mozkey472Snapshot
         return NativeMethods.QueryUnbiasedInterruptTime(out time);
     }
 
-    // Only test the requested chord in the selected field. Never register or consume the shortcut.
-    public static bool IsToggleChordDown(IntPtr window, IntPtr focus, uint thread)
-    {
-        const int leftAlt = 0xA4;
-        const int oem3 = 0xC0;
-        if (window == IntPtr.Zero || focus == IntPtr.Zero || thread == 0 ||
-            NativeMethods.GetForegroundWindow() != window ||
-            NativeMethods.GetAsyncKeyState(leftAlt) >= 0 || NativeMethods.GetAsyncKeyState(oem3) >= 0)
-        {
-            return false;
-        }
-
-        var gui = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
-        return NativeMethods.GetGUIThreadInfo(thread, ref gui) && gui.Focus == focus &&
-            NativeMethods.GetForegroundWindow() == window;
-    }
-
     public static string RequestTipSnapshot(IntPtr expectedForegroundWindow, uint focusProcess, uint focusThread)
     {
         if (expectedForegroundWindow == IntPtr.Zero || NativeMethods.GetForegroundWindow() != expectedForegroundWindow)
@@ -131,10 +114,6 @@ public static class Mozkey472Snapshot
 
     private static class NativeMethods
     {
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [DllImport("user32.dll", ExactSpelling = true)]
-        internal static extern short GetAsyncKeyState(int key);
-
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", ExactSpelling = true)]
         internal static extern IntPtr GetForegroundWindow();

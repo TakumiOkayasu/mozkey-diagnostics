@@ -10,8 +10,8 @@
   `Mozkey472Emulation.cpp`. All three native helpers ship as `.exe` files in the
   repository root. WinAPI implementations and their C++ contracts are in
   `interop/`.
-- `Mozkey-v1.2.0-diagnostics.patch` instruments the upstream input processor.
-  `diagnostic-tip/` contains the x86 and x64 diagnostic DLLs. `captures/` holds
+- `Mozkey-v1.3.0-diagnostics.patch` instruments the upstream input processor.
+  `diagnostic-tip/` contains older DLLs for isolated tests only. `captures/` holds
   local logs. See `README.md` for Japanese instructions.
 
 ## Build, Test, and Development Commands
@@ -50,7 +50,7 @@ Press Ctrl+Shift+F9 to record the foreground state and finish the capture.
 For ETW, omit `-SnapshotsOnly` and start in an elevated shell.
 Pass `Mark`, `Stop`, or `Status` to `-Action` in a second shell.
 
-To rebuild the diagnostic installer, use a separate Mozkey v1.2.0 checkout.
+To rebuild the diagnostic installer, use a separate Mozkey v1.3.0 checkout.
 Run `git apply --check` with the diagnostics patch,
 then follow the dependency and Bazel build steps in `README.md`.
 
@@ -89,6 +89,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps
 
 The capture tests use a fake ETW controller. Add `-NativeHotkeys` to the
 first command to test registration and release on the Windows desktop.
+Use `-NativeTip` in an elevated shell with the patched v1.3.0 TIP installed
+and an empty, non-sensitive input field ready to verify both ETW responses.
 
 On Linux with a C++23 compiler (`c++`), run
 `pwsh -NoProfile -File ./tests/Test-MozkeyHotkeyShutdown.ps1`
