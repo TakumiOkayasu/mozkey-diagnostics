@@ -173,6 +173,7 @@ try {
   if (-not $TipDll) { $TipDll = Join-Path $PSScriptRoot 'diagnostic-tip\mozc_tip64.dll' }
   $probe = Join-Path $PSScriptRoot 'Mozkey472Emulation.exe'
   if (-not (Test-Path -LiteralPath $probe -PathType Leaf)) { throw "$probe が見つかりません。配布ファイルを確認してください。" }
+  & (Join-Path $PSScriptRoot 'Build-NativeHelpers.ps1') -VerifyOnly -Name Mozkey472Emulation
   if (-not (Test-Path -LiteralPath $TipDll -PathType Leaf)) { throw "DLL が見つかりません。$TipDll を確認してください。" }
   $sourceTip = (Resolve-Path -LiteralPath $TipDll).ProviderPath
   Write-EmulationNotice "検証する DLL $sourceTip"

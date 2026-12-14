@@ -1,0 +1,56 @@
+name: Native helpers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-helpers-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and self-test the native helpers
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vs)) {
+            throw 'Visual Studio C++ build tools were not found.'
+          }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          .\Build-NativeHelpers.ps1
+      - name: Verify build failure and stale-file handling
+        run: pwsh -NoProfile -File .\tests\Test-NativeHelpers.ps1
+      - name: Test capture behavior with fake inputs
+        run: pwsh -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1
+      - name: Test isolated-result interpretation
+        run: pwsh -NoProfile -File .\tests\Test-Mozkey472Emulation.ps1
+      - name: Prepare and verify the distribution
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'mozkey-diagnostics'
+          [void][IO.Directory]::CreateDirectory($bundle)
+          Copy-Item -Path @('*.cpp', '*.hpp', '*.exe', 'Build-NativeHelpers.ps1',
+            'Collect-MozkeyTrace.ps1', 'Invoke-Mozkey472Emulation.ps1', 'native-build.json',
+            'README.md', 'AGENTS.md', 'LICENSE*', 'Mozkey-v1.3.0-diagnostics.patch') -Destination $bundle
+          Copy-Item -LiteralPath 'interop', 'tests', 'diagnostic-tip' -Destination $bundle -Recurse
+          & (Join-Path $bundle 'Build-NativeHelpers.ps1') -VerifyOnly
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mozkey-diagnostics-${{ github.sha }}
+          path: ${{ runner.temp }}/mozkey-diagnostics/
+          if-no-files-found: error
+          retention-days: 7

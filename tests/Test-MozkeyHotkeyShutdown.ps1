@@ -242,6 +242,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Case') {
 $root = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 [void] [IO.Directory]::CreateDirectory($root)
 $fixtures = Join-Path $PSScriptRoot 'fixtures'
+. (Join-Path $fixtures 'NativeBuildFixture.ps1')
 $failed = 0
 try {
   $shim = Join-Path $root 'win32.so'
@@ -252,6 +253,7 @@ try {
     $caseBundle = Join-Path $root ('case-' + $case.Mode)
     $interop = Join-Path $caseBundle 'interop'
     [void] [IO.Directory]::CreateDirectory($interop)
+    Copy-NativeBuildFixture $CollectorRoot $caseBundle
     Copy-Item -LiteralPath (Join-Path $CollectorRoot 'Collect-MozkeyTrace.ps1') -Destination $caseBundle
     foreach ($file in 'Mozkey472FocusSafeKeys.cs', 'Mozkey472Snapshot.cs', 'Mozkey472Toggle.cs') {
       Copy-Item -LiteralPath (Join-Path $CollectorRoot "interop/$file") -Destination $interop
@@ -262,6 +264,7 @@ try {
       & chmod +x $toolPath
       if ($LASTEXITCODE -ne 0) { throw "Could not make $file executable." }
     }
+    Write-NativeBuildFixtureManifest $caseBundle
     if ((Invoke-IsolatedCase $case $caseBundle) -ne 0) { ++$failed }
   }
 } finally {

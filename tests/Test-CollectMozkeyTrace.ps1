@@ -17,10 +17,12 @@ $interopSourceRoot = Join-Path $PSScriptRoot '../interop'
 
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($testRoot)
+. (Join-Path $PSScriptRoot 'fixtures/NativeBuildFixture.ps1')
+Copy-NativeBuildFixture (Split-Path $PSScriptRoot) $testRoot
+$nativeBuildScript = Join-Path $testRoot 'Build-NativeHelpers.ps1'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $controller = Join-Path $PSScriptRoot 'fixtures/Fake-MozkeyTraceControl.ps1'
-$decoder = Join-Path $testRoot 'decoder.exe'
-[IO.File]::WriteAllText($decoder, '')
+$decoder = Join-Path $testRoot 'Decode-MozkeyTrace.exe'
 
 $fakeControllerCalls = [Collections.Generic.List[string]]::new()
 $exported = [Collections.Generic.List[string]]::new()
@@ -805,7 +807,11 @@ try {
     Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'Watch did not finish the capture.'
   }
 
-  Invoke-TestCase 'watch can stop with no observation' {
+  # Snapshot-only Watch must finish without any native executable or build record.
+  Invoke-TestCase 'watch can stop with no observation or native tools' {
+    $nativeBuildScript = Join-Path $testRoot 'missing-build-script.ps1'
+    $controller = Join-Path $testRoot 'missing-controller.exe'
+    $decoder = Join-Path $testRoot 'missing-decoder.exe'
     $keys = [pscustomobject]@{ Disposed = $false }
     $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { [pscustomobject]@{ Number = 11 } }
     $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
@@ -815,6 +821,7 @@ try {
     $capture = Get-CurrentCapture
     Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Stopping Watch did not finish.'
     Assert-True ((Get-ObservationIndex $capture.Path).Count -eq 0) 'Stopping Watch produced a symptom outcome.'
+    Assert-True ($fakeControllerCalls.Count -eq 0) 'Snapshot-only Watch started a native controller.'
   }
 
   $imeWatchScenarios = @(

@@ -4,6 +4,26 @@
 [Mozkey #545](https://github.com/koyasi777/mozkey/pull/545) の修正を含む環境では、キー入力や IME を開く要求で内部コンテキストが作り直されることがあります。
 先に切り替えを試すと、解除直後の状態が変わるおそれがあります。
 
+## 実行ファイルを準備する
+
+EXE はソース管理に含めません。次のどちらかで、このソースに対応する実行ファイルを用意してください。
+
+1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。新しいフォルダーに一式を展開し、ソースファイルも残してください。
+2. 自分でビルドする場合は、Visual Studio の x64 開発者 PowerShell 7 以降で、リポジトリのルートから次を実行します。
+
+   ```powershell
+   pwsh -NoProfile -File .\Build-NativeHelpers.ps1
+   ```
+
+ビルドでは3件の EXE を一時フォルダーに生成し、新しいデコーダーの自己テストが成功してから配置します。
+ソース、ヘッダー、ビルド手順、EXE の SHA-256 を `native-build.json` に記録します。
+採取開始、CSV 変換、隔離テストの前に照合し、不一致なら再ビルドを案内して中止します。変換できない場合も `events.etl` は残します。
+採取中にソースが変わっても、`-Action Stop` で ETW を停止できます。`-SnapshotsOnly` や状態の確認には EXE は不要です。
+
+CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔離テスト専用です。
+このビルドと照合では、Windows に導入済みの Mozkey のバージョンは確認できません。
+内部状態を問い合わせるには、[v1.3.0 の診断版を別途ビルドして導入](#診断版-mozkey-を導入する)し、`-NativeTip` で確認してください。
+
 ## ロック解除の前後を記録する
 
 対象アプリと PowerShell 7 を画面に並べます。対象アプリで Mozkey を選び、個人情報を含まない空の入力欄を用意してください。パスワード欄や PIN 欄は使わないでください。
@@ -266,7 +286,7 @@ Alt+バッククォートと左クリックによる切り替え、ツールチ�
 
 対象は [Mozkey v1.3.0](https://github.com/koyasi777/mozkey/releases/tag/v1.3.0) です。[診断パッチ](Mozkey-v1.3.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
 
-### 1. デコーダーをビルドする
+### 1. ネイティブツールをビルドする
 
 Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリのルートから実行してください。以降は同じ画面で作業し、エラーが出たらそこで止めてください。
 
@@ -274,8 +294,7 @@ Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリ
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $bundle = $PWD.Path
-cl /nologo /std:c++23 /utf-8 /EHsc Decode-MozkeyTrace.cpp interop\EtwTraceReader.cpp advapi32.lib
-.\Decode-MozkeyTrace.exe --self-test
+.\Build-NativeHelpers.ps1
 ```
 
 ### 2. 診断パッチを適用する
@@ -401,13 +420,14 @@ Windows プロバイダーから CSV に出すのはメタデータのみです�
 
 ## 隔離テストの実行ファイルを再ビルドする
 
-Visual Studio の x64 開発者コマンドプロンプトまたは開発者 PowerShell で、このリポジトリのルートから実行します。
+Visual Studio の x64 開発者 PowerShell 7 以降で、このリポジトリのルートから実行します。
 
-```text
-cl /nologo /std:c++23 /utf-8 /EHsc /MT /W4 Mozkey472Emulation.cpp interop\TsfEmulation.cpp /link ole32.lib oleaut32.lib user32.lib uuid.lib dbghelp.lib
+```powershell
+pwsh -NoProfile -File .\Build-NativeHelpers.ps1
 ```
 
-デコーダーと診断版 Mozkey の再ビルドは[開発手順](AGENTS.md#build-test-and-development-commands)を参照してください。
+デコーダーと ETW コントローラーも同時にビルドします。検証情報を更新するため、個別に `cl` を実行した場合も、この手順で再ビルドしてください。
+診断版 Mozkey の再ビルドは[開発手順](AGENTS.md#build-test-and-development-commands)を参照してください。
 
 ## 参照
 
