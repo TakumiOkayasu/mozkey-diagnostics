@@ -1,5 +1,5 @@
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
-index c1914834..82c2736a 100644
+index 5515a6af..99fe50de 100644
 --- a/src/win32/tip/BUILD.bazel
 +++ b/src/win32/tip/BUILD.bazel
 @@ -252,12 +252,25 @@ mozc_cc_library(
@@ -36,7 +36,7 @@ index c1914834..82c2736a 100644
          ":tip_edit_session",
          ":tip_input_mode_manager",
          ":tip_mode_indicator_key",
-@@ -455,6 +469,7 @@ mozc_cc_library(
+@@ -457,6 +471,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -44,7 +44,7 @@ index c1914834..82c2736a 100644
          ":tip_dll_module",
          ":tip_lang_bar_callback",
          ":tip_resource",
-@@ -834,6 +849,7 @@ mozc_cc_library(
+@@ -836,6 +851,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -178,7 +178,7 @@ index 00000000..65f787c2
 +
 +#endif  // MOZC_WIN32_TIP_TIP_DIAGNOSTIC_TRACE_H_
 diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
-index 443b8287..d888b9d1 100644
+index fece8102..becf60fc 100644
 --- a/src/win32/tip/tip_edit_session.cc
 +++ b/src/win32/tip/tip_edit_session.cc
 @@ -52,6 +52,7 @@
@@ -189,7 +189,7 @@ index 443b8287..d888b9d1 100644
  #include "win32/tip/tip_edit_session_impl.h"
  #include "win32/tip/tip_input_mode_manager.h"
  #include "win32/tip/tip_private_context.h"
-@@ -212,6 +213,11 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -220,6 +221,11 @@ class AsyncSwitchInputModeEditSessionImpl final
    STDMETHODIMP DoEditSession(TfEditCookie write_cookie) override {
      TipPrivateContext* private_context =
          text_service_->GetPrivateContext(context_.get());
@@ -201,7 +201,7 @@ index 443b8287..d888b9d1 100644
      if (!private_context) {
        // This is an unmanaged context. It's OK. Nothing to do.
        return S_OK;
-@@ -225,13 +231,21 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -233,13 +239,21 @@ class AsyncSwitchInputModeEditSessionImpl final
        return E_FAIL;
      }
      Output output;
@@ -224,7 +224,7 @@ index 443b8287..d888b9d1 100644
          return E_FAIL;
        }
      } else if (!input_mode_manager->GetEffectiveOpenClose()) {
-@@ -240,7 +254,7 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -248,7 +262,7 @@ class AsyncSwitchInputModeEditSessionImpl final
        SessionCommand command;
        command.set_type(commands::SessionCommand::TURN_ON_IME);
        command.set_composition_mode(mozc_mode);
@@ -233,7 +233,7 @@ index 443b8287..d888b9d1 100644
          return E_FAIL;
        }
      } else {
-@@ -249,12 +263,16 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -257,12 +271,16 @@ class AsyncSwitchInputModeEditSessionImpl final
        SessionCommand command;
        command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
        command.set_composition_mode(mozc_mode);
@@ -252,7 +252,7 @@ index 443b8287..d888b9d1 100644
    }
  
   private:
-@@ -273,6 +291,11 @@ bool OnSwitchInputModeAsync(TipTextService* text_service, ITfContext* context,
+@@ -281,6 +299,11 @@ bool OnSwitchInputModeAsync(TipTextService* text_service, ITfContext* context,
    const HRESULT hr = context->RequestEditSession(
        text_service->GetClientID(), edit_session.get(),
        TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &edit_session_result);
@@ -264,7 +264,7 @@ index 443b8287..d888b9d1 100644
    return SUCCEEDED(hr) && SUCCEEDED(edit_session_result);
  }
  
-@@ -1131,7 +1154,12 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
+@@ -1144,7 +1167,12 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
    }
  
    wil::com_ptr_nothrow<ITfDocumentMgr> document;
@@ -278,7 +278,7 @@ index 443b8287..d888b9d1 100644
      return false;
    }
    if (document == nullptr) {
-@@ -1140,7 +1168,15 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
+@@ -1153,7 +1181,15 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
    }
  
    wil::com_ptr_nothrow<ITfContext> context;
@@ -296,13 +296,13 @@ index 443b8287..d888b9d1 100644
    }
  
 diff --git a/src/win32/tip/tip_input_mode_manager.cc b/src/win32/tip/tip_input_mode_manager.cc
-index a4eb74db..cae69638 100644
+index 21dcb736..bec3fa95 100644
 --- a/src/win32/tip/tip_input_mode_manager.cc
 +++ b/src/win32/tip/tip_input_mode_manager.cc
-@@ -327,6 +327,17 @@ bool TipInputModeManager::IsPrivateInput() const {
+@@ -448,6 +448,17 @@ bool TipInputModeManager::IsPrivateInput() const {
           input_scope_.end();
  }
-
+ 
 +bool TipInputModeManager::HasSensitiveInputScope() const {
 +  return std::any_of(input_scope_.begin(), input_scope_.end(),
 +                     [](const InputScope scope) {
@@ -318,13 +318,13 @@ index a4eb74db..cae69638 100644
    return indicator_visibility_tracker_.IsVisible();
  }
 diff --git a/src/win32/tip/tip_input_mode_manager.h b/src/win32/tip/tip_input_mode_manager.h
-index 82a997bb..ab5d907d 100644
+index 15e892dd..228e6e38 100644
 --- a/src/win32/tip/tip_input_mode_manager.h
 +++ b/src/win32/tip/tip_input_mode_manager.h
-@@ -135,6 +135,9 @@ class TipInputModeManager : public TipInputModeManagerImpl {
+@@ -155,6 +155,9 @@ class TipInputModeManager : public TipInputModeManagerImpl {
    // use the synchronous per-key InputScope read.
    bool IsPrivateInput() const;
-
+ 
 +  // Uses the cached TSF InputScopes of the focused context.
 +  bool HasSensitiveInputScope() const;
 +
@@ -332,13 +332,13 @@ index 82a997bb..ab5d907d 100644
    bool use_global_mode_ = false;
    StatePair mozc_state_;
 diff --git a/src/win32/tip/tip_input_mode_manager_test.cc b/src/win32/tip/tip_input_mode_manager_test.cc
-index 5db48f05..072bcf7b 100644
+index 490afb05..7cc466ee 100644
 --- a/src/win32/tip/tip_input_mode_manager_test.cc
 +++ b/src/win32/tip/tip_input_mode_manager_test.cc
-@@ -389,6 +389,23 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
+@@ -561,6 +561,23 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
    EXPECT_FALSE(input_mode_manager.IsIndicatorVisible());
  }
-
+ 
 +TEST(TipInputModeManagerTest, DiagnosticsSuppressKnownSensitiveScopes) {
 +  TipInputModeManager input_mode_manager(GetThreadLocalMode());
 +  input_mode_manager.OnInitialize(true, kNativeHiragana);
@@ -360,7 +360,7 @@ index 5db48f05..072bcf7b 100644
  }  // namespace tsf
  }  // namespace win32
 diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
-index 6e932190..caa6e41a 100644
+index 2f33790a..d3e8648b 100644
 --- a/src/win32/tip/tip_keyevent_handler.cc
 +++ b/src/win32/tip/tip_keyevent_handler.cc
 @@ -48,6 +48,7 @@
@@ -371,7 +371,7 @@ index 6e932190..caa6e41a 100644
  #include "win32/tip/tip_edit_session.h"
  #include "win32/tip/tip_input_mode_manager.h"
  #include "win32/tip/tip_mode_indicator_key.h"
-@@ -690,6 +691,15 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -715,6 +716,15 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
          behavior, ime_state, mozc_context, private_context->GetClient(),
          keyboard.get(), &next_state, &temporal_output);
  
@@ -446,7 +446,7 @@ index f888ee74..6c9bb089 100644
    if (owner == nullptr) {
      return E_FAIL;
    }
-
+ 
    const BOOL result = ::TrackPopupMenu(menu.get(), kMenuFlags, point.x, point.y,
                                         0, owner, nullptr);
 +  if (trace && lang_bar_callback_->CanTraceInputDiagnostic()) {
@@ -457,7 +457,7 @@ index f888ee74..6c9bb089 100644
      return E_FAIL;
    }
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
-index caad8fae..7c19f97c 100644
+index caf8fb49..e9800adf 100644
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
 @@ -61,6 +61,7 @@
@@ -468,7 +468,7 @@ index caad8fae..7c19f97c 100644
  #include "win32/tip/tip_display_attributes.h"
  #include "win32/tip/tip_dll_module.h"
  #include "win32/tip/tip_edit_session.h"
-@@ -512,6 +513,10 @@ class TipTextServiceImpl
+@@ -522,6 +523,10 @@ class TipTextServiceImpl
        return S_OK;
      }
  
@@ -479,7 +479,7 @@ index caad8fae..7c19f97c 100644
      // Stop advising the ITfThreadFocusSink events.
      UninitThreadFocusSink();
  
-@@ -597,6 +602,9 @@ class TipTextServiceImpl
+@@ -608,6 +613,9 @@ class TipTextServiceImpl
  
      // Copy the given activation flags.
      activate_flags_ = flags;
@@ -489,7 +489,7 @@ index caad8fae..7c19f97c 100644
  
      result = InitTaskWindow();
      if (FAILED(result)) {
-@@ -637,6 +645,9 @@ class TipTextServiceImpl
+@@ -648,6 +656,9 @@ class TipTextServiceImpl
      }
  
      result = InitLanguageBar();
@@ -499,7 +499,7 @@ index caad8fae..7c19f97c 100644
      if (FAILED(result)) {
        LOG(ERROR) << "InitLanguageBar failed: " << result;
        return result;
-@@ -644,6 +655,9 @@ class TipTextServiceImpl
+@@ -655,6 +666,9 @@ class TipTextServiceImpl
  
      // Start advising the keyboard events (ITfKeyEvent) to this object.
      result = InitKeyEventSink();
@@ -509,7 +509,7 @@ index caad8fae..7c19f97c 100644
      if (FAILED(result)) {
        LOG(ERROR) << "InitKeyEventSink failed: " << result;
        return result;
-@@ -715,6 +729,9 @@ class TipTextServiceImpl
+@@ -726,6 +740,9 @@ class TipTextServiceImpl
        }
      }
  
@@ -519,7 +519,7 @@ index caad8fae..7c19f97c 100644
      return result;
    }
  
-@@ -831,7 +848,13 @@ class TipTextServiceImpl
+@@ -856,7 +873,13 @@ class TipTextServiceImpl
      // the application, ITfThreadFocusSink notifies the OS-level keyboard focus
      // events. In both cases, Mozc's UI visibility should be updated.
      wil::com_ptr_nothrow<ITfDocumentMgr> document_manager;
@@ -534,9 +534,9 @@ index caad8fae..7c19f97c 100644
        return S_OK;
      }
      if (!document_manager) {
-@@ -842,6 +865,9 @@ class TipTextServiceImpl
-   }
-   STDMETHODIMP OnKillThreadFocus() override {
+@@ -878,6 +901,9 @@ class TipTextServiceImpl
+     }
+     ResetFocusIndicator();
      // See the comment in OnSetThreadFocus().
 +    if (CanTraceInputDiagnostic()) {
 +      TraceTipDiagnostic(L"tip.focus.thread_lost");
@@ -544,7 +544,7 @@ index caad8fae..7c19f97c 100644
      TipUiHandler::OnFocusChange(this, nullptr);
      return S_OK;
    }
-@@ -865,7 +891,13 @@ class TipTextServiceImpl
+@@ -912,7 +938,13 @@ class TipTextServiceImpl
    }
  
    // ITfKeyEventSink
@@ -558,8 +558,8 @@ index caad8fae..7c19f97c 100644
 +  }
    STDMETHODIMP OnTestKeyDown(ITfContext* context, WPARAM wparam, LPARAM lparam,
                               BOOL* eaten) override {
-     BOOL dummy_eaten = FALSE;
-@@ -873,8 +905,9 @@ class TipTextServiceImpl
+     if (GetThreadContext() != nullptr) {
+@@ -926,8 +958,9 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -571,7 +571,7 @@ index caad8fae..7c19f97c 100644
    }
  
    // ITfKeyEventSink
-@@ -885,8 +918,9 @@ class TipTextServiceImpl
+@@ -938,8 +971,9 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -583,7 +583,7 @@ index caad8fae..7c19f97c 100644
    }
    STDMETHODIMP OnKeyDown(ITfContext* context, WPARAM wparam, LPARAM lparam,
                           BOOL* eaten) override {
-@@ -895,7 +929,9 @@ class TipTextServiceImpl
+@@ -954,7 +988,9 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -594,7 +594,7 @@ index caad8fae..7c19f97c 100644
    }
    STDMETHODIMP OnKeyUp(ITfContext* context, WPARAM wparam, LPARAM lparam,
                         BOOL* eaten) override {
-@@ -904,7 +940,9 @@ class TipTextServiceImpl
+@@ -963,7 +999,9 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -605,7 +605,7 @@ index caad8fae..7c19f97c 100644
    }
    STDMETHODIMP OnPreservedKey(ITfContext* context, REFGUID guid,
                                BOOL* eaten) override {
-@@ -915,6 +953,15 @@ class TipTextServiceImpl
+@@ -980,6 +1018,15 @@ class TipTextServiceImpl
      }
      *eaten = FALSE;
      const auto it = preserved_key_map_.find(guid);
@@ -621,7 +621,7 @@ index caad8fae..7c19f97c 100644
      if (it == preserved_key_map_.end()) {
        return result;
      }
-@@ -923,6 +970,12 @@ class TipTextServiceImpl
+@@ -988,6 +1035,12 @@ class TipTextServiceImpl
      const UINT scan_code = ::MapVirtualKey(VK_F10, 0);
      const UINT lparam = (alt_down << 29) | (scan_code << 16) | 1;
      result = TipKeyeventHandler::OnKeyDown(this, context, vk, lparam, eaten);
@@ -634,7 +634,7 @@ index caad8fae..7c19f97c 100644
      if (*eaten == FALSE && vk == VK_F10) {
        // Special treatment for F10:
        // Setting FALSE to |*eaten| is not enough when F10 key is handled by the
-@@ -985,7 +1038,12 @@ class TipTextServiceImpl
+@@ -1050,7 +1103,12 @@ class TipTextServiceImpl
      if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
        TipEditSession::OnModeChangedAsync(this);
      } else if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
@@ -648,7 +648,7 @@ index caad8fae..7c19f97c 100644
      }
      return S_OK;
    }
-@@ -1018,18 +1076,37 @@ class TipTextServiceImpl
+@@ -1083,18 +1141,37 @@ class TipTextServiceImpl
      // Change input mode to be consistent with MSIME 2012 on Windows 8.
      const bool open =
          thread_context_->GetInputModeManager()->GetEffectiveOpenClose();
@@ -690,7 +690,7 @@ index caad8fae..7c19f97c 100644
    TfClientId GetClientID() const override { return client_id_; }
    ITfThreadMgr* GetThreadManager() const override { return thread_mgr_.get(); }
    bool IsImmersiveMode() const override {
-@@ -1146,11 +1223,47 @@ class TipTextServiceImpl
+@@ -1210,6 +1287,33 @@ class TipTextServiceImpl
      return static_cast<TipTextServiceImpl*>(::TlsGetValue(g_tls_index));
    }
  
@@ -721,6 +721,12 @@ index caad8fae..7c19f97c 100644
 +    return result;
 +  }
 +
+   void StopFocusIndicatorMouseTimer() {
+     if (focus_indicator_mouse_timer_active_) {
+       ::KillTimer(task_window_handle_, kFocusIndicatorMouseTimerId);
+@@ -1348,10 +1452,19 @@ class TipTextServiceImpl
+   }
+ 
    HRESULT OnDocumentMgrChanged(ITfDocumentMgr* document_mgr) {
 +    if (CanTraceInputDiagnostic()) {
 +      TraceTipDiagnostic(L"tip.focus.document",
@@ -738,8 +744,8 @@ index caad8fae..7c19f97c 100644
 +      RETURN_IF_FAILED_HRESULT(top_hr);
        EnsurePrivateContextExists(context.get());
      }
-     TipUiHandler::OnDocumentMgrChanged(this, document_mgr);
-@@ -1365,6 +1478,11 @@ class TipTextServiceImpl
+     PrepareFocusIndicator(document_mgr);
+@@ -1567,6 +1680,11 @@ class TipTextServiceImpl
        // Register a hot key to the keystroke manager.
        result = keystroke->PreserveKey(client_id_, item.guid, &item.key,
                                        item.description, item.length);
@@ -751,9 +757,9 @@ index caad8fae..7c19f97c 100644
        if (SUCCEEDED(result)) {
          preserved_key_map_[item.guid] = item.mapped_vkey;
        }
-@@ -1558,6 +1676,11 @@ class TipTextServiceImpl
+@@ -1761,6 +1879,11 @@ class TipTextServiceImpl
      }
-
+ 
      if (window_handle == self->task_window_handle_) {
 +      static const UINT snapshot_message = ::RegisterWindowMessageW(
 +          L"Mozkey.472.FocusSnapshot.v2.{D6229DFA-F7EE-4D79-A935-73E69D63799B}");
@@ -763,10 +769,10 @@ index caad8fae..7c19f97c 100644
        if (message == kUpdateUIMessage) {
          self->OnUpdateUI();
          return 0;
-@@ -1572,6 +1695,31 @@ class TipTextServiceImpl
+@@ -1779,6 +1902,31 @@ class TipTextServiceImpl
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
-
+ 
 +  bool TraceFocusSnapshot() {
 +    if (!CanTraceInputDiagnostic() || !thread_mgr_) {
 +      return false;
@@ -792,10 +798,10 @@ index caad8fae..7c19f97c 100644
 +                               {L"managed", managed}});
 +  }
 +
-   bool OnDelayedSessionCommandTimer(UINT_PTR id) {
-     auto it = delayed_session_commands_.find(id);
-     if (it == delayed_session_commands_.end()) return false;
-@@ -1747,11 +1895,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
+   void OnFocusIndicatorMouseTimer() {
+     // KillTimer does not remove an already queued WM_TIMER. Ignore it when
+     // the current request no longer owns this timer.
+@@ -2007,11 +2155,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
    if (!TipTextServiceImpl::OnDllProcessAttach(module_handle)) {
      return false;
    }

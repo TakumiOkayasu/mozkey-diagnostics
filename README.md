@@ -22,7 +22,7 @@ EXE はソース管理に含めません。次のどちらかで、このソー�
 
 CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔離テスト専用です。
 このビルドと照合では、Windows に導入済みの Mozkey のバージョンは確認できません。
-内部状態を問い合わせるには、[v1.3.0 の診断版を別途ビルドして導入](#診断版-mozkey-を導入する)し、`-NativeTip` で確認してください。
+内部状態を問い合わせるには、[v1.4.0 の診断版を別途ビルドして導入](#診断版-mozkey-を導入する)し、`-NativeTip` で確認してください。
 
 ## ロック解除の前後を記録する
 
@@ -50,7 +50,7 @@ IME の表示は自動で読み取れません。保存が終わったら、実�
 
 ### Mozkey の内部状態も比較する場合
 
-[v1.3.0 用の診断版をビルドして導入](#診断版-mozkey-を導入する)し、対象アプリを起動し直してください。
+[v1.4.0 用の診断版をビルドして導入](#診断版-mozkey-を導入する)し、対象アプリを起動し直してください。
 公式の配布版と、このリポジトリの `diagnostic-tip` にある隔離テスト用 DLL は、内部状態の問い合わせに対応していません。
 
 管理者の PowerShell で次のコマンドを実行してください。操作の案内を出す前と、10秒後に内部状態を記録します。
@@ -284,7 +284,10 @@ Alt+バッククォートと左クリックによる切り替え、ツールチ�
 
 ## 診断版 Mozkey を導入する
 
-対象は [Mozkey v1.3.0](https://github.com/koyasi777/mozkey/releases/tag/v1.3.0) です。[診断パッチ](Mozkey-v1.3.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
+対象は [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
+
+v1.4.0 で追加された入力開始・再開時のインジケーター処理を残して、診断ログを追加しています。
+CI では下記コミットへのパッチ適用可否を検証します。診断版 DLL と MSI のビルド・導入・実機動作は別途確認してください。
 
 ### 1. ネイティブツールをビルドする
 
@@ -299,14 +302,14 @@ $bundle = $PWD.Path
 
 ### 2. 診断パッチを適用する
 
-[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.3.0/docs/build_mozc_in_windows.md) の準備を済ませてください。次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
+[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md) の準備を済ませてください。次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
 
 ```powershell
 Set-Location ..
-git clone --branch v1.3.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.3.0-diag
-Set-Location mozkey-1.3.0-diag
-if ((git rev-parse HEAD) -ne '035f0c4da78c9a565653b14736febc102ddd3439') { throw 'v1.3.0 のソースを確認してください。' }
-$patch = Join-Path $bundle 'Mozkey-v1.3.0-diagnostics.patch'
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.4.0-diag
+Set-Location mozkey-1.4.0-diag
+if ((git rev-parse HEAD) -ne '1e1e7e4d25a30110789b045b2261482610417873') { throw 'v1.4.0 のソースを確認してください。' }
+$patch = Join-Path $bundle 'Mozkey-v1.4.0-diagnostics.patch'
 git apply --check $patch
 git apply $patch
 ```
@@ -401,7 +404,7 @@ ETL は 16 MB の循環形式です。古いイベントを上書きしても欠
 | `tip.keyboard.preserved` | Mozkey の予約キー処理に到達 |
 | `tip.keyboard.test_down` / `tip.keyboard.down` | キーの事前判定と処理。結果は `*_result` の `eaten` と `open` |
 | `tip.button.left` / `tip.button.right` | Mozkey の IME ボタンが左 / 右クリックを受信 |
-| `tip.button.popup_call` | v1.3.0 用診断版では `owner=0` の場合、所有ウィンドウを取得できず、メニュー API の呼び出しを見送った |
+| `tip.button.popup_call` | v1.4.0 用診断版では `owner=0` の場合、所有ウィンドウを取得できず、メニュー API の呼び出しを見送った |
 | `tip.button.popup_return` | `item_selected=0` はキャンセルや表示失敗でも返る |
 | `tip.mode.focus` / `tip.mode.context` / `tip.mode.edit_request` / `tip.mode.edit_session` | 左クリック後の入力先取得、編集要求、編集処理 |
 | `windows-tsf-ui` の 213～215 | Windows のメニュー要求、選択、キャンセル |

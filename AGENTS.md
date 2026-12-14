@@ -11,7 +11,7 @@
   files and `native-build.json` in the repository root. Generated outputs are
   ignored by Git and shipped through the `Native helpers` workflow artifact.
   WinAPI implementations and their C++ contracts are in `interop/`.
-- `Mozkey-v1.3.0-diagnostics.patch` instruments the upstream input processor.
+- `Mozkey-v1.4.0-diagnostics.patch` instruments the upstream input processor.
   `diagnostic-tip/` contains older DLLs for isolated tests only. `captures/` holds
   local logs. See `README.md` for Japanese instructions.
 
@@ -60,9 +60,11 @@ Press Ctrl+Shift+F9 to record the foreground state and finish the capture.
 For ETW, omit `-SnapshotsOnly` and start in an elevated shell.
 Pass `Mark`, `Stop`, or `Status` to `-Action` in a second shell.
 
-To rebuild the diagnostic installer, use a separate Mozkey v1.3.0 checkout.
+To rebuild the diagnostic installer, use a separate Mozkey v1.4.0 checkout.
 Run `git apply --check` with the diagnostics patch,
 then follow the dependency and Bazel build steps in `README.md`.
+CI checks patch applicability against the pinned upstream commit before building
+the native helpers. It does not build the diagnostic TIP DLL or installer.
 
 ## Coding Style & Naming Conventions
 
@@ -100,7 +102,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps
 
 The capture tests use a fake ETW controller. Add `-NativeHotkeys` to
 `Test-CollectMozkeyTrace.ps1` to test registration and release on the Windows desktop.
-Use `-NativeTip` in an elevated shell with the patched v1.3.0 TIP installed
+Use `-NativeTip` in an elevated shell with the patched v1.4.0 TIP installed
 and an empty, non-sensitive input field ready to verify both ETW responses.
 
 On Linux with a C++23 compiler (`c++`), run
