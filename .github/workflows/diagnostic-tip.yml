@@ -1,0 +1,47 @@
+name: Diagnostic TIP
+
+on:
+  pull_request:
+    paths:
+      - Mozkey-v1.4.0-diagnostics.patch
+      - Build-DiagnosticTip.ps1
+      - tests/Test-DiagnosticTipBuild.ps1
+      - .github/workflows/diagnostic-tip.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-tip-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    # Initial resource limit; DLL build time has not been measured yet.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test patch and build failure handling
+        run: pwsh -NoProfile -File .\tests\Test-DiagnosticTipBuild.ps1
+      - name: Check out the pinned Mozkey sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: koyasi777/mozkey
+          ref: 1e1e7e4d25a30110789b045b2261482610417873 # v1.4.0
+          path: .upstream-mozkey
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/
+            !/src/win32/installer/
+            !/src/data/dictionary_oss/
+            !/src/data/test/
+          persist-credentials: false
+      - name: Compile and link the diagnostic TIP and run its regression test
+        run: pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot .\.upstream-mozkey
