@@ -4,6 +4,26 @@
 [Mozkey #545](https://github.com/koyasi777/mozkey/pull/545) の修正を含む環境では、キー入力や IME を開く要求で内部コンテキストが作り直されることがあります。
 先に切り替えを試すと、解除直後の状態が変わるおそれがあります。
 
+## 実行ファイルを準備する
+
+EXE はソース管理に含めません。次のどちらかで、このソースに対応する実行ファイルを用意してください。
+
+1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。新しいフォルダーに一式を展開し、ソースファイルも残してください。
+2. 自分でビルドする場合は、Visual Studio の x64 開発者 PowerShell 7 以降で、リポジトリのルートから次を実行します。
+
+   ```powershell
+   pwsh -NoProfile -File .\Build-NativeHelpers.ps1
+   ```
+
+ビルドでは3件の EXE を一時フォルダーに生成し、新しいデコーダーの自己テストが成功してから配置します。
+ソース、ヘッダー、ビルド手順、EXE の SHA-256 を `native-build.json` に記録します。
+採取開始、CSV 変換、隔離テストの前に照合し、不一致なら再ビルドを案内して中止します。変換できない場合も `events.etl` は残します。
+採取中にソースが変わっても、`-Action Stop` で ETW を停止できます。`-SnapshotsOnly` や状態の確認には EXE は不要です。
+
+CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔離テスト専用です。
+このビルドと照合では、Windows に導入済みの Mozkey のバージョンは確認できません。
+内部状態を問い合わせるには、[v1.4.0 の診断版を別途ビルドして導入](#診断版-mozkey-を導入する)し、`-NativeTip` で確認してください。
+
 ## ロック解除の前後を記録する
 
 対象アプリと PowerShell 7 を画面に並べます。対象アプリで Mozkey を選び、個人情報を含まない空の入力欄を用意してください。パスワード欄や PIN 欄は使わないでください。
@@ -30,7 +50,7 @@ IME の表示は自動で読み取れません。保存が終わったら、実�
 
 ### Mozkey の内部状態も比較する場合
 
-[v1.3.0 用の診断版をビルドして導入](#診断版-mozkey-を導入する)し、対象アプリを起動し直してください。
+[v1.4.0 用の診断版をビルドして導入](#診断版-mozkey-を導入する)し、対象アプリを起動し直してください。
 公式の配布版と、このリポジトリの `diagnostic-tip` にある隔離テスト用 DLL は、内部状態の問い合わせに対応していません。
 
 管理者の PowerShell で次のコマンドを実行してください。操作の案内を出す前と、10秒後に内部状態を記録します。
@@ -264,9 +284,12 @@ Alt+バッククォートと左クリックによる切り替え、ツールチ�
 
 ## 診断版 Mozkey を導入する
 
-対象は [Mozkey v1.3.0](https://github.com/koyasi777/mozkey/releases/tag/v1.3.0) です。[診断パッチ](Mozkey-v1.3.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
+対象は [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
 
-### 1. デコーダーをビルドする
+v1.4.0 で追加された入力開始・再開時のインジケーター処理を残して、診断ログを追加しています。
+CI では下記コミットへのパッチ適用可否を検証します。診断版 DLL と MSI のビルド・導入・実機動作は別途確認してください。
+
+### 1. ネイティブツールをビルドする
 
 Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリのルートから実行してください。以降は同じ画面で作業し、エラーが出たらそこで止めてください。
 
@@ -274,20 +297,19 @@ Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリ
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $bundle = $PWD.Path
-cl /nologo /std:c++23 /utf-8 /EHsc Decode-MozkeyTrace.cpp interop\EtwTraceReader.cpp advapi32.lib
-.\Decode-MozkeyTrace.exe --self-test
+.\Build-NativeHelpers.ps1
 ```
 
 ### 2. 診断パッチを適用する
 
-[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.3.0/docs/build_mozc_in_windows.md) の準備を済ませてください。次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
+[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md) の準備を済ませてください。次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
 
 ```powershell
 Set-Location ..
-git clone --branch v1.3.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.3.0-diag
-Set-Location mozkey-1.3.0-diag
-if ((git rev-parse HEAD) -ne '035f0c4da78c9a565653b14736febc102ddd3439') { throw 'v1.3.0 のソースを確認してください。' }
-$patch = Join-Path $bundle 'Mozkey-v1.3.0-diagnostics.patch'
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.4.0-diag
+Set-Location mozkey-1.4.0-diag
+if ((git rev-parse HEAD) -ne '1e1e7e4d25a30110789b045b2261482610417873') { throw 'v1.4.0 のソースを確認してください。' }
+$patch = Join-Path $bundle 'Mozkey-v1.4.0-diagnostics.patch'
 git apply --check $patch
 git apply $patch
 ```
@@ -382,7 +404,7 @@ ETL は 16 MB の循環形式です。古いイベントを上書きしても欠
 | `tip.keyboard.preserved` | Mozkey の予約キー処理に到達 |
 | `tip.keyboard.test_down` / `tip.keyboard.down` | キーの事前判定と処理。結果は `*_result` の `eaten` と `open` |
 | `tip.button.left` / `tip.button.right` | Mozkey の IME ボタンが左 / 右クリックを受信 |
-| `tip.button.popup_call` | v1.3.0 用診断版では `owner=0` の場合、所有ウィンドウを取得できず、メニュー API の呼び出しを見送った |
+| `tip.button.popup_call` | v1.4.0 用診断版では `owner=0` の場合、所有ウィンドウを取得できず、メニュー API の呼び出しを見送った |
 | `tip.button.popup_return` | `item_selected=0` はキャンセルや表示失敗でも返る |
 | `tip.mode.focus` / `tip.mode.context` / `tip.mode.edit_request` / `tip.mode.edit_session` | 左クリック後の入力先取得、編集要求、編集処理 |
 | `windows-tsf-ui` の 213～215 | Windows のメニュー要求、選択、キャンセル |
@@ -401,13 +423,14 @@ Windows プロバイダーから CSV に出すのはメタデータのみです�
 
 ## 隔離テストの実行ファイルを再ビルドする
 
-Visual Studio の x64 開発者コマンドプロンプトまたは開発者 PowerShell で、このリポジトリのルートから実行します。
+Visual Studio の x64 開発者 PowerShell 7 以降で、このリポジトリのルートから実行します。
 
-```text
-cl /nologo /std:c++23 /utf-8 /EHsc /MT /W4 Mozkey472Emulation.cpp interop\TsfEmulation.cpp /link ole32.lib oleaut32.lib user32.lib uuid.lib dbghelp.lib
+```powershell
+pwsh -NoProfile -File .\Build-NativeHelpers.ps1
 ```
 
-デコーダーと診断版 Mozkey の再ビルドは[開発手順](AGENTS.md#build-test-and-development-commands)を参照してください。
+デコーダーと ETW コントローラーも同時にビルドします。検証情報を更新するため、個別に `cl` を実行した場合も、この手順で再ビルドしてください。
+診断版 Mozkey の再ビルドは[開発手順](AGENTS.md#build-test-and-development-commands)を参照してください。
 
 ## 参照
 

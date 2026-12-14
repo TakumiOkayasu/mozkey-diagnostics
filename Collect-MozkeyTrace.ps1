@@ -39,6 +39,7 @@ $captureRoot = Join-Path $PSScriptRoot 'captures'
 $currentFile = Join-Path $captureRoot 'current.txt'
 $controller = Join-Path $PSScriptRoot 'MozkeyTraceControl.exe'
 $decoder = Join-Path $PSScriptRoot 'Decode-MozkeyTrace.exe'
+$nativeBuildScript = Join-Path $PSScriptRoot 'Build-NativeHelpers.ps1'
 $interopRoot = Join-Path $PSScriptRoot 'interop'
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 
@@ -314,6 +315,8 @@ function Export-Trace($Path) {
     return
   }
 
+  & $nativeBuildScript -VerifyOnly -Name Decode-MozkeyTrace
+
   $csvPath = Join-Path $Path 'events.csv'
   $decoded = "$csvPath.decoded.tmp"
   $pending = "$csvPath.tmp"
@@ -340,6 +343,8 @@ function Open-EtwSession($Capture, [switch] $Required) {
     Write-Warning 'MozkeyTraceControl.exe が見つかりません。入力先の状態だけを記録します。'
     return
   }
+
+  & $nativeBuildScript -VerifyOnly -Name MozkeyTraceControl, Decode-MozkeyTrace
 
   $path = $Capture.Path
   $session = $Capture.Manifest.Session

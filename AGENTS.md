@@ -7,23 +7,33 @@
 - `MozkeyTraceControl.cpp` manages Event Tracing for Windows (ETW) sessions.
 - `Decode-MozkeyTrace.cpp` converts ETL to CSV and contains decoder self-tests.
 - `Invoke-Mozkey472Emulation.ps1` runs the isolated test with
-  `Mozkey472Emulation.cpp`. All three native helpers ship as `.exe` files in the
-  repository root. WinAPI implementations and their C++ contracts are in
-  `interop/`.
-- `Mozkey-v1.3.0-diagnostics.patch` instruments the upstream input processor.
+  `Mozkey472Emulation.cpp`. `Build-NativeHelpers.ps1` generates the three `.exe`
+  files and `native-build.json` in the repository root. Generated outputs are
+  ignored by Git and shipped through the `Native helpers` workflow artifact.
+  WinAPI implementations and their C++ contracts are in `interop/`.
+- `Mozkey-v1.4.0-diagnostics.patch` instruments the upstream input processor.
   `diagnostic-tip/` contains older DLLs for isolated tests only. `captures/` holds
   local logs. See `README.md` for Japanese instructions.
 
 ## Build, Test, and Development Commands
 
-From an x64 Visual Studio Developer Command Prompt,
+From an x64 Visual Studio Developer PowerShell with PowerShell 7 or later,
 build the native helpers with the Windows SDK:
 
-```bat
-cl /nologo /std:c++23 /utf-8 /EHsc Decode-MozkeyTrace.cpp interop\EtwTraceReader.cpp advapi32.lib
-cl /nologo /std:c++23 /utf-8 /EHsc MozkeyTraceControl.cpp interop\EtwTraceSession.cpp advapi32.lib
-cl /nologo /std:c++23 /utf-8 /EHsc /MT /W4 Mozkey472Emulation.cpp interop\TsfEmulation.cpp /link ole32.lib oleaut32.lib user32.lib uuid.lib dbghelp.lib
+```powershell
+pwsh -NoProfile -File .\Build-NativeHelpers.ps1
 ```
+
+The script retains the existing C++23 compiler and linker options, builds into
+a temporary directory, and runs the new decoder's self-test before publishing.
+It records SHA-256 hashes of the native sources, headers, build script, and EXEs.
+Run `pwsh -NoProfile -File .\Build-NativeHelpers.ps1 -VerifyOnly` to check an
+extracted artifact without a compiler. Keep the sources in that artifact.
+Do not hand-edit the generated manifest or commit native helper EXEs.
+
+Capture startup, decoding, and isolated emulation verify their required EXEs.
+ETW shutdown remains available without a matching build so an interrupted or
+older capture can still be stopped. Snapshot-only commands need no native build.
 
 clangd reads the C++ standard from `compile_flags.txt`. `mise.toml` selects
 LLVM for environments that use mise.
@@ -50,9 +60,11 @@ Press Ctrl+Shift+F9 to record the foreground state and finish the capture.
 For ETW, omit `-SnapshotsOnly` and start in an elevated shell.
 Pass `Mark`, `Stop`, or `Status` to `-Action` in a second shell.
 
-To rebuild the diagnostic installer, use a separate Mozkey v1.3.0 checkout.
+To rebuild the diagnostic installer, use a separate Mozkey v1.4.0 checkout.
 Run `git apply --check` with the diagnostics patch,
 then follow the dependency and Bazel build steps in `README.md`.
+CI checks patch applicability against the pinned upstream commit before building
+the native helpers. It does not build the diagnostic TIP DLL or installer.
 
 ## Coding Style & Naming Conventions
 
@@ -83,13 +95,14 @@ after the first capture.
 Run:
 
 ```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-NativeHelpers.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-CollectMozkeyTrace.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps1
 ```
 
-The capture tests use a fake ETW controller. Add `-NativeHotkeys` to the
-first command to test registration and release on the Windows desktop.
-Use `-NativeTip` in an elevated shell with the patched v1.3.0 TIP installed
+The capture tests use a fake ETW controller. Add `-NativeHotkeys` to
+`Test-CollectMozkeyTrace.ps1` to test registration and release on the Windows desktop.
+Use `-NativeTip` in an elevated shell with the patched v1.4.0 TIP installed
 and an empty, non-sensitive input field ready to verify both ETW responses.
 
 On Linux with a C++23 compiler (`c++`), run
