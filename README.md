@@ -193,6 +193,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collec
 
 - キーの受信は `tip.keyboard.preserved` と `tip.keyboard.test_down` で確認します。
 - 左右クリックの受信は `tip.button.left` と `tip.button.right` で確認します。右クリックが届いた場合は `tip.button.popup_call` も照合してください。
+- `full_context_menu_enabled=0` はコンテキスト依存のメニュー項目が使えない状態です。ポップアップ全体が無効という意味ではなく、辞書・設定などの管理ツールはこの制限の対象外です。旧ログの `popup_enabled` も引き続き読み取れます。
 
 ## ロック前後の動作を比較する
 
