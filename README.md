@@ -193,6 +193,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collec
 
 - キーの受信は `tip.keyboard.preserved` と `tip.keyboard.test_down` で確認します。
 - 左右クリックの受信は `tip.button.left` と `tip.button.right` で確認します。右クリックが届いた場合は `tip.button.popup_call` も照合してください。
+- `full_context_menu_enabled=0` はコンテキスト依存のメニュー項目が使えない状態です。ポップアップ全体が無効という意味ではなく、辞書・設定などの管理ツールはこの制限の対象外です。旧ログの `popup_enabled` も引き続き読み取れます。
 
 ## ロック前後の動作を比較する
 
@@ -287,7 +288,34 @@ Alt+バッククォートと左クリックによる切り替え、ツールチ�
 対象は [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
 
 v1.4.0 で追加された入力開始・再開時のインジケーター処理を残して、診断ログを追加しています。
-CI では下記コミットへのパッチ適用可否を検証します。診断版 DLL と MSI のビルド・導入・実機動作は別途確認してください。
+`Native helpers` CI は下記コミットへのパッチ適用可否を検証します。
+`Diagnostic TIP` CI は診断パッチとビルド手順に関係する PR の変更時、または手動で、x64 DLL のコンパイル・リンクとパッチ内で変更した既存テストを実行します。
+MSI の生成・導入・実機動作は別途確認してください。
+
+### DLL のビルドだけを検証する
+
+Windows x64、PowerShell 7、Git、Python 3.12 以降、Bazelisk、Visual Studio の x64 C++ ツール・ATL・Windows SDK が必要です。
+LLVM と MSYS2 は上流の `update_deps.py` が固定版を取得します。Qt、Ninja、WiX、日次辞書と同梱 LLM の準備は省きます。
+上流のビルドツールに合わせて、チェックアウト先には空白・日本語などを含まない短いパスを使ってください。
+
+このリポジトリで次を実行してください。`mozkey-1.4.0-check` は変更のない新しいチェックアウトを使います。
+
+```powershell
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-1.4.0-check
+pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-check
+```
+
+スクリプトはコミットを照合して診断パッチを適用し、`src` から次を実行します。CI とローカルで同じスクリプトを使います。
+
+```powershell
+python build_tools/update_deps.py --noqt --noninja --nowix --nondk
+bazelisk test //win32/tip:mozc_tip64 //win32/tip:tip_input_mode_manager_test --config=oss_windows --config=release_build --platforms=//:windows-x86_64 --build --nobuild_tests_only --test_output=errors --test_arg=--log_dir=.
+```
+
+DLL だけの指定では、パッチに含まれる `tip_input_mode_manager_test.cc` はコンパイルされないため、このテストも対象にしています。
+テストのログ先を明示し、初期化時に利用者の Mozkey プロファイル用フォルダーが作られることを避けます。
+依存準備・コンパイル・リンク・テストのいずれかが失敗すれば処理を中止します。パッチ適用後の失敗では変更したソースを残し、自動で元に戻しません。
+生成した DLL の登録や既存 Mozkey の置き換えは行いません。所要時間は成功時のログで確認できます。CI の45分は初回の実行上限で、ビルド時間の見積もりではありません。
 
 ### 1. ネイティブツールをビルドする
 

@@ -81,6 +81,7 @@ constexpr auto kMozkeyBooleanFields = std::to_array<std::string_view>({
 	"eaten",
 	"enabled",
 	"foreground",
+	"full_context_menu_enabled",
 	"item_selected",
 	"managed",
 	"menu",
@@ -405,6 +406,24 @@ int SelfTest()
 		return 1;
 	}
 
+	/*
+	 * Context-menu availability payload test.
+	 * Expected: preserve full-menu availability and legacy popup fields verbatim.
+	 * The result is checked through the same decoder used for captured events.
+	 */
+	auto full_menu = std::to_array(u"tip.button.right full_context_menu_enabled=1");
+	auto restricted_menu = std::to_array(u"tip.button.right full_context_menu_enabled=0");
+	auto legacy_menu = std::to_array(u"tip.button.right popup_enabled=0");
+	const bool decodes_menu =
+		matches_row(TestRecord(full_menu), "mozkey", "tip.button.right", "full_context_menu_enabled=1") &&
+		matches_row(TestRecord(restricted_menu), "mozkey", "tip.button.right", "full_context_menu_enabled=0") &&
+		matches_row(TestRecord(legacy_menu), "mozkey", "tip.button.right", "popup_enabled=0");
+
+	if (!decodes_menu) {
+		std::cerr << "Context-menu availability payload test failed.\n";
+		return 1;
+	}
+
 	auto focus_snapshot = std::to_array(
 		u"tip.focus.snapshot hr=0 document=1 top_hr=0 context=1 managed=0"
 	);
@@ -434,6 +453,7 @@ int SelfTest()
 	auto unfiltered_key = std::to_array(u"tip.keyboard.down key=65");
 	auto invalid_variant_type = std::to_array(u"tip.focus.langbar variant_type=65536");
 	auto invalid_mode = std::to_array(u"tip.langbar.update mode=6");
+	auto invalid_menu = std::to_array(u"tip.button.right full_context_menu_enabled=2");
 	auto embedded_null = std::to_array(u"tip.keyboard.down\0 context=1");
 	auto empty_details = std::to_array(u"tip.keyboard.down ");
 	auto empty_field = std::to_array(u"tip.keyboard.down context=1  open=0");
@@ -450,6 +470,7 @@ int SelfTest()
 		TestRecord(invalid_status),
 		TestRecord(invalid_variant_type),
 		TestRecord(invalid_mode),
+		TestRecord(invalid_menu),
 		TestRecord(embedded_null),
 		TestRecord(empty_details),
 		TestRecord(empty_field),

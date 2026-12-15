@@ -400,7 +400,7 @@ index 6588b849..ecd92e14 100644
  
  }  // namespace mozc::win32::tsf
 diff --git a/src/win32/tip/tip_lang_bar_menu.cc b/src/win32/tip/tip_lang_bar_menu.cc
-index f888ee74..6c9bb089 100644
+index f888ee74..a24f0fb9 100644
 --- a/src/win32/tip/tip_lang_bar_menu.cc
 +++ b/src/win32/tip/tip_lang_bar_menu.cc
 @@ -32,6 +32,7 @@
@@ -429,7 +429,7 @@ index f888ee74..6c9bb089 100644
 +  if (trace) {
 +    TraceTipDiagnostic(
 +        click == TF_LBI_CLK_LEFT ? L"tip.button.left" : L"tip.button.right",
-+        {{L"popup_enabled", context_menu_enabled_}});
++        {{L"full_context_menu_enabled", full_context_menu_enabled_}});
 +  }
    if (IsMenuButton()) {
      // ITfLangBarItem object is a button menu.

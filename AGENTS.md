@@ -63,8 +63,14 @@ Pass `Mark`, `Stop`, or `Status` to `-Action` in a second shell.
 To rebuild the diagnostic installer, use a separate Mozkey v1.4.0 checkout.
 Run `git apply --check` with the diagnostics patch,
 then follow the dependency and Bazel build steps in `README.md`.
-CI checks patch applicability against the pinned upstream commit before building
-the native helpers. It does not build the diagnostic TIP DLL or installer.
+The `Native helpers` workflow checks patch applicability before building the EXEs.
+The separate `Diagnostic TIP` workflow runs only for relevant PR changes or a
+manual dispatch. `Build-DiagnosticTip.ps1 -MozkeyRoot <clean-checkout>` verifies
+the pinned revision, applies the patch, and uses the upstream dependency script
+and Bazel configuration to compile/link the x64 TIP and run
+`//win32/tip:tip_input_mode_manager_test`. It excludes Qt, WiX, dictionary
+generation, and installer/runtime payloads. It does not install or register the
+TIP. A failed build leaves the patch applied in that disposable checkout.
 
 ## Coding Style & Naming Conventions
 
@@ -96,6 +102,7 @@ Run:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-NativeHelpers.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-DiagnosticTipBuild.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-CollectMozkeyTrace.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mozkey472Emulation.ps1
 ```
