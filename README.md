@@ -1,470 +1,49 @@
-# Mozkey #472 の検証とログの取り方
+# Mozkey の入力トラブルを記録する
 
-**ロックを解除したら、案内が出るまでキーやマウスに触れないでください。**
-[Mozkey #545](https://github.com/koyasi777/mozkey/pull/545) の修正を含む環境では、キー入力や IME を開く要求で内部コンテキストが作り直されることがあります。
-先に切り替えを試すと、解除直後の状態が変わるおそれがあります。
+Windows のロック解除後に「A」から「あ」に切り替わらない、または入力欄にカーソルがあるのに IME に「×」が出る症状を調べます。[Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 
-## 実行ファイルを準備する
+## 準備
 
-EXE はソース管理に含めません。次のどちらかで、このソースに対応する実行ファイルを用意してください。
+1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードして、新しいフォルダーにすべて展開します。
+2. 展開先で PowerShell 7 以降を開きます。ETW イベントも記録する場合は、管理者として開いてください。
 
-1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。新しいフォルダーに一式を展開し、ソースファイルも残してください。
-2. 自分でビルドする場合は、Visual Studio の x64 開発者 PowerShell 7 以降で、リポジトリのルートから次を実行します。
+## ロック解除の前後を比べる
 
-   ```powershell
-   pwsh -NoProfile -File .\Build-NativeHelpers.ps1
-   ```
-
-ビルドでは3件の EXE を一時フォルダーに生成し、新しいデコーダーの自己テストが成功してから配置します。
-ソース、ヘッダー、ビルド手順、EXE の SHA-256 を `native-build.json` に記録します。
-採取開始、CSV 変換、隔離テストの前に照合し、不一致なら再ビルドを案内して中止します。変換できない場合も `events.etl` は残します。
-採取中にソースが変わっても、`-Action Stop` で ETW を停止できます。`-SnapshotsOnly` や状態の確認には EXE は不要です。
-
-CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔離テスト専用です。
-このビルドと照合では、Windows に導入済みの Mozkey のバージョンは確認できません。
-内部状態を問い合わせるには、[v1.4.0 の診断版を別途ビルドして導入](#診断版-mozkey-を導入する)し、`-NativeTip` で確認してください。
-
-## ロック解除の前後を記録する
-
-対象アプリと PowerShell 7 を画面に並べます。対象アプリで Mozkey を選び、個人情報を含まない空の入力欄を用意してください。パスワード欄や PIN 欄は使わないでください。
-
-Windows で配布ファイルを展開し、そのフォルダーで次のコマンドを実行します。
-Mozkey のイベントも記録する場合は、管理者として PowerShell を開いてください。
+対象アプリと PowerShell を並べます。対象アプリで Mozkey を選び、個人情報を含まない空の入力欄を用意してください。パスワード欄や PIN 欄は使わないでください。
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 ```
 
-1. 「いま起きている症状は？」で `1` か `2` を入力し、Enter を押します。
-2. 画面に秒数が出たら、5秒以内に対象アプリの入力欄にカーソルを置きます。`1` を選んだ場合は IME を「A」にします。
-3. 案内が出たら `Win+L` でロックし、解除します。そのまま次の案内を待ちます。
-4. 選んだ症状に合わせて次の操作をします。10秒後に自動で保存します。
+1. 症状の番号を入力して Enter を押し、5秒以内に入力欄にカーソルを置きます。`1` を選んだ場合は IME を「A」にします。
+2. 案内が出たら `Win+L` でロックし、解除します。**解除後は次の案内が出るまで、キーやマウスに触れないでください。**
 
-| 選んだ症状 | 案内が出たらすること |
+| 選んだ症状 | 案内が出たら |
 | --- | --- |
-| 1. 「A」から「あ」に切り替わらない | 同じ欄で左 Alt+バッククォートを1回押し、「A」のままか「あ」に変わったかを確認します。 |
-| 2. 入力欄にカーソルがあるのに「×」が出る | 何も押さずに「×」が出るかを確認します。 |
+| `1` 「A」から「あ」に切り替わらない | 同じ欄で左 Alt + バッククォートを1回押し、表示を確認します。 |
+| `2` IME に「×」が出る | 何も操作せず、「×」が出るか確認します。 |
 
-IME の表示は自動で読み取れません。保存が終わったら、実際の表示をメモしてください。
-ロックしない場合と比べるには、同じコマンドの末尾に `-NoLock` を付け、同じ入力欄で試します。
+10秒後にログを自動保存します。IME の表示は自動で記録できないため、保存が終わったら、操作中の表示をメモしてください。
 
-### Mozkey の内部状態も比較する場合
+## 症状が出るまで待つ
 
-[v1.4.0 用の診断版をビルドして導入](#診断版-mozkey-を導入する)し、対象アプリを起動し直してください。
-公式の配布版と、このリポジトリの `diagnostic-tip` にある隔離テスト用 DLL は、内部状態の問い合わせに対応していません。
-
-管理者の PowerShell で次のコマンドを実行してください。操作の案内を出す前と、10秒後に内部状態を記録します。
+発生のタイミングが分からない場合は、展開先の PowerShell で次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -TipSnapshot
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Watch -SnapshotsOnly
 ```
 
-### ログの読み方
+「待機を開始しました」と表示されたら、PowerShell を開いたまま作業します。
+症状が出たら、その入力欄で **`Ctrl+Shift+F9`** を押してください。入力先の状態を保存して終了します。
+症状を記録せずに終了するには `Ctrl+Shift+F11` を押します。
 
-保存先の `timeline.csv` を開いてください。Windows の記録と、最初の入力先と同じ PID・TID の ETW イベントが時刻順に並びます。ETW が使えなかった場合は Windows 側の記録だけが残ります。
+## ログを確認する
 
-| 確認したいこと | 見る箇所 |
-| --- | --- |
-| 解除後に入力先が戻ったか | ロック前の `baseline`、解除通知後の最初の記録 `unlock`、案内前の `before` で `focus` と `menu` を比べます。入力先を確認できなくなると `target.unavailable` で比較を打ち切ります。 |
-| 「A」のときに切り替え操作が届いたか | `toggle.chord` は Windows 側で同時押しを検出した印です。Mozkey 側の `tip.keyboard.preserved` や `tip.keyboard.test_down` と照合します。 |
-| 「×」とメニューの関係 | `change` と `after` の `menu`、`owner` を見ます。メニューモードだけでは、入力できない理由は分かりません。 |
-| 内部状態が変わったか | `before` と `after` の直後にある `tip.focus.snapshot` の `document`、`context`、`managed` を比べます。順に文書、TSF コンテキスト、Mozkey 内部コンテキストの有無を示します。 |
+画面に表示された `captures\capture-*` フォルダーを開きます。
 
-**「A」の場合**
+- ロック解除前後の変化は `timeline.csv` で確認できます。
+- `Ctrl+Shift+F9` を押したときの記録は `marks-*.json` にあります。
 
-操作を案内する直前に Raw Input の受信を始め、観測が終わると解除します。同じキーボードで左 Alt を押したままバッククォート (`VK_OEM_3`) を押すと `toggle.chord`、どちらかを離すと `toggle.release` が残ります。「×」ではキーボードを監視しません。
+`events.etl` は端末内に保管し、共有しないでください。
 
-**内部状態**
-
-各 `tip.reply` が `Acknowledged` でも、対応する `tip.focus.snapshot` が1件ずつあるか確認してください。`hr` や `top_hr` が負のときは取得に失敗しています。`context=1` で `managed` が 0 から 1 に変われば、2回の記録の間に Mozkey の内部コンテキストが作られた可能性があります。
-
-Raw Input は観測中にキーボードの入力を受け取ります。ログに残すのは切り替え操作の開始と解除だけです。入力文字や端末の識別子は保存しません。
-
-Raw Input の時刻は Windows のメッセージ時刻から換算した目安です。キー配列や変換によっては同時押しを検出できません。ログの欠落だけでは、操作が届かなかったとは断定できません。
-同じウィンドウを複数の入力欄で共有するアプリでは、欄の移動を検出できない場合があります。
-
-## 症状が出た瞬間を手動で記録する
-
-### ロック前に準備する
-
-1. 配布ファイルを同じフォルダーに展開します。Windows の PowerShell 7 以降 (`pwsh`) で、
-   引用符の中をスクリプトのパスに変えて実行してください。
-
-   ```powershell
-   pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch -SnapshotsOnly
-   ```
-
-2. 「待機を開始しました」と表示されたら、PowerShell を開いたまま普段どおりに作業します。
-3. 入力切り替えなどの不具合に気づいたら、その入力欄で `Ctrl+Shift+F9` を押してください。
-   キー入力を受け取った時刻と入力先の状態を保存し、自動で終了します。
-
-ショートカットを登録できない場合は、同じキーを使うアプリを閉じてやり直してください。
-
-発生前からの Windows のイベント (ETW) も必要なら、PowerShell を「管理者として実行」で開き、
-引用符の中をスクリプトのパスに変えて次を実行します。
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch
-```
-
-待機中の Windows イベントは ETW に記録されます。症状が出たら `Ctrl+Shift+F9` で記録を止めてください。ログは自動で CSV に変換されます。
-ETW の開始に失敗しても、待機の案内が出れば症状に気づいた時刻と入力先の状態を記録できます。
-
-### 記録を止める
-
-症状の記録を付けずに待機を終えるには `Ctrl+Shift+F11` を押します。
-待機時間に上限を設ける場合は、開始コマンドに `-Minutes 20` などを付けてください。
-PC が起きている間はロック中も時間に含み、スリープと休止の時間は除きます。
-
-停止キーが効かない場合は、別の PowerShell を開きます。
-ETW を使った場合は、別の PowerShell も管理者として開いてください。
-[作業フォルダーに移動](#powershell-を開く)して次を実行します。
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Stop
-```
-
-保存先を見直すには次を実行します。
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Status
-```
-
-### 記録結果を確認する
-
-終了後、画面に出た保存先 `captures\capture-*` を開きます。
-F9 の記録は `marks-*.json` にあります。
-`Step` は `symptom-observed`、`OperatorResult` は `Observed` です。
-
-`SnapshotStatus` が `Unavailable` や `Pending` の場合も、症状に気づいて押した記録は読めます。
-対象アプリを照合する場合は、次の値を確認します。入力欄のカーソル位置は画面で確かめてください。
-
-- `ForegroundApplication` が対象アプリと一致
-- `GuiFocusQuerySucceeded` と `ForegroundStableDuringRead` がともに `true`
-
-| ファイル | 内容 |
-| --- | --- |
-| `events.csv` | ETW の変換結果。日本時間は `jst` 列 |
-| `etw-start.txt` / `etw-stop.txt` | ETW の開始 / 停止の詳細 |
-| `decoder.txt` | ETL から CSV への変換の詳細 |
-| `events.etl` | 変換前の ETW ログ。Windows プロバイダーのペイロードを含むため端末内に保管 |
-
-## Zed で IME の表示を記録する
-
-PowerShell 7 以降で次を実行します。引用符の中は展開したスクリプトのパスに変えてください。
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action WatchImeX -SnapshotsOnly
-```
-
-待機の案内が出たら、Zed の入力欄にカーソルを置きます。
-その入力欄からフォーカスを移さず、タスクバーの IME 表示を見て次のキーを押してください。
-
-| 目的 | キー | `Step` |
-| --- | --- | --- |
-| `Ｘ` が出ていない | `Ctrl+Shift+F8` | `ime-x-absent` |
-| `Ｘ` が出ている | `Ctrl+Shift+F9` | `ime-x-present` |
-| 採取を終了して保存する | `Ctrl+Shift+F11` | |
-
-F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状態を同じ `captures\capture-*` の `marks-*.json` に保存します。
-どちらの目視結果も `OperatorResult` は `Observed` です。押さなかった側は未観察です。
-`SnapshotStatus` が `Unavailable` の場合も、目視結果は残ります。
-保存先に `complete.txt` ができたら採取は完了です。
-
-左 Alt 単独の前後や、Win+L でロックする前と解除した直後を比べる場合も、同じ欄で表示に合うキーを押します。
-`GuiMenuActive` と `GuiMenuOwnerPresent` で、前景ウィンドウを所有するスレッドの Win32 メニューモードと、メニューを所有するウィンドウの有無を確認できます。
-`null` は GUI スレッドの状態を取得できなかった場合の値です。
-
-## キーとクリックの結果を手動で記録する
-
-この手順では、解除直後の内部状態は記録できません。切り替え前の状態も調べる場合は、[ロック解除の前後を記録する](#ロック解除の前後を記録する)を使ってください。
-`tip.focus.snapshot` に対応した診断 DLL を読み込んだアプリを使い、管理者の PowerShell 7 で次を実行します。
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
-```
-
-1. 空の入力欄で Mozkey を選びます。Alt+バッククォートで切り替わることを確かめ、`A` に戻して `Ctrl+Shift+F8` を押します。「診断 DLL が応答しました」が出たら、同じ欄で Win+L を押して解除します。
-2. 解除後、同じ欄で Alt＋バッククォートを1回試します。`A` のままなら `Ctrl+Shift+F9`、切り替わったら `Ctrl+Shift+F10` を押します。続けて IME ボタンを左クリック、右クリックの順に各1回試します。
-3. `Ctrl+Shift+F11` で終了します。マークと `events.csv` は画面に表示された `C:\prog\mozkey-diagnostics\captures\capture-*` に保存されます。
-
-マークの `TipSnapshotStatus` が `Acknowledged` なら、同じ PID と入力欄の TID で `TipSnapshotUtc` 直後に出る `tip.focus.snapshot` を確認します。`document`、`context`、`managed` は、取得できた文書、TSF コンテキスト、Mozkey の内部コンテキストの有無です。
-`Acknowledged` 以外のときは、内部状態を取得できたか判断できません。
-
-- キーの受信は `tip.keyboard.preserved` と `tip.keyboard.test_down` で確認します。
-- 左右クリックの受信は `tip.button.left` と `tip.button.right` で確認します。右クリックが届いた場合は `tip.button.popup_call` も照合してください。
-- `full_context_menu_enabled=0` はコンテキスト依存のメニュー項目が使えない状態です。ポップアップ全体が無効という意味ではなく、辞書・設定などの管理ツールはこの制限の対象外です。旧ログの `popup_enabled` も引き続き読み取れます。
-
-## ロック前後の動作を比較する
-
-ロック前と解除直後に同じ操作を試して比べる場合は、`Record -FocusSafe` を使います。
-Mozkey 本体の状態を調べる場合は、[診断版](#診断版-mozkey-を導入する)を入れ、管理者の PowerShell を開いてください。
-`-RequireEtw` を付けると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で記録を終了し、`etw-start.txt` に結果を残します。
-入力先の状態だけを記録する場合は `-RequireEtw` の代わりに `-SnapshotsOnly` を指定してください。
-[作業フォルダーに移動](#powershell-を開く)してから実行します。
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -RequireEtw -Minutes 20
-```
-
-v1.2.0 では、キーボードフォーカスがない場合の右クリックメニューの処理が変更されています。
-[Mozkey v1.2.0 のリリースノート](https://github.com/koyasi777/mozkey/releases/tag/v1.2.0)
-
-### 同じ入力欄で4項目を確認する
-
-普段症状が出るアプリの空欄で Mozkey を選びます。パスワード、URL、メールアドレス、数値専用の欄は避けます。
-IME ボタンはタスクバーの `A` または `あ` です。
-
-| 操作 | 従来の症状 |
-| --- | --- |
-| 左 `Alt` とバッククォートを押す。US 配列では `1` の左のキーを `Shift` なしで押す | `A` のまま |
-| IME ボタンを左クリック | `A` のまま |
-| IME ボタンにポインターを置き、クリックせず数秒待つ | ツールチップが出る |
-| IME ボタンを右クリック | メニューが開かない |
-
-1. ロック前に4項目を試し、切り替え前後の `A` と `あ`、ツールチップとメニューの有無を紙や別端末に控えます。
-   切り替えを試す前とロック前は `A` に戻し、メニューは `Esc` で閉じます。
-2. 同じ欄で `Ctrl+Shift+F8` を押します。`Windows+L` でロックし、解除時刻を控えます。
-3. 解除直後は PowerShell に切り替えず、元の欄にカーソルがあることを確かめて同じ4項目を試します。
-   Alt+バッククォートで `あ` になったら、同じ欄でもう一度押して `A` に戻してから左クリックします。
-   `A` に戻せなければ左クリックは未確認です。メニューは `Esc` で閉じます。
-4. 元の欄にカーソルを置いたまま、結果に合うキーを押してください。
-
-| 比較結果 | キー | `Step` / `OperatorResult` |
-| --- | --- | --- |
-| ロック前の状態 | `Ctrl+Shift+F8` | `baseline-after` / `Observed` |
-| 4項目とも表の症状と一致 | `Ctrl+Shift+F9` | `unlock-symptom` / `SymptomConfirmed` |
-| 4項目をすべて試し、1つ以上が違う | `Ctrl+Shift+F10` | `unlock-no-symptom` / `SymptomNotObserved` |
-| 試せない項目がある、または別の欄に移った | 判定を保留し、確認した項目を控える | |
-
-Windows の設定に応じて、記録時に確認音が鳴ります。IME の選び直し、再ロック、アプリの再起動は記録後に試してください。
-必要に応じて、新しいメモ帳の空欄でも4項目を試して結果を控えます。元の欄に戻ると、フォーカスの移動だけで復帰したかを確認できます。
-比較を終えたら [記録を止めてください](#記録を止める)。
-
-### ほかの記録方法
-
-PowerShell に切り替えられる場合に使います。
-
-| 用途 | 引数 |
-| --- | --- |
-| 質問に答えながら記録 | `-Action Guided` |
-| 記録中に操作時刻を指定してマークを付ける | `-Action Mark` と `-ObservedAt` |
-| 現在の入力先の状態だけを保存 | `-Action Snapshot` |
-
-### PowerShell を開く
-
-相対パスのコマンドを使う場合は、PowerShell 7 以降を開き、引用符の中をファイルの展開先に変えて実行します。
-
-```powershell
-Set-Location -LiteralPath 'C:\path\to\mozkey-diagnostics'
-```
-
-## 隔離テストを実行する
-
-1. x64 版 Windows に日本語キーボードと Mozkey を用意し、サインイン中のユーザーが Mozkey を選べることを確かめます。
-2. [作業フォルダー](#powershell-を開く)から、64 ビット版 PowerShell で次を実行します。管理者権限は不要です。
-
-   ```powershell
-   pwsh -NoProfile -ExecutionPolicy Bypass -File .\Invoke-Mozkey472Emulation.ps1
-   ```
-
-付属の v1.1.0 系の x64 診断用 DLL を別プロセスで読み込み、元の入力コンテキストへの復帰を模擬します。
-自動で終了するまでキーボードやマウスの操作を控えてください。
-
-Alt+バッククォートと左クリックによる切り替え、ツールチップの文言、右クリック時の `TrackPopupMenu` への到達を測ります。
-実際に表示されるかは[ロック解除後の操作](#同じ入力欄で4項目を確認する)で確かめてください。
-
-| 画面の結果 | 読み方 |
-| --- | --- |
-| 想定した隔離動作を確認しました | フォーカスが最初からあると両操作で切り替わった。復帰を模擬するとどちらも切り替わらず、ツールチップの文言を取得し、メニュー API に到達した |
-| 測定結果が想定した隔離動作と異なりました | 測定できた。違った値は `summary.txt` で確認 |
-| 判定に必要な隔離ログを取得できませんでした | 準備・測定に失敗したか、対照が切り替わらず比較できなかった。画面の案内と、保存先が出た場合は詳細ログを確認 |
-
-結果は `captures\emulation-*` の `summary.txt` です。
-測定値は `*.stdout.txt`、エラーの詳細は `*.stderr.txt` で確認できます。
-
-## 診断版 Mozkey を導入する
-
-対象は [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
-
-v1.4.0 で追加された入力開始・再開時のインジケーター処理を残して、診断ログを追加しています。
-`Native helpers` CI は下記コミットへのパッチ適用可否を検証します。
-`Diagnostic TIP` CI は診断パッチとビルド手順に関係する PR の変更時、または手動で、x64 DLL のコンパイル・リンクとパッチ内で変更した既存テストを実行します。
-MSI の生成・導入・実機動作は別途確認してください。
-
-### DLL のビルドだけを検証する
-
-Windows x64、PowerShell 7、Git、Python 3.12 以降、Bazelisk、Visual Studio の x64 C++ ツール・ATL・Windows SDK が必要です。
-LLVM と MSYS2 は上流の `update_deps.py` が固定版を取得します。Qt、Ninja、WiX、日次辞書と同梱 LLM の準備は省きます。
-上流のビルドツールに合わせて、チェックアウト先には空白・日本語などを含まない短いパスを使ってください。
-
-このリポジトリで次を実行してください。`mozkey-1.4.0-check` は変更のない新しいチェックアウトを使います。
-
-```powershell
-git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-1.4.0-check
-pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-check
-```
-
-スクリプトはコミットを照合して診断パッチを適用し、`src` から次を実行します。CI とローカルで同じスクリプトを使います。
-
-```powershell
-python build_tools/update_deps.py --noqt --noninja --nowix --nondk
-bazelisk test //win32/tip:mozc_tip64 //win32/tip:tip_input_mode_manager_test --config=oss_windows --config=release_build --platforms=//:windows-x86_64 --build --nobuild_tests_only --test_output=errors --test_arg=--log_dir=.
-```
-
-DLL だけの指定では、パッチに含まれる `tip_input_mode_manager_test.cc` はコンパイルされないため、このテストも対象にしています。
-テストのログ先を明示し、初期化時に利用者の Mozkey プロファイル用フォルダーが作られることを避けます。
-依存準備・コンパイル・リンク・テストのいずれかが失敗すれば処理を中止します。パッチ適用後の失敗では変更したソースを残し、自動で元に戻しません。
-生成した DLL の登録や既存 Mozkey の置き換えは行いません。所要時間は成功時のログで確認できます。CI の45分は初回の実行上限で、ビルド時間の見積もりではありません。
-
-### 1. ネイティブツールをビルドする
-
-Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリのルートから実行してください。以降は同じ画面で作業し、エラーが出たらそこで止めてください。
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-$bundle = $PWD.Path
-.\Build-NativeHelpers.ps1
-```
-
-### 2. 診断パッチを適用する
-
-[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md) の準備を済ませてください。次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
-
-```powershell
-Set-Location ..
-git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.4.0-diag
-Set-Location mozkey-1.4.0-diag
-if ((git rev-parse HEAD) -ne '1e1e7e4d25a30110789b045b2261482610417873') { throw 'v1.4.0 のソースを確認してください。' }
-$patch = Join-Path $bundle 'Mozkey-v1.4.0-diagnostics.patch'
-git apply --check $patch
-git apply $patch
-```
-
-### 3. x64 用のインストーラーをビルドする
-
-Qt のライセンスは画面で確認してください。
-
-```powershell
-$env:PYTHONUTF8 = '1'
-$env:PYTHONIOENCODING = 'utf-8'
-$env:ANDROID_NDK_HOME = ''
-Set-Location src
-python build_tools/update_deps.py
-dotnet tool run wix --version
-Push-Location ..
-try {
-    .\tools\dictionary\prepare_daily_dictionary.ps1
-    python tools/zenz_runtime/runtime_lock.py check
-} finally {
-    Pop-Location
-}
-python build_tools/build_qt.py --release --target_arch=x64
-bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64
-```
-
-### 4. ロックせずに動作を確認する
-
-1. ビルド先の `src\bazel-bin\win32\installer\Mozc64.msi` で診断版を導入します。
-2. メモ帳を起動し直し、空の文書で Mozkey を選びます。
-3. このリポジトリのルートで、管理者の PowerShell から次を実行します。
-
-   ```powershell
-   pwsh -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1 -NativeTip
-   ```
-
-4. 秒数が表示されたら10秒以内にメモ帳に戻り、操作せずに待ってください。テストは「×」の手順で2回問い合わせ、応答と ETW の記録を確認します。「×」が出なくても検証できます。
-
-## ETW ログを照合する
-
-### 時刻を合わせる
-
-`events.csv` の `jst` 列と、`marks-*.json` または `snapshot-*.json` の以下の時刻を照合します。
-
-| フィールド | 時刻 (JST) |
-| --- | --- |
-| `MarkerJst` | 結果を保存する操作の時刻。ショートカットではキー入力を受け取った時刻 |
-| `SnapshotJst` | 前面のアプリの状態を調べ始めた時刻 |
-| `OperationJst` | `-ObservedAt` で指定した操作時刻。指定しなければ空欄 |
-
-### ロック解除後に Mozkey の入力先が戻ったかを比較する
-
-`events.csv` の `pid` を記録時の `ForegroundProcessId` と照合し、解除直後の行を、症状が出た回と正常な回で比較します。
-正常時の比較には解除直後に左 Alt+バッククォートで `A` から `あ` に切り替わった回を使います。
-
-| Mozkey のイベント | 確認する値 |
-| --- | --- |
-| `tip.focus.thread_return` | `hr` と `document`。スレッドにフォーカスが戻った時点で入力先を取得できたか |
-| `tip.focus.document` / `tip.focus.document_top` | `document` と `context`。その後の通知で入力先と入力コンテキストを取得できたか |
-| `tip.keyboard.preserved` / `tip.keyboard.test_down` | 切り替えキーが Mozkey まで届いたか |
-
-症状が出た回で `document=0` のあとに入力先を取得できた記録がなければ、フォーカス復帰処理を確認します。
-イベントが見当たらない場合は、下の手順で診断版の動作と記録の欠落を確認してください。
-
-### キーやクリックの受信を確かめる
-
-Windows のイベントとツールチップは Windows 側の観測です。
-Mozkey の受信は診断版の受信イベントで確認します。`mozkey_enable=0` は ETW が設定を受理したことを示します。
-
-受信イベントが見当たらない場合は次の項目を確認してください。
-
-1. 対象アプリで診断版が動き、正常時に同じ操作の受信が記録されたか。
-2. `events.csv` の `jst` 列で見て、操作した時間帯の行が残っているか。
-3. `etw-start.txt` のプロバイダー開始結果と、`etw-stop.txt`・`decoder.txt` の欠落件数や読み取り結果に問題がないか。
-
-ETL は 16 MB の循環形式です。古いイベントを上書きしても欠落件数が0の場合があります。
-これらを確認できない場合は、配送の有無を判定できません。
-
-| 観測 | 次に確認する箇所 |
-| --- | --- |
-| 診断版が対象プロセスでキーを受信 | 入力コンテキスト、キー処理の結果、IME の開閉 |
-| Windows のメニュー要求と Mozkey の右クリック受信がある | メニューを開く条件、所有ウィンドウ、ポップアップの結果 |
-| Windows の要求があり、Mozkey の受信が見当たらない | 対象アプリでの診断版の動作、正常時の受信、TSF のイベント配送 |
-| 元の入力欄だけで失敗 | 元のアプリの TSF 入力コンテキストや変換クライアント |
-| 新しいメモ帳でも失敗 | Windows セッションで共有する TSF や IME プロファイル |
-
-### イベント名の目安
-
-| イベント | 読み方 |
-| --- | --- |
-| `tip.lifecycle.activated` | 対象プロセスで診断版の入力サービスが有効になった |
-| `tip.keyboard.preserved` | Mozkey の予約キー処理に到達 |
-| `tip.keyboard.test_down` / `tip.keyboard.down` | キーの事前判定と処理。結果は `*_result` の `eaten` と `open` |
-| `tip.button.left` / `tip.button.right` | Mozkey の IME ボタンが左 / 右クリックを受信 |
-| `tip.button.popup_call` | v1.4.0 用診断版では `owner=0` の場合、所有ウィンドウを取得できず、メニュー API の呼び出しを見送った |
-| `tip.button.popup_return` | `item_selected=0` はキャンセルや表示失敗でも返る |
-| `tip.mode.focus` / `tip.mode.context` / `tip.mode.edit_request` / `tip.mode.edit_session` | 左クリック後の入力先取得、編集要求、編集処理 |
-| `windows-tsf-ui` の 213～215 | Windows のメニュー要求、選択、キャンセル |
-
-記録するキーは IME の切り替え候補に限ります。Alt 修飾が落ち、バッククォートだけが届いた場合はキーの行が出ません。
-`open` と `A`・`あ` は IME の開閉です。かな入力とローマ字入力の切り替えは別に確かめてください。
-
-`tip.mode.left_click_result` の `scheduled=1` には、入力先の文書がなく処理不要と判断した場合も含まれます。
-`tip.mode.focus` の `document` と、編集要求・編集処理の結果を照合してください。
-
-### 記録するデータ
-
-診断版はセキュアモードや、TSF が返すプライベート、パスワード、PIN の入力スコープに応じてイベントを抑えます。
-入力スコープはフォーカス移動後に更新されます。入力した文字列、ウィンドウのタイトル、選んだメニュー項目は記録しません。
-Windows プロバイダーから CSV に出すのはメタデータのみです。
-
-## 隔離テストの実行ファイルを再ビルドする
-
-Visual Studio の x64 開発者 PowerShell 7 以降で、このリポジトリのルートから実行します。
-
-```powershell
-pwsh -NoProfile -File .\Build-NativeHelpers.ps1
-```
-
-デコーダーと ETW コントローラーも同時にビルドします。検証情報を更新するため、個別に `cl` を実行した場合も、この手順で再ビルドしてください。
-診断版 Mozkey の再ビルドは[開発手順](AGENTS.md#build-test-and-development-commands)を参照してください。
-
-## 参照
-
-隔離テストの元は `focus_control.cc` と `fix/windows-tsf-context-initialization` の回帰テストです。
-ブランチ側のテストは `src/win32/tip/tsf_context_initialization_smoke.cc` にあります。
-復帰を模擬した3ケース (キー、左クリック、Windows が変換した切り替えキー) は、修正前に失敗し、修正後に成功しました。
-
-- [Mozkey Issue #472](https://github.com/koyasi777/mozkey/issues/472)
-- [付属の隔離テスト用 DLL の v1.1.0 診断パッチ](https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/e794d44ad22659eb7281ab516ef62f015c4f9b5d658e3feb2fd558d8b3a04b17/Mozkey-v1.1.0-diagnostics.patch)
+[ログの読み方・その他の記録方法・診断版のビルド手順](https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md)
