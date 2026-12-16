@@ -17,17 +17,54 @@ public sealed class Mozkey472Toggle : IDisposable
     private static readonly uint DeviceSize = (uint)Marshal.SizeOf<Device>();
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf<Header>();
     private static readonly uint PacketSize = (uint)Marshal.SizeOf<Packet>();
+    private readonly Operation operation = new Operation();
     private IntPtr window;
+
+    public sealed class Operation
+    {
+        private const int KeyLimit = 2;
+        private readonly HashSet<(ushort Key, ushort Scan, ushort Flags)> distinctPresses =
+            new HashSet<(ushort, ushort, ushort)>();
+        private int presses;
+        private int releases;
+
+        public bool Complete
+        {
+            get;
+            private set;
+        }
+
+        public Transition? Accept(ushort virtualKey, ushort scanCode, ushort flags, DateTime utc)
+        {
+            const ushort keyBreak = 0x01;
+            if (Complete)
+            {
+                return null;
+            }
+            bool down = (flags & keyBreak) == 0;
+            if (down)
+            {
+                // A repeated make is still part of this operation.
+                distinctPresses.Add((virtualKey, scanCode, flags));
+                if (releases > 0 || distinctPresses.Count > KeyLimit)
+                {
+                    Complete = true;
+                    return null;
+                }
+                presses++;
+            }
+            else
+            {
+                // Two remapped keys may report identical make packets.
+                releases++;
+                Complete = releases >= Math.Min(presses, KeyLimit);
+            }
+            return new Transition(down, virtualKey, scanCode, flags, utc);
+        }
+    }
 
     public sealed class Transition
     {
-        private const ushort MenuKey = 0x12;
-        private const ushort LeftAlt = 0xa4;
-        private const ushort RightAlt = 0xa5;
-        private const ushort Oem3 = 0xc0;
-        private const ushort LeftAltScan = 0x38;
-        private const ushort BackquoteScan = 0x29;
-
         public string Name
         {
             get;
@@ -43,36 +80,21 @@ public sealed class Mozkey472Toggle : IDisposable
             get;
         }
 
-        private Transition(bool down, ushort virtualKey, ushort scanCode, DateTime utc)
+        internal Transition(bool down, ushort virtualKey, ushort scanCode, ushort flags, DateTime utc)
         {
             Name = down ? "toggle.down" : "toggle.up";
-            Details = $"vk=0x{virtualKey:X2} scan=0x{scanCode:X2}";
+            Details = $"vk=0x{virtualKey:X2} scan=0x{scanCode:X2} flags=0x{flags:X2}";
             Utc = utc;
-        }
-
-        public static Transition? FromRawKeyboard(ushort virtualKey, ushort scanCode, ushort flags, DateTime utc)
-        {
-            const ushort keyBreak = 0x01;
-            const ushort e0OrE1 = 0x02 | 0x04;
-            const ushort overrun = 0xff;
-            bool invalidPacket = virtualKey >= 0xff || scanCode == overrun;
-            if (invalidPacket || (flags & e0OrE1) != 0 || virtualKey == RightAlt)
-            {
-                return null;
-            }
-
-            // Either code can differ after remapping. Never infer the other one.
-            bool matchesKey = virtualKey == MenuKey || virtualKey == LeftAlt || virtualKey == Oem3;
-            bool matchesScan = scanCode == LeftAltScan || scanCode == BackquoteScan;
-            return matchesKey || matchesScan
-                ? new Transition((flags & keyBreak) == 0, virtualKey, scanCode, utc)
-                : null;
         }
     }
 
-    // Register on the collector thread. Never take over another window's keyboard input.
-    public Mozkey472Toggle()
+    // Do not queue keystrokes while the collector prepares the instruction.
+    public void Start()
     {
+        if (window != IntPtr.Zero || operation.Complete)
+        {
+            throw new InvalidOperationException("この操作の記録は開始済みです。");
+        }
         CheckRegistration();
         window = Native.CreateWindowExW(0, "STATIC", null, 0, 0, 0, 0, 0,
             new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
@@ -85,6 +107,7 @@ public sealed class Mozkey472Toggle : IDisposable
         {
             var error = Failure("RegisterRawInputDevices");
             Native.DestroyWindow(window);
+            window = IntPtr.Zero;
             throw error;
         }
     }
@@ -118,6 +141,10 @@ public sealed class Mozkey472Toggle : IDisposable
     // A bounded batch leaves time to verify focus and respond to Stop.
     public IReadOnlyList<Transition> Read()
     {
+        if (operation.Complete)
+        {
+            return Array.Empty<Transition>();
+        }
         if (window == IntPtr.Zero)
         {
             throw new ObjectDisposedException(nameof(Mozkey472Toggle));
@@ -139,10 +166,15 @@ public sealed class Mozkey472Toggle : IDisposable
             }
             // MSG.time is a wrapping boot-relative millisecond counter.
             DateTime received = utc.AddMilliseconds(unchecked((int)(msg.Time - now)));
-            Transition? edge = Transition.FromRawKeyboard(packet.Key, packet.Scan, packet.Flags, received);
+            Transition? edge = operation.Accept(packet.Key, packet.Scan, packet.Flags, received);
             if (edge != null)
             {
                 edges.Add(edge);
+            }
+            if (operation.Complete)
+            {
+                Dispose();
+                break;
             }
         }
         return edges;

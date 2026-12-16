@@ -377,6 +377,7 @@ try {
       function New-ToggleListener {
         if ($choice -ne '1') { throw 'The X path must never subscribe to keyboard input.' }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Start {}
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $clock.Closed = $true }
         return $listener
@@ -488,6 +489,7 @@ try {
     function New-ToggleListener {
       if ($clock.Ms -lt 6250) { throw 'Subscribed before the original field returned.' }
       $listener = [pscustomobject]@{}
+      $listener | Add-Member ScriptMethod Start {}
       $listener | Add-Member ScriptMethod Read {}
       $listener | Add-Member ScriptMethod Dispose {}
       return $listener
@@ -572,8 +574,9 @@ try {
         return $replies.Dequeue()
       }
       function New-ToggleListener {
-        $calls.Add('listen')
+        $calls.Add('prepare')
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Start { $calls.Add('listen') }
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
         return $listener
@@ -583,7 +586,7 @@ try {
         if ($_ -is [Management.Automation.WarningRecord]) { $_.Message }
       })
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'win32.csv'))
-      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,listen,prompt,disposed,tip' } else { 'tip' }
+      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,prepare,prompt,listen,disposed,tip' } else { 'tip' }
       $expectedRows = if ($responses.ContainsKey('After')) { 'baseline,before,tip.reply,after,tip.reply' } else { 'baseline,before,tip.reply' }
       Assert-True (($calls -join ',') -eq $expectedCalls) "Wrong prompt or request order: $calls"
       Assert-True (($rows.event -join ',') -eq $expectedRows) "Lost a boundary or response: $($rows.event)"
@@ -597,66 +600,119 @@ try {
     }
   }
 
-  # Both right Alt representations and invalid packets can share a target code.
-  Invoke-TestCase 'reject unrelated, extended and invalid keyboard packets before export' {
+  # The codes are evidence. A right Alt or an unexpected extended key may be
+  # exactly what Windows reported for the operator's left Alt and backquote.
+  Invoke-TestCase 'retain both unexpected codes and the raw prefix on a single release' {
     $utc = [DateTime]::UtcNow
     foreach ($packet in @(
-      @(0x41, 0x1e, 0), @(0x12, 0x38, 2), @(0xa5, 0x38, 0), @(0xc0, 0x29, 4),
-      @(0xff, 0x29, 0), @(0x12, 0xff, 0)
+      @(0xa5, 0x38, 3, 'vk=0xA5 scan=0x38 flags=0x03'),
+      @(0x19, 0x1a, 5, 'vk=0x19 scan=0x1A flags=0x05'),
+      @(0xa4, 0x00, 1, 'vk=0xA4 scan=0x00 flags=0x01')
     )) {
-      $sample = [Mozkey472Toggle+Transition]::FromRawKeyboard($packet[0], $packet[1], $packet[2], $utc)
-      Assert-True ($null -eq $sample) "Unexpected key in the diagnostic log: $packet"
+      $sample = [Mozkey472Toggle+Operation]::new().Accept($packet[0], $packet[1], $packet[2], $utc)
+      Assert-True ($sample -and $sample.Name -eq 'toggle.up' -and $sample.Utc -eq $utc) "Lost release: $packet"
+      Assert-True ($sample.Details -ceq $packet[3]) "Changed the reported packet: $packet"
     }
   }
 
-  # A release can arrive without a matching press or a usable scan code.
-  Invoke-TestCase 'a virtual key alone identifies a left Alt release' {
+  # Identical make packets could be a repeat or two remapped keys. Preserve
+  # both releases even if the codes change again on the way up.
+  Invoke-TestCase 'two keys mapped to the same codes can produce two releases' {
+    $operation = [Mozkey472Toggle+Operation]::new()
     $utc = [DateTime]::UtcNow
-    $sample = [Mozkey472Toggle+Transition]::FromRawKeyboard(0xa4, 0, 1, $utc)
-    Assert-True ($sample -and $sample.Name -eq 'toggle.up' -and $sample.Utc -eq $utc) 'Lost the release or its timestamp.'
-    Assert-True ($sample.Details -ceq 'vk=0xA4 scan=0x00') 'Reconstructed a missing scan code.'
+    $edges = @(
+      $operation.Accept(0x19, 0x1a, 0, $utc)
+      $operation.Accept(0x19, 0x1a, 0, $utc)
+      $operation.Accept(0x19, 0x1a, 1, $utc)
+      $operation.Accept(0x12, 0x38, 1, $utc)
+    )
+    Assert-True ($null -ne $edges[-1]) 'Lost the second release.'
+    Assert-True (($edges.Name -join ',') -eq 'toggle.down,toggle.down,toggle.up,toggle.up') 'Wrong transition order.'
+    Assert-True ($edges[-1].Details -ceq 'vk=0x12 scan=0x38 flags=0x01') 'Reconstructed the release from the press.'
+    Assert-True $operation.Complete 'Still waiting after two releases.'
   }
 
-  # A single physical key can arrive under another virtual key. Keep both values
-  # through CSV export without inferring a chord.
-  Invoke-TestCase 'a lone remapped key survives between the two samples' {
-    $clock = @{ Ticks = [uint64]0 }
-    function Get-ActiveTime { $clock.Ticks += [TimeSpan]::FromMilliseconds(250).Ticks; $clock.Ticks }
-    function Start-Sleep {}
-    function Get-InputState { New-InputState }
-    function New-ToggleListener {
-      $listener = [pscustomobject]@{ Sent = $false }
-      $listener | Add-Member ScriptMethod Read {
-        if ($this.Sent) { return }
-        $this.Sent = $true
-        [Mozkey472Toggle+Transition]::FromRawKeyboard(0x19, 0x29, 0, [DateTime]::UtcNow)
+  # Once a key is released, the next press belongs to another operation.
+  # Also bound the sample when a release never arrives.
+  foreach ($sequence in @(
+    @{ Name = 'single key'; Down = 1; Up = 1 },
+    @{ Name = 'one key still held'; Down = 2; Up = 1 },
+    @{ Name = 'two keys still held'; Down = 2; Up = 0 }
+  )) {
+    Invoke-TestCase "ignore later input: $($sequence.Name)" {
+      $operation = [Mozkey472Toggle+Operation]::new()
+      $utc = [DateTime]::UtcNow
+      $first = $operation.Accept(0x12, 0x38, 0, $utc)
+      Assert-True ($first.Details -ceq 'vk=0x12 scan=0x38 flags=0x00') 'Lost the normal first press.'
+      if ($sequence.Down -eq 2) {
+        $second = $operation.Accept(0xc0, 0x29, 0, $utc)
+        Assert-True ($second.Details -ceq 'vk=0xC0 scan=0x29 flags=0x00') 'Lost the normal second press.'
       }
-      $listener | Add-Member ScriptMethod Dispose {}
-      return $listener
+      if ($sequence.Up) {
+        Assert-True ($operation.Accept(0x12, 0x38, 1, $utc).Name -eq 'toggle.up') 'Lost the first release.'
+      }
+      # Repress the released key so the two-key limit cannot hide a missing stop.
+      $next = if ($sequence.Up) { 0x12, 0x38 } else { 0x41, 0x1e }
+      Assert-True ($null -eq $operation.Accept($next[0], $next[1], 0, $utc)) 'Leaked the next press.'
+      Assert-True ($operation.Complete -and $null -eq $operation.Accept($next[0], $next[1], 1, $utc)) 'Leaked the next release.'
     }
-    [void](& $invokeCollector -Symptom A -NoLock 3>$null)
-    $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
-    Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.down,after') 'Expected just one key between the samples.'
-    Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x29') 'Lost the actual codes or exposed extra fields.'
+  }
+
+  # Only the first operation belongs to the requested comparison. A late read
+  # must never add a key after the ten-second observation period.
+  foreach ($when in 'during','timeout') {
+    Invoke-TestCase "an unexpected key arrives during capture or at the deadline: $when" {
+      $clock = @{ Ms = 0 }
+      function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+      function Start-Sleep($Milliseconds) { $clock.Ms += $Milliseconds }
+      function Get-InputState { New-InputState }
+      function New-ToggleListener {
+        $listener = [pscustomobject]@{ Sent = $false }
+        $listener | Add-Member ScriptMethod Start {}
+        $listener | Add-Member ScriptMethod Read {
+          if ($this.Sent) { return }
+          $this.Sent = $true
+          if ($when -eq 'timeout') { $clock.Ms += 10000 }
+          [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
+        }
+        $listener | Add-Member ScriptMethod Dispose {}
+        return $listener
+      }
+      [void](& $invokeCollector -Symptom A -NoLock 3>$null)
+      foreach ($file in 'win32.csv', 'timeline.csv') {
+        $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
+        if ($when -eq 'during') {
+          Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.down,after') "Lost the remapped key in $file."
+          Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00') "Unexpected key metadata in $file."
+        } else {
+          Assert-True (($rows.event -join ',') -eq 'baseline,before,after') "Kept late input or lost a boundary in $file."
+        }
+      }
+    }
   }
 
   # A pending batch belongs in neither CSV if focus changes or the operator stops.
-  foreach ($when in 'register','read','stop') {
+  foreach ($when in 'prepare','register','read','stop') {
     Invoke-TestCase "discard pending input on target loss or stop: $when" {
       $state = @{ Focus = 91; Closed = $false; Ticks = [uint64]0 }
       function Get-ActiveTime { $state.Ticks += [TimeSpan]::FromMilliseconds(250).Ticks; $state.Ticks }
       function Start-Sleep {}
       function Get-InputState { New-InputState -Focus $state.Focus }
       function New-ToggleListener {
-        if ($when -eq 'register') { $state.Focus = 92 }
+        if ($when -eq 'prepare') { $state.Focus = 92 }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Start {
+          if ($when -eq 'prepare') { throw 'Started recording in the wrong field.' }
+          if ($when -eq 'register') { $state.Focus = 92 }
+        }
         $listener | Add-Member ScriptMethod Read {
+          if ($when -eq 'register') { throw 'Read data from the wrong field.' }
           if ($when -eq 'stop') {
             [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
           } else {
             $state.Focus = 92
           }
-          [pscustomobject]@{ Name = 'toggle.down'; Utc = [DateTime]::UtcNow; Details = 'vk=0x19 scan=0x29' }
+          [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
         }
         $listener | Add-Member ScriptMethod Dispose { $state.Closed = $true }
         return $listener
@@ -673,7 +729,7 @@ try {
           Assert-True ($rows[-1].details -match 'reason=FocusWindowChanged') 'Lost the reason for aborting the comparison.'
         }
       }
-      if ($when -eq 'register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
+      if ($when -eq 'prepare') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }
   }
 

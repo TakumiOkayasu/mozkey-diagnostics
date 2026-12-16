@@ -627,7 +627,7 @@ function Read-DiagnosisChoice {
   if ([Console]::IsInputRedirected) { throw '症状を選ぶには、キー入力できる PowerShell で実行してください。' }
   Write-Information @'
 いま起きている症状は？
-  1  IME が「A」から「あ」に切り替わらない
+  1  IME が「A」から「あ」に切り替わらない (案内後の1操作分のキーコードを記録)
   2  入力欄にカーソルがあるのに、IME に「×」が出る
   Q  終了
 
@@ -753,7 +753,8 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
       $ready = Get-InputState
       if (Get-InputTargetMismatch $Target $ready) { return $ready }
       if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
-      Write-Information '同じ入力欄で左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
+      Write-Information '次の1操作のキーコードを記録します。左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
+      $listener.Start()
     } else {
       Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
     }
@@ -774,18 +775,19 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
         $previous.KeyboardLayout -ne $current.KeyboardLayout -or $previous.CaretPresent -ne $current.CaretPresent) {
       Add-InputSample $Rows 'change' $current
     }
+    if ((Get-ActiveTime) -ge $end) { return $current }
     if ($Listener) {
       $edges = $Listener.Read()
       if ($edges) {
         $verified = Get-InputState
         if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
         if (Get-InputTargetMismatch $Target $verified) { return $verified }
+        if ((Get-ActiveTime) -ge $end) { return $verified }
         foreach ($edge in $edges) {
           Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $edge.Details
         }
       }
     }
-    if ((Get-ActiveTime) -ge $end) { return $current }
     $previous = $current
     Start-Sleep -Milliseconds 20
   }

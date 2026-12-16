@@ -21,7 +21,7 @@ $cases = @(
   @{ Name = 'one unregister call rejected'; Mode = 3; Warning = '解除.*Windows エラー 5'; Parked = $false; RejectUnregister = $true }
   @{ Name = 'post and ETW stop both rejected'; Mode = 4; Warning = 'Windows エラー 1816'; Parked = $true; RejectEtw = $true }
   @{ Name = 'startup registration and rollback rejected'; Mode = 5; RejectStartup = $true }
-  @{ Name = 'preserve both codes even when only one matches'; Mode = 6; Input = 'A' }
+  @{ Name = 'record one operation when neither code matches'; Mode = 6; Input = 'A' }
   @{ Name = 'an existing keyboard registration is not replaced'; Mode = 7; Input = 'A'; Failure = '登録済み'; RegistrationCalls = 0 }
   @{ Name = 'a read failure releases Raw Input'; Mode = 8; Input = 'A'; Failure = 'GetRawInputData'; RegistrationCalls = 2 }
   @{ Name = 'the focused TIP acknowledges only the first request'; Mode = 9; Input = 'X' }
@@ -204,19 +204,14 @@ function Invoke-InputCase($Case, $Bundle) {
     return
   }
 
-  # Check the complete log, including repeats and single keys from different devices.
-  # Only packets 6 through 15 are candidates. Neither code may be reconstructed.
+  # Check the complete operation. The ordinary shortcut that follows it
+  # must be excluded even if both operations arrive in a single read.
   $expected = @(
-    'toggle.down vk=0x12 scan=0x38'
-    'toggle.down vk=0xC0 scan=0x29'
-    'toggle.down vk=0xC0 scan=0x29'
-    'toggle.up vk=0xC0 scan=0x29'
-    'toggle.up vk=0x12 scan=0x38'
-    'toggle.down vk=0x19 scan=0x29'
-    'toggle.up vk=0x19 scan=0x29'
-    'toggle.down vk=0x00 scan=0x38'
-    'toggle.down vk=0xC0 scan=0x1A'
-    'toggle.down vk=0xA4 scan=0x00'
+    'toggle.down vk=0x5B scan=0x5B flags=0x02'
+    'toggle.down vk=0x19 scan=0x1A flags=0x00'
+    'toggle.down vk=0x19 scan=0x1A flags=0x00'
+    'toggle.up vk=0x19 scan=0x1A flags=0x01'
+    'toggle.up vk=0x5B scan=0x5B flags=0x03'
   )
   $boundaries = $rows.event -notlike 'toggle.*'
   Assert-True (($boundaries -join ',') -eq 'baseline,before,after') 'Unexpected input boundaries.'
@@ -226,10 +221,10 @@ function Invoke-InputCase($Case, $Bundle) {
     "$($key.event) $($key.details)"
   }
   Assert-True (($actual -join ',') -ceq ($expected -join ',')) "Unexpected Raw Input events: $actual"
-  # Packet 6 can be in a separate batch with its own clock reference.
-  $times = $keys[1..9] | ForEach-Object { [DateTimeOffset]::Parse($_.utc).ToUnixTimeMilliseconds() }
+  # Packet 1 can be in a separate batch with its own clock reference.
+  $times = $keys[1..4] | ForEach-Object { [DateTimeOffset]::Parse($_.utc).ToUnixTimeMilliseconds() }
   $offsets = $times | ForEach-Object { $_ - $times[0] }
-  Assert-True (($offsets -join ',') -eq '0,1,2,3,4,5,6,7,8') "Wrong message timing in milliseconds: $offsets."
+  Assert-True (($offsets -join ',') -eq '0,1,2,3') "Wrong message timing in milliseconds: $offsets."
 }
 
 if ($PSCmdlet.ParameterSetName -eq 'Case') {
