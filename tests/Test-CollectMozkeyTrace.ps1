@@ -426,6 +426,7 @@ try {
 
   # A reused HWND is insufficient if its owner, thread or GUI state changed.
   Invoke-TestCase 'invalid or replaced targets suppress both sampling and the toggle prompt' {
+    function Start-Sleep {}
     function Read-DiagnosisChoice { '1' }
     function Wait-SessionUnlock { $attempt.Unlocked = $true; return $true }
     function New-ToggleListener { throw 'Sampled outside the target.' }
@@ -437,15 +438,95 @@ try {
       }
       return $state
     }
-    foreach ($changes in @(
-      @{ FocusPresent = $false; FocusWindow = 0 }, @{ FocusWindow = 92 }, @{ Window = 92 },
-      @{ FocusThreadId = 35 }, @{ FocusProcessId = 13 }, @{ ForegroundProcessId = 13; FocusProcessId = 13 },
-      @{ GuiFocusQuerySucceeded = $false }, @{ ForegroundStableDuringRead = $false }
-    )) {
+    $cases = @{
+      FocusMissing = @{ FocusPresent = $false; FocusWindow = 0 }
+      FocusWindowChanged = @{ FocusWindow = 92 }
+      WindowChanged = @{ Window = 92 }
+      FocusThreadChanged = @{ FocusThreadId = 35 }
+      FocusProcessMismatch = @{ FocusProcessId = 13 }
+      ProcessChanged = @{ ForegroundProcessId = 13; FocusProcessId = 13 }
+      GuiQueryFailed = @{ GuiFocusQuerySucceeded = $false; GuiFocusQueryError = 5; FocusPresent = $null }
+      ForegroundUnstable = @{ ForegroundStableDuringRead = $false }
+    }
+    foreach ($reason in $cases.Keys) {
+      $changes = $cases[$reason]
       $attempt = @{ Unlocked = $false }
       $output = (& $invokeCollector -TipSnapshot 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
-      Assert-True ($output -notmatch '左 Alt' -and ($rows.event -join ',') -eq 'baseline,unlock,target.unavailable') "Compared an invalid target: $($changes.Keys)."
+      Assert-True ($output -notmatch '左 Alt' -and $output -match $reason) "Expected a reason without a toggle prompt: $reason."
+      Assert-True (($rows.event -join ',') -eq 'baseline,unlock,target.retry,target.unavailable') "Unexpected comparison steps: $reason."
+      $details = $rows[-1].details
+      Assert-True ($details -match "reason=$reason\b" -and $details -match 'layout=0x04090409') "Missing failure evidence: $reason."
+      if ($reason -eq 'GuiQueryFailed') {
+        Assert-True ($details -match '\bguiError=5\b') 'Lost the Windows error when the focus query failed.'
+      }
+    }
+  }
+
+  # A late return to the original field may be preceded by another field on the same thread.
+  Invoke-TestCase 'a return after five seconds resumes diagnosis only in the original field' {
+    $clock = @{ Ms = 0; Unlocked = $false; Requests = @() }
+    function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+    function Start-Sleep($Milliseconds) {
+      $clock.Ms += $Milliseconds
+      if ($clock.Ms -gt 20000) { throw 'The diagnosis did not finish after recovery.' }
+    }
+    function Wait-SessionUnlock { $clock.Unlocked = $true; $clock.Ms = 0; return $true }
+    function Get-InputState {
+      if (-not $clock.Unlocked) { return New-InputState }
+      if ($clock.Ms -lt 6250) { return New-InputState -Focus 92 }
+      $state = New-InputState
+      $state.KeyboardLayout = '0x04110411'
+      return $state
+    }
+    function Request-InputSnapshot($State) {
+      Assert-True ($State.FocusWindow -eq 91) 'Queried the other field.'
+      $clock.Requests += $clock.Ms
+      return 'Acknowledged'
+    }
+    function New-ToggleListener {
+      if ($clock.Ms -lt 6250) { throw 'Subscribed before the original field returned.' }
+      $listener = [pscustomobject]@{}
+      $listener | Add-Member ScriptMethod Read {}
+      $listener | Add-Member ScriptMethod Dispose {}
+      return $listener
+    }
+    $output = (& $invokeCollector -Symptom A -TipSnapshot 3>$null 6>&1) -join ' '
+    $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
+    Assert-True (($clock.Requests -join ',') -eq '6250,16250') 'Expected both TIP requests after the original field returned.'
+    Assert-True ($output -match 'ロック前の空の入力欄.*左 Alt') 'Missing or misordered recovery and toggle prompts.'
+    $expected = 'baseline,unlock,target.retry,before,tip.reply,after,tip.reply'
+    Assert-True (($rows.event -join ',') -eq $expected) 'Lost the retry or comparison boundaries.'
+    Assert-True ($rows[2].details -match 'reason=FocusWindowChanged') 'Did not identify the other field.'
+    Assert-True ($rows[3].details -match 'layout=0x04110411') 'Lost the layout change on return.'
+  }
+
+  # Recovery is bounded and must yield to Stop or the original recording deadline.
+  Invoke-TestCase 'a retry ends at the first applicable limit and preserves the last mismatch' {
+    function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+    function Start-Sleep($Milliseconds) {
+      $clock.Ms += $Milliseconds
+      if ($clock.Ms -gt 15000) { throw 'Waited past the recovery window.' }
+      if ($endCondition -eq 'stop' -and $clock.Ms -eq 6000) { [IO.File]::WriteAllText($request, '') }
+    }
+    function Wait-SessionUnlock { return $true }
+    function Get-InputState {
+      if ($clock.Ms -lt 6000) { return New-InputState -Focus 0 }
+      return New-InputState -Focus 92
+    }
+    foreach ($endCondition in 'timeout', 'deadline', 'stop') {
+      $clock = @{ Ms = 0 }
+      $request = Join-Path $captureRoot "$endCondition.request"
+      $rows = [Collections.Generic.List[object]]::new()
+      $deadline = if ($endCondition -eq 'deadline') { [TimeSpan]::FromSeconds(6).Ticks }
+      $result = Wait-InputReturn $rows (New-InputState) $deadline $request
+      Assert-True (($rows.event -join ',') -eq 'unlock,target.retry') 'Expected one retry.'
+      Assert-True ($rows[1].details -match 'reason=FocusMissing') 'Lost the missing focus before the field changed.'
+      if ($endCondition -eq 'timeout') {
+        Assert-True ($clock.Ms -eq 15000 -and $result.FocusWindow -eq 92) 'Did not return the final state after 5 + 10 seconds.'
+      } else {
+        Assert-True ($clock.Ms -eq 6000 -and $null -eq $result) "Ignored $endCondition while waiting for the original field."
+      }
     }
   }
 
@@ -535,6 +616,7 @@ try {
       $output = (& $invokeCollector -Symptom A -NoLock 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
       Assert-True ($state.Closed -and $rows[-1].event -eq 'target.unavailable') 'Did not release the listener on focus change.'
+      Assert-True ($rows[-1].details -match 'reason=FocusWindowChanged') 'Lost the reason for aborting the comparison.'
       Assert-True ($rows.event -notcontains 'toggle.chord') 'Attributed a different field input to the target.'
       if ($when -eq 'register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }

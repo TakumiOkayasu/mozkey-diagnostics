@@ -64,6 +64,28 @@ ETW が使えなかった場合は Windows 側の記録だけが残ります。
 | 「×」とメニューの関係 | `change` と `after` の `menu`、`owner` を見ます。メニューモードだけでは、入力できない理由は分かりません。 |
 | 内部状態が変わったか | `before` と `after` の直後にある `tip.focus.snapshot` の `document`、`context`、`managed` を比べます。順に文書、TSF コンテキスト、Mozkey 内部コンテキストの有無を示します。 |
 
+#### ロック前の入力先に戻らない場合
+
+解除後5秒以内に元の入力先を確認できないと、`target.retry` を記録し、同じ空の入力欄に戻るよう案内します。
+その後10秒以内に元の入力先を確認できれば、`before` から比較を始めます。
+クリックで IME の状態が変わることがあるため、`target.retry` の有無で記録を分けてください。
+
+入力先が戻らなかった場合や比較中に変わった場合は、`target.unavailable` で終了します。
+`target.retry` と `target.unavailable` の各行で `details` の `reason` を確認してください。
+複数の条件が一致しない場合は、最初に検出した理由を記録します。
+
+| `reason` | 入力先を確認できなかった理由 |
+| --- | --- |
+| `ForegroundUnstable` | 前面のウィンドウがない、または取得中に変わった |
+| `GuiQueryFailed` | Windows がフォーカス情報を返さなかった。`guiError` がエラーコード |
+| `FocusMissing` | フォーカスのあるウィンドウか、そのスレッドを取得できなかった |
+| `FocusProcessMismatch` | 前面のウィンドウとフォーカス先のプロセスが異なる |
+| `ProcessChanged` / `FocusThreadChanged` | 最初のプロセス ID またはフォーカス先のスレッド ID と一致しない |
+| `WindowChanged` / `FocusWindowChanged` | 前面またはフォーカス先のウィンドウが最初と異なる |
+
+入力先の照合に使うのは、プロセス ID、スレッド ID、前面とフォーカス先のウィンドウです。
+入力言語などを示す `layout` は照合の対象外です。
+
 #### 「A」の場合
 
 操作を案内する直前に `Raw Input` の受信を始め、観測が終わると解除します。
