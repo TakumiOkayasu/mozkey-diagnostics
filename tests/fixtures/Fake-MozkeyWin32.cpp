@@ -95,15 +95,15 @@ struct Packet {
 	Header header;
 	Keyboard keyboard;
 };
-// Queue a whole burst between samples: unrelated key, right Alt, two short
-// chords with different release orders, and a repeat of the first keydown.
+// Unrelated input, right Alt, prefixed keys and an overrun must stay out of the log.
+// The last packets deliberately disagree on the virtual key or physical position.
 constexpr Keyboard kBurst[] {
-	{0x1e, 0, 0, 0x41}, {0x38, 2, 0, 0x12}, {0x29, 0, 0, 0xc0},
-	{0x29, 1, 0, 0xc0}, {0x38, 3, 0, 0x12}, {0x38, 0, 0, 0x12},
-	{0x29, 0, 0, 0xc0}, {0x29, 0, 0, 0xc0}, {0x29, 1, 0, 0xc0},
-	{0x29, 0, 0, 0xc0}, {0x38, 1, 0, 0x12}, {0x29, 1, 0, 0xc0},
-	// Alt and the key come from different keyboards.
-	{0x38, 0, 0, 0x12}, {0x29, 0, 0, 0xc0}, {0x29, 1, 0, 0xc0}
+	{0x1e, 0, 0, 0x41}, {0x38, 2, 0, 0x12}, {0x38, 0, 0, 0xa5},
+	{0x29, 4, 0, 0xc0}, {0xff, 0, 0, 0x12},
+	{0x38, 0, 0, 0x12}, {0x29, 0, 0, 0xc0}, {0x29, 0, 0, 0xc0},
+	{0x29, 1, 0, 0xc0}, {0x38, 1, 0, 0x12},
+	{0x29, 0, 0, 0x19}, {0x29, 1, 0, 0x19}, {0x38, 0, 0, 0x00},
+	{0x1a, 0, 0, 0xc0}, {0x00, 0, 0, 0xa4}, {0x38, 1, 0, 0xff}
 };
 unsigned int nextPacket = 0;
 } // namespace
@@ -175,7 +175,7 @@ int PeekMessageW(Message* msg, Window* window, std::uint32_t first, std::uint32_
 		nextPacket >= std::size(kBurst)) {
 		return 0;
 	}
-	// Force the collector to remember Alt across two separate reads.
+	// Separate Alt from the following packets without changing the input.
 	static bool paused = false;
 	if (scenario == Scenario::SplitBurst && nextPacket == 6 && !paused) {
 		paused = true;

@@ -753,7 +753,7 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
       $ready = Get-InputState
       if (Get-InputTargetMismatch $Target $ready) { return $ready }
       if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
-      Write-Information '同じ入力欄で左 Alt+バッククォートを1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
+      Write-Information '同じ入力欄で左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
     } else {
       Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
     }
@@ -778,10 +778,11 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
       $edges = $Listener.Read()
       if ($edges) {
         $verified = Get-InputState
+        if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
         if (Get-InputTargetMismatch $Target $verified) { return $verified }
-      }
-      foreach ($edge in $edges) {
-        Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details 'Raw Input'
+        foreach ($edge in $edges) {
+          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $edge.Details
+        }
       }
     }
     if ((Get-ActiveTime) -ge $end) { return $current }
@@ -823,9 +824,6 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       return
     }
     [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
-    if ($Symptom -eq 'A' -and $rows.event -notcontains 'toggle.chord') {
-      Write-Warning '左 Alt+バッククォートを検出できませんでした。Mozkey に届いたかどうかは判断できません。'
-    }
   } finally {
     $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8
   }

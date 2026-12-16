@@ -14,30 +14,59 @@ public sealed class Mozkey472Toggle : IDisposable
     private const uint InputSink = 0x100;
     private const uint Remove = 1;
     private const uint Keyboard = 1;
-    private const ushort MenuKey = 0x12;
-    private const ushort LeftAlt = 0xa4;
-    private const ushort Oem3 = 0xc0;
     private static readonly uint DeviceSize = (uint)Marshal.SizeOf<Device>();
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf<Header>();
     private static readonly uint PacketSize = (uint)Marshal.SizeOf<Packet>();
     private IntPtr window;
-    private readonly Dictionary<IntPtr, Chord> keyboards = new Dictionary<IntPtr, Chord>();
 
     public sealed class Transition
     {
+        private const ushort MenuKey = 0x12;
+        private const ushort LeftAlt = 0xa4;
+        private const ushort RightAlt = 0xa5;
+        private const ushort Oem3 = 0xc0;
+        private const ushort LeftAltScan = 0x38;
+        private const ushort BackquoteScan = 0x29;
+
         public string Name
         {
             get;
         }
+
+        public string Details
+        {
+            get;
+        }
+
         public DateTime Utc
         {
             get;
         }
 
-        internal Transition(bool down, DateTime utc)
+        private Transition(bool down, ushort virtualKey, ushort scanCode, DateTime utc)
         {
-            Name = down ? "toggle.chord" : "toggle.release";
+            Name = down ? "toggle.down" : "toggle.up";
+            Details = $"vk=0x{virtualKey:X2} scan=0x{scanCode:X2}";
             Utc = utc;
+        }
+
+        public static Transition? FromRawKeyboard(ushort virtualKey, ushort scanCode, ushort flags, DateTime utc)
+        {
+            const ushort keyBreak = 0x01;
+            const ushort e0OrE1 = 0x02 | 0x04;
+            const ushort overrun = 0xff;
+            bool invalidPacket = virtualKey >= 0xff || scanCode == overrun;
+            if (invalidPacket || (flags & e0OrE1) != 0 || virtualKey == RightAlt)
+            {
+                return null;
+            }
+
+            // Either code can differ after remapping. Never infer the other one.
+            bool matchesKey = virtualKey == MenuKey || virtualKey == LeftAlt || virtualKey == Oem3;
+            bool matchesScan = scanCode == LeftAltScan || scanCode == BackquoteScan;
+            return matchesKey || matchesScan
+                ? new Transition((flags & keyBreak) == 0, virtualKey, scanCode, utc)
+                : null;
         }
     }
 
@@ -104,21 +133,16 @@ public sealed class Mozkey472Toggle : IDisposable
                 throw new OperationCanceledException();
             }
             Packet packet = ReadKeyboard(msg.LParam);
-            if (packet.Header.Type != Keyboard ||
-                (packet.Key != MenuKey && packet.Key != LeftAlt && packet.Key != Oem3))
+            if (packet.Header.Type != Keyboard)
             {
                 continue;
             }
-            if (!keyboards.TryGetValue(packet.Header.Device, out Chord? chord))
+            // MSG.time is a wrapping boot-relative millisecond counter.
+            DateTime received = utc.AddMilliseconds(unchecked((int)(msg.Time - now)));
+            Transition? edge = Transition.FromRawKeyboard(packet.Key, packet.Scan, packet.Flags, received);
+            if (edge != null)
             {
-                chord = new Chord();
-                keyboards.Add(packet.Header.Device, chord);
-            }
-            bool? edge = chord.Accept(packet.Key, packet.Flags);
-            if (edge.HasValue)
-            {
-                // MSG.time is a wrapping boot-relative millisecond counter.
-                edges.Add(new Transition(edge.Value, utc.AddMilliseconds(unchecked((int)(msg.Time - now)))));
+                edges.Add(edge);
             }
         }
         return edges;
@@ -137,46 +161,6 @@ public sealed class Mozkey472Toggle : IDisposable
             throw new InvalidOperationException("Raw Input のデータサイズが正しくありません。");
         }
         return packet;
-    }
-
-    private sealed class Chord
-    {
-        private bool leftAlt;
-        private bool backquote;
-        private bool active;
-
-        internal bool? Accept(ushort key, ushort flags)
-        {
-            const ushort extended = 2 | 4;
-            bool down = (flags & 1) == 0;
-            if ((flags & extended) != 0)
-            {
-                return null;
-            }
-            if (key == MenuKey || key == LeftAlt)
-            {
-                leftAlt = down;
-            }
-            else if (key == Oem3)
-            {
-                if (down == backquote)
-                {
-                    return null;
-                }
-                backquote = down;
-                if (down && leftAlt)
-                {
-                    active = true;
-                    return true;
-                }
-            }
-            if (active && (!leftAlt || !backquote))
-            {
-                active = false;
-                return false;
-            }
-            return null;
-        }
     }
 
     public void Dispose()

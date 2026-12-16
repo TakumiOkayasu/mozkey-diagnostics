@@ -21,11 +21,11 @@ $cases = @(
   @{ Name = 'one unregister call rejected'; Mode = 3; Warning = '解除.*Windows エラー 5'; Parked = $false; RejectUnregister = $true }
   @{ Name = 'post and ETW stop both rejected'; Mode = 4; Warning = 'Windows エラー 1816'; Parked = $true; RejectEtw = $true }
   @{ Name = 'startup registration and rollback rejected'; Mode = 5; RejectStartup = $true }
-  @{ Name = 'two short chords and repeat in one batch'; Mode = 6; Input = 'A' }
+  @{ Name = 'preserve both codes even when only one matches'; Mode = 6; Input = 'A' }
   @{ Name = 'an existing keyboard registration is not replaced'; Mode = 7; Input = 'A'; Failure = '登録済み'; RegistrationCalls = 0 }
   @{ Name = 'a read failure releases Raw Input'; Mode = 8; Input = 'A'; Failure = 'GetRawInputData'; RegistrationCalls = 2 }
   @{ Name = 'the focused TIP acknowledges only the first request'; Mode = 9; Input = 'X' }
-  @{ Name = 'Alt remains down across two Raw Input reads'; Mode = 10; Input = 'A' }
+  @{ Name = 'report the same keys across separate Raw Input reads'; Mode = 10; Input = 'A' }
 )
 
 function Assert-True($Condition, $Message) {
@@ -204,17 +204,32 @@ function Invoke-InputCase($Case, $Bundle) {
     return
   }
 
-  # The fixture sends the first chord at 7 ms, repeats at 8 and releases at 9.
-  # The second starts at 10 ms and ends when Alt is released at 11, not 12.
-  $expected = 'baseline,before,toggle.chord,toggle.release,toggle.chord,toggle.release,after'
-  Assert-True (($rows.event -join ',') -eq $expected) "Unexpected events: $($rows.event)"
-  $times = foreach ($edge in $rows[2..5]) {
-    Assert-True ($edge.source -eq 'win32' -and $edge.pid -eq '12' -and $edge.tid -eq '1') 'Wrong input target.'
-    Assert-True ($edge.details -eq 'Raw Input') 'Unexpected key or device data in the log.'
-    [DateTimeOffset]::Parse($edge.utc).ToUnixTimeMilliseconds()
+  # Check the complete log, including repeats and single keys from different devices.
+  # Only packets 6 through 15 are candidates. Neither code may be reconstructed.
+  $expected = @(
+    'toggle.down vk=0x12 scan=0x38'
+    'toggle.down vk=0xC0 scan=0x29'
+    'toggle.down vk=0xC0 scan=0x29'
+    'toggle.up vk=0xC0 scan=0x29'
+    'toggle.up vk=0x12 scan=0x38'
+    'toggle.down vk=0x19 scan=0x29'
+    'toggle.up vk=0x19 scan=0x29'
+    'toggle.down vk=0x00 scan=0x38'
+    'toggle.down vk=0xC0 scan=0x1A'
+    'toggle.down vk=0xA4 scan=0x00'
+  )
+  $boundaries = $rows.event -notlike 'toggle.*'
+  Assert-True (($boundaries -join ',') -eq 'baseline,before,after') 'Unexpected input boundaries.'
+  $keys = @($rows | Where-Object event -Like 'toggle.*')
+  $actual = foreach ($key in $keys) {
+    Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq '1') 'Wrong input target.'
+    "$($key.event) $($key.details)"
   }
+  Assert-True (($actual -join ',') -ceq ($expected -join ',')) "Unexpected Raw Input events: $actual"
+  # Packet 6 can be in a separate batch with its own clock reference.
+  $times = $keys[1..9] | ForEach-Object { [DateTimeOffset]::Parse($_.utc).ToUnixTimeMilliseconds() }
   $offsets = $times | ForEach-Object { $_ - $times[0] }
-  Assert-True (($offsets -join ',') -eq '0,2,3,4') "Wrong chord timing in milliseconds: $offsets."
+  Assert-True (($offsets -join ',') -eq '0,1,2,3,4,5,6,7,8') "Wrong message timing in milliseconds: $offsets."
 }
 
 if ($PSCmdlet.ParameterSetName -eq 'Case') {

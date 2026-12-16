@@ -25,7 +25,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 
 | # | 選んだ症状 | 案内が出たら |
 | :---: | --- | --- |
-| `1` | 「A」→「あ」に切り替わらない | 同じ欄で左 Alt + バッククォートを1回押し、表示を確認します。 |
+| `1` | 「A」→「あ」に切り替わらない | 左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、表示を確認します。 |
 | `2` | IME に「×」が出る | 何も操作せず、「×」が出るか確認します。 |
 
 症状ごとの案内から10秒後にログを自動保存します。
@@ -52,6 +52,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action 
 画面に表示された `captures\capture-*` フォルダーを開きます。
 
 - ロック解除前後の変化は `timeline.csv` で確認できます。
+- 症状 `1` では `toggle.down` (押したとき) と `toggle.up` (離したとき) の行を見ます。
+  `details` に仮想キーコード `vk` とスキャンコード `scan` が残ります。
+  US 配列では、例えば左 Alt は `vk=0x12 scan=0x38`、「~」のキーは `vk=0xC0 scan=0x29` と表示されます。
+  キーの行がなくても操作前後の比較は続きます。
 - `Ctrl+Shift+F9` を押したときの記録は `marks-*.json` にあります。
 
 `events.etl` は端末内に保管し、**共有しないでください。**
