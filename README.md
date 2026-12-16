@@ -1,10 +1,13 @@
 # Mozkey の入力トラブルを記録する
 
-Windows のロック解除後に「A」から「あ」に切り替わらない、または入力欄にカーソルがあるのに IME に「×」が出る症状を調べます。[Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
+Windows のロック解除後に「A」から「あ」に切り替わらない、または入力欄にカーソルがあるのに IME に「×」が出る症状を調べます。
+
+ref) [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 
 ## 準備
 
-1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードして、新しいフォルダーにすべて展開します。
+1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
+  で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードして、新しいフォルダーにすべて展開します。
 2. 展開先で PowerShell 7 以降を開きます。ETW イベントも記録する場合は、管理者として開いてください。
 
 ## ロック解除の前後を比べる
@@ -18,10 +21,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 1. 症状の番号を入力して Enter を押し、5秒以内に入力欄にカーソルを置きます。`1` を選んだ場合は IME を「A」にします。
 2. 案内が出たら `Win+L` でロックし、解除します。**解除後は次の案内が出るまで、キーやマウスに触れないでください。**
 
-| 選んだ症状 | 案内が出たら |
-| --- | --- |
-| `1` 「A」から「あ」に切り替わらない | 同じ欄で左 Alt + バッククォートを1回押し、表示を確認します。 |
-| `2` IME に「×」が出る | 何も操作せず、「×」が出るか確認します。 |
+| # | 選んだ症状 | 案内が出たら |
+| :---: | --- | --- |
+| `1` | 「A」→「あ」に切り替わらない | 同じ欄で左 Alt + バッククォートを1回押し、表示を確認します。 |
+| `2` | IME に「×」が出る | 何も操作せず、「×」が出るか確認します。 |
 
 10秒後にログを自動保存します。IME の表示は自動で記録できないため、保存が終わったら、操作中の表示をメモしてください。
 
@@ -34,7 +37,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action 
 ```
 
 「待機を開始しました」と表示されたら、PowerShell を開いたまま作業します。
-症状が出たら、その入力欄で **`Ctrl+Shift+F9`** を押してください。入力先の状態を保存して終了します。
+
+症状が出たら、その入力欄で **`Ctrl+Shift+F9`** を押してください。
+入力先の状態を保存して終了します。
+
 症状を記録せずに終了するには `Ctrl+Shift+F11` を押します。
 
 ## ログを確認する
@@ -44,6 +50,6 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action 
 - ロック解除前後の変化は `timeline.csv` で確認できます。
 - `Ctrl+Shift+F9` を押したときの記録は `marks-*.json` にあります。
 
-`events.etl` は端末内に保管し、共有しないでください。
+`events.etl` は端末内に保管し、**共有しないでください。**
 
 [ログの読み方・その他の記録方法・診断版のビルド手順](https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md)
