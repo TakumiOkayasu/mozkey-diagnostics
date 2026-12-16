@@ -377,11 +377,12 @@ try {
       function New-ToggleListener {
         if ($choice -ne '1') { throw 'The X path must never subscribe to keyboard input.' }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Start {}
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $clock.Closed = $true }
         return $listener
       }
-      $messages = (& $invokeCollector 3>$null 6>&1) -join ' '
+      $messages = (& $invokeCollector 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
       Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Expected one ETW session.'
       Assert-True ($clock.UnlockedAt -eq 5000 -and $clock.Ms - $clock.UnlockedAt -eq 10000) 'Wrong setup or observation duration.'
@@ -390,6 +391,7 @@ try {
       Assert-True ($rows[3].details -match 'menu=True' -and $rows[4].details -match 'menu=False') 'Wrong menu state or order.'
       if ($choice -eq '1') {
         Assert-True ($clock.Closed -and $messages -match '左 Alt') 'Missing toggle instruction or cleanup.'
+        Assert-True ($messages -notmatch '検出できませんでした') 'An empty input queue is not a failed operation.'
       } else {
         Assert-True ($messages -match '×' -and $messages -notmatch '左 Alt') 'The X path must observe without a toggle.'
       }
@@ -426,6 +428,7 @@ try {
 
   # A reused HWND is insufficient if its owner, thread or GUI state changed.
   Invoke-TestCase 'invalid or replaced targets suppress both sampling and the toggle prompt' {
+    function Start-Sleep {}
     function Read-DiagnosisChoice { '1' }
     function Wait-SessionUnlock { $attempt.Unlocked = $true; return $true }
     function New-ToggleListener { throw 'Sampled outside the target.' }
@@ -437,15 +440,96 @@ try {
       }
       return $state
     }
-    foreach ($changes in @(
-      @{ FocusPresent = $false; FocusWindow = 0 }, @{ FocusWindow = 92 }, @{ Window = 92 },
-      @{ FocusThreadId = 35 }, @{ FocusProcessId = 13 }, @{ ForegroundProcessId = 13; FocusProcessId = 13 },
-      @{ GuiFocusQuerySucceeded = $false }, @{ ForegroundStableDuringRead = $false }
-    )) {
+    $cases = @{
+      FocusMissing = @{ FocusPresent = $false; FocusWindow = 0 }
+      FocusWindowChanged = @{ FocusWindow = 92 }
+      WindowChanged = @{ Window = 92 }
+      FocusThreadChanged = @{ FocusThreadId = 35 }
+      FocusProcessMismatch = @{ FocusProcessId = 13 }
+      ProcessChanged = @{ ForegroundProcessId = 13; FocusProcessId = 13 }
+      GuiQueryFailed = @{ GuiFocusQuerySucceeded = $false; GuiFocusQueryError = 5; FocusPresent = $null }
+      ForegroundUnstable = @{ ForegroundStableDuringRead = $false }
+    }
+    foreach ($reason in $cases.Keys) {
+      $changes = $cases[$reason]
       $attempt = @{ Unlocked = $false }
       $output = (& $invokeCollector -TipSnapshot 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
-      Assert-True ($output -notmatch '左 Alt' -and ($rows.event -join ',') -eq 'baseline,unlock,target.unavailable') "Compared an invalid target: $($changes.Keys)."
+      Assert-True ($output -notmatch '左 Alt' -and $output -match $reason) "Expected a reason without a toggle prompt: $reason."
+      Assert-True (($rows.event -join ',') -eq 'baseline,unlock,target.retry,target.unavailable') "Unexpected comparison steps: $reason."
+      $details = $rows[-1].details
+      Assert-True ($details -match "reason=$reason\b" -and $details -match 'layout=0x04090409') "Missing failure evidence: $reason."
+      if ($reason -eq 'GuiQueryFailed') {
+        Assert-True ($details -match '\bguiError=5\b') 'Lost the Windows error when the focus query failed.'
+      }
+    }
+  }
+
+  # A late return to the original field may be preceded by another field on the same thread.
+  Invoke-TestCase 'a return after five seconds resumes diagnosis only in the original field' {
+    $clock = @{ Ms = 0; Unlocked = $false; Requests = @() }
+    function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+    function Start-Sleep($Milliseconds) {
+      $clock.Ms += $Milliseconds
+      if ($clock.Ms -gt 20000) { throw 'The diagnosis did not finish after recovery.' }
+    }
+    function Wait-SessionUnlock { $clock.Unlocked = $true; $clock.Ms = 0; return $true }
+    function Get-InputState {
+      if (-not $clock.Unlocked) { return New-InputState }
+      if ($clock.Ms -lt 6250) { return New-InputState -Focus 92 }
+      $state = New-InputState
+      $state.KeyboardLayout = '0x04110411'
+      return $state
+    }
+    function Request-InputSnapshot($State) {
+      Assert-True ($State.FocusWindow -eq 91) 'Queried the other field.'
+      $clock.Requests += $clock.Ms
+      return 'Acknowledged'
+    }
+    function New-ToggleListener {
+      if ($clock.Ms -lt 6250) { throw 'Subscribed before the original field returned.' }
+      $listener = [pscustomobject]@{}
+      $listener | Add-Member ScriptMethod Start {}
+      $listener | Add-Member ScriptMethod Read {}
+      $listener | Add-Member ScriptMethod Dispose {}
+      return $listener
+    }
+    $output = (& $invokeCollector -Symptom A -TipSnapshot 3>$null 6>&1) -join ' '
+    $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
+    Assert-True (($clock.Requests -join ',') -eq '6250,16250') 'Expected both TIP requests after the original field returned.'
+    Assert-True ($output -match 'ロック前の空の入力欄.*左 Alt') 'Missing or misordered recovery and toggle prompts.'
+    $expected = 'baseline,unlock,target.retry,before,tip.reply,after,tip.reply'
+    Assert-True (($rows.event -join ',') -eq $expected) 'Lost the retry or comparison boundaries.'
+    Assert-True ($rows[2].details -match 'reason=FocusWindowChanged') 'Did not identify the other field.'
+    Assert-True ($rows[3].details -match 'layout=0x04110411') 'Lost the layout change on return.'
+  }
+
+  # Recovery is bounded and must yield to Stop or the original recording deadline.
+  Invoke-TestCase 'a retry ends at the first applicable limit and preserves the last mismatch' {
+    function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+    function Start-Sleep($Milliseconds) {
+      $clock.Ms += $Milliseconds
+      if ($clock.Ms -gt 15000) { throw 'Waited past the recovery window.' }
+      if ($endCondition -eq 'stop' -and $clock.Ms -eq 6000) { [IO.File]::WriteAllText($request, '') }
+    }
+    function Wait-SessionUnlock { return $true }
+    function Get-InputState {
+      if ($clock.Ms -lt 6000) { return New-InputState -Focus 0 }
+      return New-InputState -Focus 92
+    }
+    foreach ($endCondition in 'timeout', 'deadline', 'stop') {
+      $clock = @{ Ms = 0 }
+      $request = Join-Path $captureRoot "$endCondition.request"
+      $rows = [Collections.Generic.List[object]]::new()
+      $deadline = if ($endCondition -eq 'deadline') { [TimeSpan]::FromSeconds(6).Ticks }
+      $result = Wait-InputReturn $rows (New-InputState) $deadline $request
+      Assert-True (($rows.event -join ',') -eq 'unlock,target.retry') 'Expected one retry.'
+      Assert-True ($rows[1].details -match 'reason=FocusMissing') 'Lost the missing focus before the field changed.'
+      if ($endCondition -eq 'timeout') {
+        Assert-True ($clock.Ms -eq 15000 -and $result.FocusWindow -eq 92) 'Did not return the final state after 5 + 10 seconds.'
+      } else {
+        Assert-True ($clock.Ms -eq 6000 -and $null -eq $result) "Ignored $endCondition while waiting for the original field."
+      }
     }
   }
 
@@ -490,8 +574,9 @@ try {
         return $replies.Dequeue()
       }
       function New-ToggleListener {
-        $calls.Add('listen')
+        $calls.Add('prepare')
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Start { $calls.Add('listen') }
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
         return $listener
@@ -501,7 +586,7 @@ try {
         if ($_ -is [Management.Automation.WarningRecord]) { $_.Message }
       })
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'win32.csv'))
-      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,listen,prompt,disposed,tip' } else { 'tip' }
+      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,prepare,prompt,listen,disposed,tip' } else { 'tip' }
       $expectedRows = if ($responses.ContainsKey('After')) { 'baseline,before,tip.reply,after,tip.reply' } else { 'baseline,before,tip.reply' }
       Assert-True (($calls -join ',') -eq $expectedCalls) "Wrong prompt or request order: $calls"
       Assert-True (($rows.event -join ',') -eq $expectedRows) "Lost a boundary or response: $($rows.event)"
@@ -515,28 +600,136 @@ try {
     }
   }
 
-  # The operator can switch windows during registration or while the queue is being drained.
-  foreach ($when in 'register','read') {
-    Invoke-TestCase "discard input when the field changes during $when" {
+  # The codes are evidence. A right Alt or an unexpected extended key may be
+  # exactly what Windows reported for the operator's left Alt and backquote.
+  Invoke-TestCase 'retain both unexpected codes and the raw prefix on a single release' {
+    $utc = [DateTime]::UtcNow
+    foreach ($packet in @(
+      @(0xa5, 0x38, 3, 'vk=0xA5 scan=0x38 flags=0x03'),
+      @(0x19, 0x1a, 5, 'vk=0x19 scan=0x1A flags=0x05'),
+      @(0xa4, 0x00, 1, 'vk=0xA4 scan=0x00 flags=0x01')
+    )) {
+      $sample = [Mozkey472Toggle+Operation]::new().Accept($packet[0], $packet[1], $packet[2], $utc)
+      Assert-True ($sample -and $sample.Name -eq 'toggle.up' -and $sample.Utc -eq $utc) "Lost release: $packet"
+      Assert-True ($sample.Details -ceq $packet[3]) "Changed the reported packet: $packet"
+    }
+  }
+
+  # Identical make packets could be a repeat or two remapped keys. Preserve
+  # both releases even if the codes change again on the way up.
+  Invoke-TestCase 'two keys mapped to the same codes can produce two releases' {
+    $operation = [Mozkey472Toggle+Operation]::new()
+    $utc = [DateTime]::UtcNow
+    $edges = @(
+      $operation.Accept(0x19, 0x1a, 0, $utc)
+      $operation.Accept(0x19, 0x1a, 0, $utc)
+      $operation.Accept(0x19, 0x1a, 1, $utc)
+      $operation.Accept(0x12, 0x38, 1, $utc)
+    )
+    Assert-True ($null -ne $edges[-1]) 'Lost the second release.'
+    Assert-True (($edges.Name -join ',') -eq 'toggle.down,toggle.down,toggle.up,toggle.up') 'Wrong transition order.'
+    Assert-True ($edges[-1].Details -ceq 'vk=0x12 scan=0x38 flags=0x01') 'Reconstructed the release from the press.'
+    Assert-True $operation.Complete 'Still waiting after two releases.'
+  }
+
+  # Once a key is released, the next press belongs to another operation.
+  # Also bound the sample when a release never arrives.
+  foreach ($sequence in @(
+    @{ Name = 'single key'; Down = 1; Up = 1 },
+    @{ Name = 'one key still held'; Down = 2; Up = 1 },
+    @{ Name = 'two keys still held'; Down = 2; Up = 0 }
+  )) {
+    Invoke-TestCase "ignore later input: $($sequence.Name)" {
+      $operation = [Mozkey472Toggle+Operation]::new()
+      $utc = [DateTime]::UtcNow
+      $first = $operation.Accept(0x12, 0x38, 0, $utc)
+      Assert-True ($first.Details -ceq 'vk=0x12 scan=0x38 flags=0x00') 'Lost the normal first press.'
+      if ($sequence.Down -eq 2) {
+        $second = $operation.Accept(0xc0, 0x29, 0, $utc)
+        Assert-True ($second.Details -ceq 'vk=0xC0 scan=0x29 flags=0x00') 'Lost the normal second press.'
+      }
+      if ($sequence.Up) {
+        Assert-True ($operation.Accept(0x12, 0x38, 1, $utc).Name -eq 'toggle.up') 'Lost the first release.'
+      }
+      # Repress the released key so the two-key limit cannot hide a missing stop.
+      $next = if ($sequence.Up) { 0x12, 0x38 } else { 0x41, 0x1e }
+      Assert-True ($null -eq $operation.Accept($next[0], $next[1], 0, $utc)) 'Leaked the next press.'
+      Assert-True ($operation.Complete -and $null -eq $operation.Accept($next[0], $next[1], 1, $utc)) 'Leaked the next release.'
+    }
+  }
+
+  # Only the first operation belongs to the requested comparison. A late read
+  # must never add a key after the ten-second observation period.
+  foreach ($when in 'during','timeout') {
+    Invoke-TestCase "an unexpected key arrives during capture or at the deadline: $when" {
+      $clock = @{ Ms = 0 }
+      function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+      function Start-Sleep($Milliseconds) { $clock.Ms += $Milliseconds }
+      function Get-InputState { New-InputState }
+      function New-ToggleListener {
+        $listener = [pscustomobject]@{ Sent = $false }
+        $listener | Add-Member ScriptMethod Start {}
+        $listener | Add-Member ScriptMethod Read {
+          if ($this.Sent) { return }
+          $this.Sent = $true
+          if ($when -eq 'timeout') { $clock.Ms += 10000 }
+          [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
+        }
+        $listener | Add-Member ScriptMethod Dispose {}
+        return $listener
+      }
+      [void](& $invokeCollector -Symptom A -NoLock 3>$null)
+      foreach ($file in 'win32.csv', 'timeline.csv') {
+        $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
+        if ($when -eq 'during') {
+          Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.down,after') "Lost the remapped key in $file."
+          Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00') "Unexpected key metadata in $file."
+        } else {
+          Assert-True (($rows.event -join ',') -eq 'baseline,before,after') "Kept late input or lost a boundary in $file."
+        }
+      }
+    }
+  }
+
+  # A pending batch belongs in neither CSV if focus changes or the operator stops.
+  foreach ($when in 'prepare','register','read','stop') {
+    Invoke-TestCase "discard pending input on target loss or stop: $when" {
       $state = @{ Focus = 91; Closed = $false; Ticks = [uint64]0 }
       function Get-ActiveTime { $state.Ticks += [TimeSpan]::FromMilliseconds(250).Ticks; $state.Ticks }
       function Start-Sleep {}
       function Get-InputState { New-InputState -Focus $state.Focus }
       function New-ToggleListener {
-        if ($when -eq 'register') { $state.Focus = 92 }
+        if ($when -eq 'prepare') { $state.Focus = 92 }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod Start {
+          if ($when -eq 'prepare') { throw 'Started recording in the wrong field.' }
+          if ($when -eq 'register') { $state.Focus = 92 }
+        }
         $listener | Add-Member ScriptMethod Read {
-          $state.Focus = 92
-          [pscustomobject]@{ Name = 'toggle.chord'; Utc = [DateTime]::UtcNow }
+          if ($when -eq 'register') { throw 'Read data from the wrong field.' }
+          if ($when -eq 'stop') {
+            [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
+          } else {
+            $state.Focus = 92
+          }
+          [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
         }
         $listener | Add-Member ScriptMethod Dispose { $state.Closed = $true }
         return $listener
       }
       $output = (& $invokeCollector -Symptom A -NoLock 3>&1 6>&1) -join ' '
-      $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
-      Assert-True ($state.Closed -and $rows[-1].event -eq 'target.unavailable') 'Did not release the listener on focus change.'
-      Assert-True ($rows.event -notcontains 'toggle.chord') 'Attributed a different field input to the target.'
-      if ($when -eq 'register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
+      Assert-True $state.Closed 'Did not release the listener.'
+      foreach ($file in 'win32.csv', 'timeline.csv') {
+        $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
+        Assert-True (-not ($rows.event -like 'toggle.*')) "Saved a discarded batch in $file."
+        if ($when -eq 'stop') {
+          Assert-True (($rows.event -join ',') -eq 'baseline,before') 'Reported a comparison after Stop.'
+        } else {
+          Assert-True ($rows[-1].event -eq 'target.unavailable') 'Did not report the changed field.'
+          Assert-True ($rows[-1].details -match 'reason=FocusWindowChanged') 'Lost the reason for aborting the comparison.'
+        }
+      }
+      if ($when -eq 'prepare') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }
   }
 

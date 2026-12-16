@@ -95,15 +95,13 @@ struct Packet {
 	Header header;
 	Keyboard keyboard;
 };
-// Queue a whole burst between samples: unrelated key, right Alt, two short
-// chords with different release orders, and a repeat of the first keydown.
+// Neither key has its expected codes. Include a repeat, both releases,
+// then a normal Alt+backquote that must not leak into the first operation.
 constexpr Keyboard kBurst[] {
-	{0x1e, 0, 0, 0x41}, {0x38, 2, 0, 0x12}, {0x29, 0, 0, 0xc0},
-	{0x29, 1, 0, 0xc0}, {0x38, 3, 0, 0x12}, {0x38, 0, 0, 0x12},
-	{0x29, 0, 0, 0xc0}, {0x29, 0, 0, 0xc0}, {0x29, 1, 0, 0xc0},
-	{0x29, 0, 0, 0xc0}, {0x38, 1, 0, 0x12}, {0x29, 1, 0, 0xc0},
-	// Alt and the key come from different keyboards.
-	{0x38, 0, 0, 0x12}, {0x29, 0, 0, 0xc0}, {0x29, 1, 0, 0xc0}
+	{0x5b, 2, 0, 0x5b}, {0x1a, 0, 0, 0x19}, {0x1a, 0, 0, 0x19},
+	{0x1a, 1, 0, 0x19}, {0x5b, 3, 0, 0x5b},
+	{0x38, 0, 0, 0x12}, {0x29, 0, 0, 0xc0},
+	{0x29, 1, 0, 0xc0}, {0x38, 1, 0, 0x12}
 };
 unsigned int nextPacket = 0;
 } // namespace
@@ -175,9 +173,9 @@ int PeekMessageW(Message* msg, Window* window, std::uint32_t first, std::uint32_
 		nextPacket >= std::size(kBurst)) {
 		return 0;
 	}
-	// Force the collector to remember Alt across two separate reads.
+	// Separate the first key from the following packets without changing the input.
 	static bool paused = false;
-	if (scenario == Scenario::SplitBurst && nextPacket == 6 && !paused) {
+	if (scenario == Scenario::SplitBurst && nextPacket == 1 && !paused) {
 		paused = true;
 		return 0;
 	}
@@ -352,12 +350,11 @@ unsigned GetRawInputData(std::uintptr_t id, unsigned command, Packet* data, unsi
 		return ~0u;
 	}
 	// Allow both keyboard-only and full RAWINPUT union sizes.
-	const unsigned bytes = sizeof(Packet) + (id == 7 ? 8u : 0u);
+	const unsigned bytes = sizeof(Packet) + (id == 2 ? 8u : 0u);
 	if (*size < bytes) {
 		return ~0u;
 	}
-	const auto device = id > 13 ? 43u : 42u;
-	*data = {{1, bytes, device, 1}, kBurst[id - 1]};
+	*data = {{1, bytes, 42u, 1}, kBurst[id - 1]};
 	return bytes;
 }
 

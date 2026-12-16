@@ -627,7 +627,7 @@ function Read-DiagnosisChoice {
   if ([Console]::IsInputRedirected) { throw '症状を選ぶには、キー入力できる PowerShell で実行してください。' }
   Write-Information @'
 いま起きている症状は？
-  1  IME が「A」から「あ」に切り替わらない
+  1  IME が「A」から「あ」に切り替わらない (案内後の1操作分のキーコードを記録)
   2  入力欄にカーソルがあるのに、IME に「×」が出る
   Q  終了
 
@@ -667,11 +667,16 @@ function Wait-SessionUnlock($Deadline, $StopRequest, $Rows) {
   }
 }
 
-function Test-InputTarget($Target, $State) {
-  return $State.ForegroundStableDuringRead -and $State.GuiFocusQuerySucceeded -and $State.FocusPresent -and
-    $State.FocusThreadId -and $State.ForegroundProcessId -and $State.ForegroundProcessId -eq $State.FocusProcessId -and
-    $State.ForegroundProcessId -eq $Target.ForegroundProcessId -and $State.FocusThreadId -eq $Target.FocusThreadId -and
-    $State.Window -eq $Target.Window -and $State.FocusWindow -eq $Target.FocusWindow
+function Get-InputTargetMismatch($Target, $State) {
+  if (-not $State.ForegroundStableDuringRead) { return 'ForegroundUnstable' }
+  if (-not $State.GuiFocusQuerySucceeded) { return 'GuiQueryFailed' }
+  if (-not $State.FocusPresent -or -not $State.FocusThreadId) { return 'FocusMissing' }
+  if ($State.ForegroundProcessId -ne $State.FocusProcessId) { return 'FocusProcessMismatch' }
+  if (-not $State.ForegroundProcessId -or $State.ForegroundProcessId -ne $Target.ForegroundProcessId) { return 'ProcessChanged' }
+  if ($State.FocusThreadId -ne $Target.FocusThreadId) { return 'FocusThreadChanged' }
+  if ($State.Window -ne $Target.Window) { return 'WindowChanged' }
+  if ($State.FocusWindow -ne $Target.FocusWindow) { return 'FocusWindowChanged' }
+  return $null
 }
 
 function New-ToggleListener {
@@ -685,11 +690,13 @@ function Request-InputSnapshot($State) {
   return [Mozkey472Snapshot]::RequestTipSnapshot($State.Window, $State.ForegroundProcessId, $State.FocusThreadId)
 }
 
-function Add-InputSample($Rows, $Name, $State, $Details, [DateTime] $Time = [DateTime]::UtcNow) {
+function Add-InputSample($Rows, $Name, $State, $Details, [DateTime] $Time = [DateTime]::UtcNow, $Reason) {
   if ($State -and -not $Details) {
     $Details = "stable=$($State.ForegroundStableDuringRead) gui=$($State.GuiFocusQuerySucceeded) " +
       "focus=$($State.FocusPresent) caret=$($State.CaretPresent) menu=$($State.GuiMenuActive) " +
       "owner=$($State.GuiMenuOwnerPresent) layout=$($State.KeyboardLayout)"
+    if ($Reason) { $Details += " reason=$Reason" }
+    if ($Reason -eq 'GuiQueryFailed') { $Details += " guiError=$($State.GuiFocusQueryError)" }
   }
   $Rows.Add([pscustomobject]@{
     utc = $Time.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
@@ -721,12 +728,21 @@ function Wait-InputReturn($Rows, $Target, $Deadline, $StopRequest) {
   $state = Get-InputState
   Add-InputSample $Rows 'unlock' $state
   $limit = (Get-ActiveTime) + [TimeSpan]::FromSeconds(5).Ticks
-  while (-not (Test-InputTarget $Target $state) -and (Get-ActiveTime) -lt $limit) {
+  $retried = $false
+  while ($true) {
+    $reason = Get-InputTargetMismatch $Target $state
+    if (-not $reason) { return $state }
     if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+    if ((Get-ActiveTime) -ge $limit) {
+      if ($retried) { return $state }
+      Add-InputSample $Rows 'target.retry' $state -Reason $reason
+      Write-Information '10秒以内にロック前の空の入力欄に戻ってください。文字を入力せず、次の案内を待ってください。'
+      $retried = $true
+      $limit = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
+    }
     Start-Sleep -Milliseconds 50
     $state = Get-InputState
   }
-  return $state
 }
 
 function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
@@ -735,9 +751,10 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
     if ($Symptom -eq 'A') {
       $listener = New-ToggleListener
       $ready = Get-InputState
-      if (-not (Test-InputTarget $Target $ready)) { return $ready }
+      if (Get-InputTargetMismatch $Target $ready) { return $ready }
       if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
-      Write-Information '同じ入力欄で左 Alt+バッククォートを1回押し、IME の表示を確認してください。10秒後に自動で保存します。'
+      Write-Information '次の1操作のキーコードを記録します。左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
+      $listener.Start()
     } else {
       Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
     }
@@ -752,23 +769,25 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
   $previous = $Target
   while (Test-RecordingActive $Deadline $StopRequest) {
     $current = Get-InputState
-    if (-not (Test-InputTarget $Target $current)) { return $current }
+    if (Get-InputTargetMismatch $Target $current) { return $current }
     if ($previous.GuiMenuActive -ne $current.GuiMenuActive -or
         $previous.GuiMenuOwnerPresent -ne $current.GuiMenuOwnerPresent -or
         $previous.KeyboardLayout -ne $current.KeyboardLayout -or $previous.CaretPresent -ne $current.CaretPresent) {
       Add-InputSample $Rows 'change' $current
     }
+    if ((Get-ActiveTime) -ge $end) { return $current }
     if ($Listener) {
       $edges = $Listener.Read()
       if ($edges) {
         $verified = Get-InputState
-        if (-not (Test-InputTarget $Target $verified)) { return $verified }
-      }
-      foreach ($edge in $edges) {
-        Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details 'Raw Input'
+        if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+        if (Get-InputTargetMismatch $Target $verified) { return $verified }
+        if ((Get-ActiveTime) -ge $end) { return $verified }
+        foreach ($edge in $edges) {
+          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $edge.Details
+        }
       }
     }
-    if ((Get-ActiveTime) -ge $end) { return $current }
     $previous = $current
     Start-Sleep -Milliseconds 20
   }
@@ -782,16 +801,17 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
   $rows = [Collections.Generic.List[object]]::new()
   Add-InputSample $rows 'baseline' $target
   try {
-    if (-not (Test-InputTarget $target $target)) {
+    if (Get-InputTargetMismatch $target $target) {
       Write-Warning '入力先を確認できません。対象アプリの空の入力欄でやり直してください。'
       return
     }
 
     $before = if ($NoLock) { Get-InputState } else { Wait-InputReturn $rows $target $Deadline $StopRequest }
     if (-not $before -or -not (Test-RecordingActive $Deadline $StopRequest)) { return }
-    if (-not (Test-InputTarget $target $before)) {
-      Add-InputSample $rows 'target.unavailable' $before
-      Write-Warning '最初と同じ入力先を確認できません。切り替えを試さずに記録を終了します。'
+    $reason = Get-InputTargetMismatch $target $before
+    if ($reason) {
+      Add-InputSample $rows 'target.unavailable' $before -Reason $reason
+      Write-Warning "最初と同じ入力先を確認できません ($reason)。比較を中止します。"
       return
     }
     if (-not (Save-InputBoundary $rows 'before' $before -TipSnapshot:$TipSnapshot)) { return }
@@ -799,15 +819,13 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
 
     $after = Watch-InputChanges $rows $before $Symptom $Deadline $StopRequest
     if (-not $after) { return }
-    if (-not (Test-InputTarget $target $after)) {
-      Add-InputSample $rows 'target.unavailable' $after
-      Write-Warning '入力先が変わったか、確認できなくなったため、比較を中止しました。'
+    $reason = Get-InputTargetMismatch $target $after
+    if ($reason) {
+      Add-InputSample $rows 'target.unavailable' $after -Reason $reason
+      Write-Warning "入力先が変わったか、確認できなくなったため、比較を中止しました ($reason)。"
       return
     }
     [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
-    if ($Symptom -eq 'A' -and $rows.event -notcontains 'toggle.chord') {
-      Write-Warning '左 Alt+バッククォートを検出できませんでした。Mozkey に届いたかどうかは判断できません。'
-    }
   } finally {
     $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8
   }
