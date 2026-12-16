@@ -12,7 +12,9 @@
 
 EXE はソース管理に含めません。次のどちらかで、このソースに対応する実行ファイルを用意してください。
 
-1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。新しいフォルダーに一式を展開し、ソースファイルも残してください。
+1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
+  で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。
+  新しいフォルダーに一式を展開し、ソースファイルも残してください。
 2. 自分でビルドする場合は、Visual Studio の x64 開発者 PowerShell 7 以降で、リポジトリのルートから次を実行します。
 
    ```powershell
@@ -31,10 +33,13 @@ CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔�
 ## ロック解除の前後を記録する
 
 **ロックを解除したら、案内が出るまでキーやマウスに触れないでください。**
-[Mozkey #545](https://github.com/koyasi777/mozkey/pull/545) の修正を含む環境では、キー入力や IME を開く要求で内部コンテキストが作り直されることがあります。
+
+[Mozkey #545](https://github.com/koyasi777/mozkey/pull/545) の修正を含む環境では、
+キー入力や IME を開く要求で内部コンテキストが作り直されることがあります。
 先に切り替えを試すと、解除直後の状態が変わるおそれがあります。
 
-ロックしない場合と比べるには、[README のロック解除前後を比べる手順](README.md#ロック解除の前後を比べる)でコマンドの末尾に `-NoLock` を付け、同じ入力欄で試します。
+ロックしない場合と比べるには、[README のロック解除前後を比べる手順](README.md#ロック解除の前後を比べる)でコマンドの末尾に
+`-NoLock` を付け、同じ入力欄で試します。
 
 ### Mozkey の内部状態も比較する場合
 
@@ -49,7 +54,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -TipSnap
 
 ### ログの読み方
 
-保存先の `timeline.csv` を開いてください。Windows の記録と、最初の入力先と同じ PID・TID の ETW イベントが時刻順に並びます。ETW が使えなかった場合は Windows 側の記録だけが残ります。
+保存先の `timeline.csv` を開いてください。Windows の記録と、最初の入力先と同じ PID・TID の ETW イベントが時刻順に並びます。
+ETW が使えなかった場合は Windows 側の記録だけが残ります。
 
 | 確認したいこと | 見る箇所 |
 | --- | --- |
@@ -58,25 +64,32 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -TipSnap
 | 「×」とメニューの関係 | `change` と `after` の `menu`、`owner` を見ます。メニューモードだけでは、入力できない理由は分かりません。 |
 | 内部状態が変わったか | `before` と `after` の直後にある `tip.focus.snapshot` の `document`、`context`、`managed` を比べます。順に文書、TSF コンテキスト、Mozkey 内部コンテキストの有無を示します。 |
 
-**「A」の場合**
+#### 「A」の場合
 
-操作を案内する直前に Raw Input の受信を始め、観測が終わると解除します。同じキーボードで左 Alt を押したままバッククォート (`VK_OEM_3`) を押すと `toggle.chord`、どちらかを離すと `toggle.release` が残ります。「×」ではキーボードを監視しません。
+操作を案内する直前に `Raw Input` の受信を始め、観測が終わると解除します。
+同じキーボードで左 Alt を押したままバッククォート (`VK_OEM_3`) を押すと
+ `toggle.chord`、どちらかを離すと `toggle.release` が残ります。
 
-**内部状態**
+「×」ではキーボードを監視しません。
 
-各 `tip.reply` が `Acknowledged` でも、対応する `tip.focus.snapshot` が1件ずつあるか確認してください。`hr` や `top_hr` が負のときは取得に失敗しています。`context=1` で `managed` が 0 から 1 に変われば、2回の記録の間に Mozkey の内部コンテキストが作られた可能性があります。
+#### 内部状態
 
-Raw Input は観測中にキーボードの入力を受け取ります。ログに残すのは切り替え操作の開始と解除だけです。入力文字や端末の識別子は保存しません。
+各 `tip.reply` が `Acknowledged` でも、対応する `tip.focus.snapshot` が1件ずつあるか確認してください。
+`hr` や `top_hr` が負のときは取得に失敗しています。
 
-Raw Input の時刻は Windows のメッセージ時刻から換算した目安です。キー配列や変換によっては同時押しを検出できません。ログの欠落だけでは、操作が届かなかったとは断定できません。
+`context=1` で `managed` が 0 から 1 に変われば、2回の記録の間に Mozkey の内部コンテキストが作られた可能性があります。
+
+`Raw Input` は観測中にキーボードの入力を受け取ります。ログに残すのは切り替え操作の開始と解除だけです。入力文字や端末の識別子は保存しません。
+
+`Raw Input` の時刻は Windows のメッセージ時刻から換算した目安です。キー配列や変換によっては同時押しを検出できません。ログの欠落だけでは、操作が届かなかったとは断定できません。
 同じウィンドウを複数の入力欄で共有するアプリでは、欄の移動を検出できない場合があります。
 
 ## 症状が出た瞬間を手動で記録する
 
 ### 待機中に Windows のイベントも記録する
 
-[README の待機手順](README.md#症状が出るまで待つ)で症状の発生前からの Windows のイベント (ETW) も必要なら、PowerShell を「管理者として実行」で開き、
-引用符の中をスクリプトのパスに変えて次を実行します。
+[README の待機手順](README.md#症状が出るまで待つ)で症状の発生前からの Windows のイベント (ETW) も必要なら、
+PowerShell を「管理者として実行」で開き、引用符の中をスクリプトのパスに変えて次を実行します。
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch
@@ -161,16 +174,23 @@ F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状�
 pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
 ```
 
-1. 空の入力欄で Mozkey を選びます。Alt+バッククォートで切り替わることを確かめ、`A` に戻して `Ctrl+Shift+F8` を押します。「診断 DLL が応答しました」が出たら、同じ欄で Win+L を押して解除します。
-2. 解除後、同じ欄で Alt＋バッククォートを1回試します。`A` のままなら `Ctrl+Shift+F9`、切り替わったら `Ctrl+Shift+F10` を押します。続けて IME ボタンを左クリック、右クリックの順に各1回試します。
-3. `Ctrl+Shift+F11` で終了します。マークと `events.csv` は画面に表示された `C:\prog\mozkey-diagnostics\captures\capture-*` に保存されます。
+1. 空の入力欄で Mozkey を選びます。Alt+バッククォートで切り替わることを確かめ、`A` に戻して `Ctrl+Shift+F8` を押します。
+  「診断 DLL が応答しました」が出たら、同じ欄で Win+L を押して解除します。
+2. 解除後、同じ欄で Alt＋バッククォートを1回試します。`A` のままなら `Ctrl+Shift+F9`、切り替わったら `Ctrl+Shift+F10`
+   を押します。続けて IME ボタンを左クリック、右クリックの順に各1回試します。
+3. `Ctrl+Shift+F11` で終了します。マークと `events.csv` は画面に表示された
+  `C:\path\to\mozkey-diagnostics\captures\capture-*` に保存されます。
 
-マークの `TipSnapshotStatus` が `Acknowledged` なら、同じ PID と入力欄の TID で `TipSnapshotUtc` 直後に出る `tip.focus.snapshot` を確認します。`document`、`context`、`managed` は、取得できた文書、TSF コンテキスト、Mozkey の内部コンテキストの有無です。
-`Acknowledged` 以外のときは、内部状態を取得できたか判断できません。
+マークの `TipSnapshotStatus` が `Acknowledged` なら、同じ PID と入力欄の TID で
+   `TipSnapshotUtc` 直後に出る `tip.focus.snapshot` を確認します。
+   `document`、`context`、`managed` は、取得できた文書、TSF コンテキスト、Mozkey の内部コンテキストの有無です。
+   `Acknowledged` 以外のときは、内部状態を取得できたか判断できません。
 
-- キーの受信は `tip.keyboard.preserved` と `tip.keyboard.test_down` で確認します。
-- 左右クリックの受信は `tip.button.left` と `tip.button.right` で確認します。右クリックが届いた場合は `tip.button.popup_call` も照合してください。
-- `full_context_menu_enabled=0` はコンテキスト依存のメニュー項目が使えない状態です。ポップアップ全体が無効という意味ではなく、辞書・設定などの管理ツールはこの制限の対象外です。旧ログの `popup_enabled` も引き続き読み取れます。
+- キーの受信は `tip.keyboard.preserved` と `tip.keyboard.test_down` で確認します
+- 左右クリックの受信は `tip.button.left` と `tip.button.right` で確認します
+  - 右クリックが届いた場合は `tip.button.popup_call` も照合してください
+- `full_context_menu_enabled=0` はコンテキスト依存のメニュー項目が使えない状態です。
+  ポップアップ全体が無効という意味ではなく、辞書・設定などの管理ツールはこの制限の対象外です。旧ログの `popup_enabled` も引き続き読み取れます
 
 ## ロック前後の動作を比較する
 
@@ -262,16 +282,30 @@ Alt+バッククォートと左クリックによる切り替え、ツールチ�
 
 ## 診断版 Mozkey を導入する
 
-対象は [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。[#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
+対象は:
+
+- [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。
+- [診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。
+- [#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
 
 v1.4.0 で追加された入力開始・再開時のインジケーター処理を残して、診断ログを追加しています。
-`Native helpers` CI は下記コミットへのパッチ適用可否を検証します。
-`Diagnostic TIP` CI は診断パッチとビルド手順に関係する PR の変更時、または手動で、x64 DLL のコンパイル・リンクとパッチ内で変更した既存テストを実行します。
+
+- `Native helpers` CI は下記コミットへのパッチ適用可否を検証します。
+- `Diagnostic TIP` CI は診断パッチとビルド手順に関係する PR の変更時、または手動で、x64 DLL のコンパイル・リンクとパッチ内で変更した既存テストを実行します。
+
 MSI の生成・導入・実機動作は別途確認してください。
 
 ### DLL のビルドだけを検証する
 
-Windows x64、PowerShell 7、Git、Python 3.12 以降、Bazelisk、Visual Studio の x64 C++ ツール・ATL・Windows SDK が必要です。
+- Windows x64
+- PowerShell 7
+- Git
+- Python 3.12 以降
+- Bazelisk
+- Visual Studio の x64 C++ ツール・ATL・Windows SDK
+
+が必要です。
+
 LLVM と MSYS2 は上流の `update_deps.py` が固定版を取得します。Qt、Ninja、WiX、日次辞書と同梱 LLM の準備は省きます。
 上流のビルドツールに合わせて、チェックアウト先には空白・日本語などを含まない短いパスを使ってください。
 
@@ -307,7 +341,10 @@ $bundle = $PWD.Path
 
 ### 2. 診断パッチを適用する
 
-[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md) の準備を済ませてください。次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
+[公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
+の準備を済ませてください。
+
+次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
 
 ```powershell
 Set-Location ..
@@ -423,14 +460,16 @@ ETL は 16 MB の循環形式です。古いイベントを上書きしても欠
 ### 記録するデータ
 
 診断版はセキュアモードや、TSF が返すプライベート、パスワード、PIN の入力スコープに応じてイベントを抑えます。
+
 入力スコープはフォーカス移動後に更新されます。入力した文字列、ウィンドウのタイトル、選んだメニュー項目は記録しません。
+
 Windows プロバイダーから CSV に出すのはメタデータのみです。
 
 ## 参照
 
-隔離テストの元は `focus_control.cc` と `fix/windows-tsf-context-initialization` の回帰テストです。
-ブランチ側のテストは `src/win32/tip/tsf_context_initialization_smoke.cc` にあります。
-復帰を模擬した3ケース (キー、左クリック、Windows が変換した切り替えキー) は、修正前に失敗し、修正後に成功しました。
+- 隔離テストの元は `focus_control.cc` と `fix/windows-tsf-context-initialization` の回帰テストです。
+- ブランチ側のテストは `src/win32/tip/tsf_context_initialization_smoke.cc` にあります。
+- 復帰を模擬した3ケース (キー、左クリック、Windows が変換した切り替えキー) は、修正前に失敗し、修正後に成功しました。
 
 - [Mozkey Issue #472](https://github.com/koyasi777/mozkey/issues/472)
 - [付属の隔離テスト用 DLL の v1.1.0 診断パッチ](https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/e794d44ad22659eb7281ab516ef62f015c4f9b5d658e3feb2fd558d8b3a04b17/Mozkey-v1.1.0-diagnostics.patch)
