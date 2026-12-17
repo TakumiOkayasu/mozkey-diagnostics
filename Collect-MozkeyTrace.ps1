@@ -803,7 +803,10 @@ function Wait-DiagnosisTarget($Rows, $Name, $Deadline, $StopRequest) {
       else {
         $verified = Get-InputState
         $reason = Get-InputTargetMismatch $state $verified
-        if (!$reason) { return $verified }
+        if (!$reason) {
+          $verified['Application'] = $actual
+          return $verified
+        }
       }
     }
     if ((Get-ActiveTime) -ge $until) {
@@ -920,7 +923,8 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       return
     }
 
-    $app = Get-InputProcessName $target.ForegroundProcessId
+    $app = if ($name) { $target.Application } else { Get-InputProcessName $target.ForegroundProcessId }
+    if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
     if (!$app) { $app = 'アプリ名不明' }
     Write-Information "比較対象  $app  PID=$($target.ForegroundProcessId) TID=$($target.FocusThreadId) HKL=$($target.KeyboardLayout)"
     $before = if ($NoLock) { Get-InputState } else { Wait-InputReturn $rows $target $Deadline $StopRequest }
@@ -997,6 +1001,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       $manifest['TargetProcess'] = $TargetProcess
       $manifest['KeyboardRequested'] = $Keyboard
       $manifest['HardwareLayoutRequested'] = $HardwareLayout
+      if ($TargetProcess) { Write-Information "指定したアプリ  $TargetProcess" }
       Write-Information "症状=$Symptom キーボード(申告)=$Keyboard Windows配列(申告)=$HardwareLayout ロック=$(-not $NoLock) 内部状態=$([bool]$TipSnapshot)"
       $manifest['NoLock'] = [bool]$NoLock
     }
