@@ -485,6 +485,19 @@ try {
     }
   }
 
+  # Resolving a PID can race Stop. No lock or operation should be requested.
+  Invoke-TestCase 'stop during process validation prevents the lock prompt' {
+    function Get-InputState { New-InputState }
+    function Wait-GuidedSnapshot { $true }
+    function Get-InputProcessName {
+      [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
+      return 'Editor'
+    }
+    function Wait-SessionUnlock { throw 'Prompted for lock after Stop.' }
+    $null = & $invokeCollector -Symptom A -TargetProcess Editor
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Leaked the trace after Stop.'
+  }
+
   # A reused HWND is insufficient if its owner, thread or GUI state changed.
   Invoke-TestCase 'invalid or replaced targets suppress both sampling and the toggle prompt' {
     function Start-Sleep {}
