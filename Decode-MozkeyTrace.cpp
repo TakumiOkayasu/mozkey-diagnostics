@@ -59,6 +59,7 @@ constexpr auto kMozkeyEvents = std::to_array<std::string_view>({
 	"tip.keyboard.preserved",
 	"tip.keyboard.preserved_result",
 	"tip.keyboard.process_result",
+	"tip.keyboard.observation",
 	"tip.button.left",
 	"tip.button.right",
 	"tip.button.popup_call",
@@ -190,6 +191,23 @@ bool IsMozkeyField(std::string_view event, std::string_view field)
 	return (value == 0 || value == 1) && std::ranges::contains(kMozkeyBooleanFields, name);
 }
 
+bool IsKeyboardObservation(std::string_view details)
+{
+	bool callback_seen = false;
+	for (const std::string_view prefix : {"tested=", " down=", " preserved="}) {
+		if (!details.starts_with(prefix)) {
+			return false;
+		}
+		details.remove_prefix(prefix.size());
+		if (!details.starts_with('0') && !details.starts_with('1')) {
+			return false;
+		}
+		callback_seen = callback_seen || details.front() == '1';
+		details.remove_prefix(1);
+	}
+	return details == " toggle=0" || (callback_seen && details == " toggle=1");
+}
+
 DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 {
 	constexpr auto invalid_payload = std::unexpected {DecodeError::kInvalidMozkeyPayload};
@@ -230,12 +248,18 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 
 	const bool has_details = event_end != std::string_view::npos;
 	const auto details = has_details ? text.substr(event_end + 1) : std::string_view {};
-	const bool has_valid_fields = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [event](auto field) {
-		return IsMozkeyField(*event, std::string_view(field));
-	});
 
-	if (has_details && !has_valid_fields) {
-		return invalid_payload;
+	if (*event == "tip.keyboard.observation") {
+		if (!IsKeyboardObservation(details)) {
+			return invalid_payload;
+		}
+	} else if (has_details) {
+		const bool valid = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [event](auto field) {
+			return IsMozkeyField(*event, std::string_view(field));
+		});
+		if (!valid) {
+			return invalid_payload;
+		}
 	}
 
 	return Row {"mozkey", *event, std::string(details)};

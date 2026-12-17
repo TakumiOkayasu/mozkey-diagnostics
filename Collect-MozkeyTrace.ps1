@@ -436,7 +436,25 @@ function Test-FocusSnapshot([string] $Details) {
     $fields.context -le $fields.document -and $fields.managed -le $fields.context
 }
 
-function Export-InputTimeline($Path) {
+function Write-KeyObservation($Details) {
+  if ($Details -cnotmatch '^tested=([01]) down=([01]) preserved=([01]) toggle=([01])$') {
+    Write-Information 'Mozkey のキー通知は判定不能です。診断 DLL の版と操作前後の記録を確認してください。'
+    return
+  }
+  $paths = @(
+    if ($Matches[2] -eq '1') { '押下処理' }
+    if ($Matches[3] -eq '1') { '予約キー' }
+  )
+  if (!$paths.Count -and $Matches[1] -eq '0') {
+    Write-Information 'Mozkey で修飾キーを除く押下・予約キーの通知なし。Raw Input の記録と照合してください。'
+    return
+  }
+  $route = if ($paths.Count) { $paths -join '・' } else { '事前判定のみ' }
+  $toggle = if ($Matches[4] -eq '1') { '切り替え候補あり' } else { '切り替え候補なし' }
+  Write-Information "Mozkey のキー通知  $route ($toggle)"
+}
+
+function Export-InputTimeline($Path, [switch] $ObserveKeys) {
   $samples = @(Import-Csv -LiteralPath (Join-Path $Path 'win32.csv'))
   $target = $samples[0]
   $events = Join-Path $Path 'events.csv'
@@ -449,6 +467,8 @@ function Export-InputTimeline($Path) {
   }
   @($samples; $matching) | Sort-Object utc -Stable | Select-Object utc, pid, tid, source, event, details |
     Export-Csv -LiteralPath (Join-Path $Path 'timeline.csv') -Encoding utf8
+  $validPhases = @()
+  $observation = $null
   for ($i = 1; $i -lt $samples.Count; $i++) {
     $reply = $samples[$i]
     if ($reply.event -ne 'tip.reply' -or $reply.details -ne 'Acknowledged') { continue }
@@ -460,7 +480,20 @@ function Export-InputTimeline($Path) {
       Write-Warning "$($start.event) に対応する tip.focus.snapshot を特定できません。内部状態の比較はできません。"
     } elseif (-not (Test-FocusSnapshot $snapshots[0].details)) {
       Write-Warning "$($start.event) の内部状態を比較できません。timeline.csv で tip.focus.snapshot の取得結果を確認してください。"
+    } elseif ($ObserveKeys) {
+      $validPhases += $start.event
+      if ($start.event -eq 'after') {
+        $summaries = @($matching | Where-Object {
+          $_ -and $_.source -eq 'mozkey' -and $_.event -eq 'tip.keyboard.observation' -and
+            $_.utc -ge $start.utc -and $_.utc -le $reply.utc
+        })
+        if ($summaries.Count -eq 1) { $observation = $summaries[0].details }
+      }
     }
+  }
+  if ($ObserveKeys) {
+    if (($validPhases -join ',') -ne 'before,after') { $observation = $null }
+    Write-KeyObservation $observation
   }
 }
 
@@ -513,7 +546,10 @@ function Complete-Capture($Capture) {
   catch { Write-Warning "ETL を変換できませんでした。events.etl は残っています。`n$($_.Exception.Message)" }
   if ([IO.File]::Exists((Join-Path $Capture.Path 'win32.csv'))) {
     try {
-      Export-InputTimeline $Capture.Path
+      $manifest = $Capture.Manifest
+      $observe = $manifest.PSObject.Properties['TipSnapshotRequested'] -and $manifest.TipSnapshotRequested -and
+        $manifest.PSObject.Properties['Symptom'] -and $manifest.Symptom -eq 'A'
+      Export-InputTimeline $Capture.Path -ObserveKeys:$observe
     } catch {
       Write-Warning "timeline.csv を作成できませんでした。win32.csv と ETW の記録を確認してください。`n$($_.Exception.Message)"
     }
@@ -742,8 +778,8 @@ function New-ToggleListener {
   return [Mozkey472Toggle]::new()
 }
 
-function Request-InputSnapshot($State) {
-  return [Mozkey472Snapshot]::RequestTipSnapshot($State.Window, $State.ForegroundProcessId, $State.FocusThreadId)
+function Request-InputSnapshot($State, $Phase, $Token) {
+  return [Mozkey472Snapshot]::RequestTipSnapshot($State.Window, $State.ForegroundProcessId, $State.FocusThreadId, $Phase, $Token)
 }
 
 function Add-InputSample($Rows, $Name, $State, $Details, [DateTime] $Time = [DateTime]::UtcNow, $Reason) {
@@ -764,11 +800,13 @@ function Add-InputSample($Rows, $Name, $State, $Details, [DateTime] $Time = [Dat
   })
 }
 
-function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot) {
+function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot, [int] $Token = 0) {
   Add-InputSample $Rows $Name $State
   if (-not $TipSnapshot) { return $true }
 
-  $reply = Request-InputSnapshot $State
+  # Zero keeps X and ordinary snapshots passive. Pair the two A requests.
+  $phase = if (!$Token) { 0 } elseif ($Name -eq 'before') { 1 } else { 2 }
+  $reply = Request-InputSnapshot $State $phase $Token
   Add-InputSample $Rows 'tip.reply' $State $reply
   if ($reply -eq 'Acknowledged') { return $true }
 
@@ -883,7 +921,8 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       return
     }
     Write-Information "入力先のレイアウト (HKL) $($target.KeyboardLayout) → $($before.KeyboardLayout)"
-    if (-not (Save-InputBoundary $rows 'before' $before -TipSnapshot:$TipSnapshot)) { return }
+    $token = if ($TipSnapshot -and $Symptom -eq 'A') { Get-Random -Minimum 1 -Maximum ([int]::MaxValue) } else { 0 }
+    if (-not (Save-InputBoundary $rows 'before' $before -TipSnapshot:$TipSnapshot -Token $token)) { return }
     if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
 
     $after = Watch-InputChanges $rows $before $Symptom $Deadline $StopRequest
@@ -894,7 +933,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       Write-Warning "入力先が変わったか、確認できなくなったため、比較を中止しました ($reason)。"
       return
     }
-    [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
+    [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot -Token $token)
   } finally {
     $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8
     $sources = @($rows | Where-Object event -Like 'toggle.*' | ForEach-Object {
