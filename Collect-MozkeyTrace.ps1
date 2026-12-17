@@ -841,10 +841,11 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
       $edges = $Listener.Read()
       if ($edges) {
         $verified = Get-InputState
-        if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
         if (Get-InputTargetMismatch $Target $verified) { return $verified }
-        if ((Get-ActiveTime) -ge $end) { return $verified }
         foreach ($edge in $edges) {
+          # Writing a line can block while another shell requests Stop.
+          if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+          if ((Get-ActiveTime) -ge $end) { return $verified }
           $device = if ($edge.Source) { $edge.Source } else { 'unknown' }
           $details = "$($edge.Details) device=$device model=$($edge.Model)"
           Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $details
