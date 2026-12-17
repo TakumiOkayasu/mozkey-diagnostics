@@ -18,9 +18,14 @@ inline std::string_view Registration(DWORD processId) {
 	std::vector<unsigned char> buffer(initialBytes);
 	ULONG used {};
 	auto query = [&] {
-		return EnumerateTraceGuidsEx(TraceGuidQueryInfo, &provider,
-									 sizeof(provider), buffer.data(),
-									 static_cast<ULONG>(buffer.size()), &used);
+		return EnumerateTraceGuidsEx(
+			TraceGuidQueryInfo,
+			&provider,
+			sizeof(provider),
+			buffer.data(),
+			static_cast<ULONG>(buffer.size()),
+			&used
+		);
 	};
 	auto status = query();
 	if (status == ERROR_INSUFFICIENT_BUFFER) {
@@ -31,8 +36,7 @@ inline std::string_view Registration(DWORD processId) {
 		return "notObserved";
 	}
 	TRACE_GUID_INFO header {};
-	if (status != ERROR_SUCCESS || used < sizeof(header) ||
-		used > buffer.size()) {
+	if (status != ERROR_SUCCESS || used < sizeof(header) || used > buffer.size()) {
 		return "unknown";
 	}
 	std::memcpy(&header, buffer.data(), sizeof(header));
@@ -46,9 +50,10 @@ inline std::string_view Registration(DWORD processId) {
 		if (instance.Pid == processId) {
 			return "registered";
 		}
-		if (index + 1 < header.InstanceCount &&
-			(instance.NextOffset < sizeof(instance) ||
-			 instance.NextOffset > used - offset)) {
+		if (index + 1 == header.InstanceCount) {
+			break;
+		}
+		if (instance.NextOffset < sizeof(instance) || instance.NextOffset > used - offset) {
 			return "unknown";
 		}
 		offset += instance.NextOffset;

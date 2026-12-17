@@ -55,16 +55,16 @@ void Check(bool succeeded, std::string_view operation) {
 std::string Now() {
 	FILETIME time {};
 	GetSystemTimePreciseAsFileTime(&time);
-	const auto stamp =
-		ToUtcTimestamp(Timestamp {std::bit_cast<std::int64_t>(time)});
+	const auto stamp = ToUtcTimestamp(Timestamp {std::bit_cast<std::int64_t>(time)});
 	return std::string(std::string_view {*stamp});
 }
 
 fs::path Root() {
 	PWSTR local {};
-	Check(SUCCEEDED(
-			  SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)),
-		  "LocalAppData");
+	Check(
+		SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)),
+		"LocalAppData"
+	);
 	const auto captureDir = fs::path(local) / L"MozkeyDiagnostics";
 	CoTaskMemFree(local);
 	fs::create_directories(captureDir);
@@ -79,32 +79,39 @@ void Zip(const fs::path &captureDir) {
 	wchar_t args[] = L"tar.exe -a -cf diagnostics.zip report.json timeline.csv";
 	STARTUPINFOW startup {sizeof(STARTUPINFOW)};
 	PROCESS_INFORMATION process {};
-	Check(CreateProcessW(tar.c_str(), args, nullptr, nullptr, FALSE,
-						 CREATE_NO_WINDOW, nullptr, captureDir.c_str(),
-						 &startup, &process),
-		  "tar.exe");
+	const auto launched = CreateProcessW(
+		tar.c_str(),
+		args,
+		nullptr,
+		nullptr,
+		FALSE,
+		CREATE_NO_WINDOW,
+		nullptr,
+		captureDir.c_str(),
+		&startup,
+		&process
+	);
+	Check(launched != FALSE, "tar.exe");
 	CloseHandle(process.hThread);
 	DWORD code = 1;
+	const auto waitStatus = WaitForSingleObject(process.hProcess, kArchiveTimeoutMs);
 	const bool finished =
-		WaitForSingleObject(process.hProcess, kArchiveTimeoutMs) ==
-			WAIT_OBJECT_0 &&
-		GetExitCodeProcess(process.hProcess, &code);
+		waitStatus == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
 	CloseHandle(process.hProcess);
-	Check(finished && code == 0 &&
-			  fs::file_size(captureDir / "diagnostics.zip") > 0,
-		  "ZIP");
+	Check(finished && code == 0 && fs::file_size(captureDir / "diagnostics.zip") > 0, "ZIP");
 	fs::remove(captureDir / "timeline.csv");
 	fs::remove(captureDir / "report.json");
 }
 
 struct Target {
-	DWORD pid {}, tid {};
+	DWORD pid {};
+	DWORD tid {};
 	unsigned long layout {};
 	bool focus {};
 	bool operator==(const Target &) const = default;
 
 	static Target Read() {
-		Target target;
+		Target target {};
 		const HWND window = GetForegroundWindow();
 		if (!window) {
 			return {};
@@ -115,26 +122,36 @@ struct Target {
 			return {};
 		}
 		target.focus = gui.hwndFocus != nullptr;
-		target.layout = static_cast<unsigned long>(
-			reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(target.tid)));
+		target.layout =
+			static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(target.tid)));
 		return window == GetForegroundWindow() ? target : Target {};
 	}
 
 	std::string Line(std::string_view eventName) const {
-		return std::format("{},{},{},resident,,{},hkl=0x{:08X} focus={} ",
-						   Now(), pid, tid, eventName, layout, focus);
+		return std::format(
+			"{},{},{},resident,,{},hkl=0x{:08X} focus={} ",
+			Now(),
+			pid,
+			tid,
+			eventName,
+			layout,
+			focus
+		);
 	}
 };
 
 void Export(const fs::path &captureDir, const resident::History &history) {
-	std::vector<std::string> lines;
+	std::vector<std::string> lines {};
 	for (const auto &row : history.rows) {
 		lines.push_back(row.second);
 	}
 	const auto start = lines.front().substr(0, kTimestampLength);
-	unsigned tsf {}, tip {}, rejected {};
+	unsigned tsf {};
+	unsigned tip {};
+	unsigned rejected {};
 	const auto summary = ReadTrace(
-		captureDir / "events.etl", [] {},
+		captureDir / "events.etl",
+		[] {},
 		[&](const Event &event) {
 			auto line = resident::DecodeRow(event);
 			if (!line) {
@@ -143,7 +160,8 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 				(event.provider == Provider::kMozkey ? tip : tsf)++;
 				lines.push_back(std::move(*line));
 			}
-		});
+		}
+	);
 	Check(summary.has_value(), "ETL decode");
 	std::ranges::stable_sort(lines, {}, [](const std::string &line) {
 		return std::string_view(line).substr(0, kTimestampLength);
@@ -156,11 +174,22 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	timeline.close();
 	const auto evidence = resident::CollectEvidence(lines);
 	std::ofstream report(captureDir / "report.json");
+	constexpr auto reportPattern =
+		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
+		R"("eventsLost":{},"buffersLost":{},"historyTruncated":{},)"
+		R"("tipObserved":{},"evidence":{}}})";
 	report << std::format(
-		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},"eventsLost":{},"buffersLost":{},"historyTruncated":{},"tipObserved":{},"evidence":{}}})",
-		evidence.size(), tsf, tip, rejected, summary->events_lost,
-		summary->buffers_lost, history.truncated, tip > 0,
-		resident::EvidenceJson(evidence));
+		reportPattern,
+		evidence.size(),
+		tsf,
+		tip,
+		rejected,
+		summary->events_lost,
+		summary->buffers_lost,
+		history.truncated,
+		tip > 0,
+		resident::EvidenceJson(evidence)
+	);
 	report.close();
 	Check(timeline && report, "CSV/JSON");
 	Zip(captureDir);
@@ -168,15 +197,16 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 
 struct Recorder {
 	NOTIFYICONDATAW icon {sizeof(NOTIFYICONDATAW)};
-	fs::path captureDir;
-	std::wstring session;
-	resident::History history;
-	resident::Toggle toggle;
-	resident::Comparison comparison;
-	std::future<void> pending;
+	fs::path captureDir {};
+	std::wstring session {};
+	resident::History history {};
+	resident::Toggle toggle {};
+	resident::Comparison comparison {};
+	std::future<void> pending {};
 	Target last {};
 	ULONGLONG lastSampleMs {};
-	bool running {}, locked {};
+	bool running {};
+	bool locked {};
 
 	void Notify(const wchar_t *message) {
 		icon.uFlags = NIF_INFO;
@@ -190,17 +220,13 @@ struct Recorder {
 		GUID id {};
 		Check(SUCCEEDED(CoCreateGuid(&id)), "GUID");
 		wchar_t guid[sizeof("{00000000-0000-0000-0000-000000000000}")] {};
-		Check(StringFromGUID2(id, guid, static_cast<int>(std::size(guid))) != 0,
-			  "Format GUID");
+		Check(StringFromGUID2(id, guid, static_cast<int>(std::size(guid))) != 0, "Format GUID");
 		std::wstring suffix(guid);
-		std::erase_if(suffix, [](wchar_t ch) {
-			return ch == L'{' || ch == L'}' || ch == L'-';
-		});
+		std::erase_if(suffix, [](wchar_t ch) { return ch == L'{' || ch == L'}' || ch == L'-'; });
 		session = L"Mozkey472-" + suffix;
 		captureDir = Root() / suffix;
 		Check(fs::create_directory(captureDir), "capture directory");
-		const int status =
-			StartTraceSession(session, captureDir / "events.etl", true);
+		const int status = StartTraceSession(session, captureDir / "events.etl", true);
 		Check(status == 0, "ETW start/provider (run as administrator)");
 		running = true;
 		lastSampleMs = 0;
@@ -214,13 +240,18 @@ struct Recorder {
 	}
 
 	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
-		const auto change =
-			comparison.Observe(marker, state.pid, state.tid, state.layout);
-		history.Mark(tickMs, marker,
-					 state.Line("marker") +
-						 std::format("provider={} hklVsOpposite={} result=",
-									 resident::Registration(state.pid),
-									 change));
+		const auto change = comparison.Observe(marker, state.pid, state.tid, state.layout);
+		auto row = state.Line("marker");
+		const auto provider = resident::Registration(state.pid);
+		row += std::format("provider={} hklVsOpposite={} result=", provider, change);
+		history.Mark(tickMs, marker, std::move(row));
+	}
+
+	bool ExportReady() const {
+		if (!pending.valid()) {
+			return false;
+		}
+		return pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 	}
 
 	void FinishExport() {
@@ -245,8 +276,7 @@ struct Recorder {
 		}
 		// Do not block the window thread on decoding or compression.
 		FinishExport();
-		pending = std::async(std::launch::async, Export, completedDir,
-							 std::move(batch));
+		pending = std::async(std::launch::async, Export, completedDir, std::move(batch));
 		if (!resumeRecording) {
 			FinishExport();
 		}
@@ -254,8 +284,7 @@ struct Recorder {
 
 	void Sample(ULONGLONG tickMs) {
 		const auto state = locked ? Target {} : Target::Read();
-		if (!lastSampleMs || state != last ||
-			tickMs - lastSampleMs >= kHeartbeatMs) {
+		if (!lastSampleMs || state != last || tickMs - lastSampleMs >= kHeartbeatMs) {
 			history.Add(tickMs, state.Line("state"));
 			lastSampleMs = tickMs;
 			last = state;
@@ -265,42 +294,44 @@ struct Recorder {
 	void Input(LPARAM rawInputHandle, ULONGLONG tickMs) {
 		RAWINPUT raw {};
 		UINT size = sizeof(raw);
-		const UINT bytes =
-			GetRawInputData(reinterpret_cast<HRAWINPUT>(rawInputHandle),
-							RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER));
-		if (locked || bytes == UINT_MAX ||
-			bytes < sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) ||
-			raw.header.dwType != RIM_TYPEKEYBOARD) {
+		const UINT bytes = GetRawInputData(
+			reinterpret_cast<HRAWINPUT>(rawInputHandle),
+			RID_INPUT,
+			&raw,
+			&size,
+			sizeof(RAWINPUTHEADER)
+		);
+		constexpr auto keyboardBytes = sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD);
+		const bool incomplete = bytes == UINT_MAX || bytes < keyboardBytes;
+		if (locked || incomplete || raw.header.dwType != RIM_TYPEKEYBOARD) {
 			return;
 		}
 		const auto &key = raw.data.keyboard;
 		const bool altPressed = (GetAsyncKeyState(VK_MENU) & kKeyDownMask) != 0;
-		if (toggle.Accept(key.VKey, key.MakeCode, key.Flags, altPressed,
-						  reinterpret_cast<ULONG_PTR>(raw.header.hDevice))) {
-			// Emit only the two fixed-width hexadecimal model IDs. Never store
-			// device handles, HID paths, serial numbers or keyboard text.
-			std::wstring path(kDevicePathCapacity, L'\0');
-			UINT length = static_cast<UINT>(path.size());
-			const auto used = GetRawInputDeviceInfoW(
-				raw.header.hDevice, RIDI_DEVICENAME, path.data(), &length);
-			const auto model =
-				used < path.size()
-					? resident::Model(std::wstring_view(path).substr(0, used))
-					: "unknown";
-			history.Add(
-				tickMs,
-				Target::Read().Line(key.Flags ? "toggle.up" : "toggle.down") +
-					std::format(
-						"vk=0x{:02X} scan=0x{:02X} flags=0x{:02X} model={}",
-						key.VKey, key.MakeCode, key.Flags, model));
+		const auto device = reinterpret_cast<ULONG_PTR>(raw.header.hDevice);
+		if (!toggle.Accept(key.VKey, key.MakeCode, key.Flags, altPressed, device)) {
+			return;
 		}
+		// Emit only the two fixed-width hexadecimal model IDs. Never store
+		// device handles, HID paths, serial numbers or keyboard text.
+		std::wstring path(kDevicePathCapacity, L'\0');
+		UINT length = static_cast<UINT>(path.size());
+		const auto used =
+			GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_DEVICENAME, path.data(), &length);
+		std::string model = "unknown";
+		if (used < path.size()) {
+			model = resident::Model(std::wstring_view(path).substr(0, used));
+		}
+		const auto event = key.Flags ? "toggle.up" : "toggle.down";
+		auto row = Target::Read().Line(event);
+		constexpr auto pattern = "vk=0x{:02X} scan=0x{:02X} flags=0x{:02X} model={}";
+		row += std::format(pattern, key.VKey, key.MakeCode, key.Flags, model);
+		history.Add(tickMs, std::move(row));
 	}
 };
 
-LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
-							LPARAM lParam) {
-	auto *recorder =
-		reinterpret_cast<Recorder *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+	auto *recorder = reinterpret_cast<Recorder *>(GetWindowLongPtrW(window, GWLP_USERDATA));
 	if (!recorder) {
 		return DefWindowProcW(window, message, wParam, lParam);
 	}
@@ -311,20 +342,16 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
 		case WM_HOTKEY:
 			if (wParam == kStopHotkey) {
 				PostMessageW(window, WM_CLOSE, 0, 0);
-			} else if (!recorderState.locked && wParam >= VK_F8 &&
-					   wParam <= VK_F10) {
+			} else if (!recorderState.locked && wParam >= VK_F8 && wParam <= VK_F10) {
 				const auto marker = kMarkers[wParam - VK_F8];
 				recorderState.Mark(marker, tickMs, Target::Read());
-				recorderState.Notify(marker == Marker::Works
-										 ? L"正常を記録しました"
-										 : L"症状を記録しました");
+				const bool recovered = marker == Marker::Works;
+				recorderState.Notify(recovered ? L"正常を記録しました" : L"症状を記録しました");
 			}
 			return 0;
 		case WM_TIMER:
 			recorderState.Sample(tickMs);
-			if (recorderState.pending.valid() &&
-				recorderState.pending.wait_for(std::chrono::seconds(0)) ==
-					std::future_status::ready) {
+			if (recorderState.ExportReady()) {
 				recorderState.FinishExport();
 			}
 			if (recorderState.history.Due(tickMs)) {
@@ -337,7 +364,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
 				recorderState.toggle = {};
 				recorderState.history.Add(
 					tickMs,
-					Target {}.Line(recorderState.locked ? "lock" : "unlock"));
+					Target {}.Line(recorderState.locked ? "lock" : "unlock")
+				);
 			}
 			return 0;
 		case WM_INPUT:
@@ -346,14 +374,19 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
 		case kTray:
 			if (lParam == WM_RBUTTONUP) {
 				HMENU menu = CreatePopupMenu();
-				AppendMenuW(menu, MF_STRING, kSaveAndExit,
-							L"保存して終了 (Ctrl+Shift+F11)");
+				AppendMenuW(menu, MF_STRING, kSaveAndExit, L"保存して終了 (Ctrl+Shift+F11)");
 				POINT cursorPosition {};
 				GetCursorPos(&cursorPosition);
 				SetForegroundWindow(window);
-				const auto action =
-					TrackPopupMenu(menu, TPM_RETURNCMD, cursorPosition.x,
-								   cursorPosition.y, 0, window, nullptr);
+				const auto action = TrackPopupMenu(
+					menu,
+					TPM_RETURNCMD,
+					cursorPosition.x,
+					cursorPosition.y,
+					0,
+					window,
+					nullptr
+				);
 				DestroyMenu(menu);
 				if (action == kSaveAndExit) {
 					PostMessageW(window, WM_CLOSE, 0, 0);
@@ -379,15 +412,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
 
 void Monitor(HWND window, Recorder &recorderState) {
 	for (int hotkey = VK_F8; hotkey <= kStopHotkey; ++hotkey) {
-		Check(RegisterHotKey(window, hotkey,
-							 MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, hotkey),
-			  "Ctrl+Shift+F8..F11 unavailable");
+		Check(
+			RegisterHotKey(window, hotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, hotkey),
+			"Ctrl+Shift+F8..F11 unavailable"
+		);
 	}
-	const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage,
-								   RIDEV_INPUTSINK, window};
+	const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage, RIDEV_INPUTSINK, window};
 	Check(RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard)), "Raw Input");
-	Check(WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION),
-		  "WTS");
+	Check(WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION), "WTS");
 	recorderState.icon.hWnd = window;
 	recorderState.icon.uID = 1;
 	recorderState.icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -395,24 +427,22 @@ void Monitor(HWND window, Recorder &recorderState) {
 	recorderState.icon.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
 	wcscpy_s(
 		recorderState.icon.szTip,
-		L"Mozkey | Ctrl+Shift+F8 × / F9 Aのまま / F10 正常 / F11 保存終了");
+		L"Mozkey | Ctrl+Shift+F8 × / F9 Aのまま / F10 正常 / F11 保存終了"
+	);
 	Check(Shell_NotifyIconW(NIM_ADD, &recorderState.icon), "tray icon");
 	Check(SetTimer(window, kTimer, kSampleIntervalMs, nullptr) != 0, "timer");
 	recorderState.Start();
-	SetWindowLongPtrW(window, GWLP_USERDATA,
-					  reinterpret_cast<LONG_PTR>(&recorderState));
+	SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&recorderState));
 	recorderState.Sample(GetTickCount64());
-	recorderState.Notify(
-		L"待機中です。Ctrl+Shift+F8 × / F9 Aのまま / F10 正常 / F11 保存終了");
+	recorderState.Notify(L"待機中です。Ctrl+Shift+F8 × / F9 Aのまま / F10 正常 / F11 保存終了");
 	MSG message {};
-	int status;
+	int status {};
 	while ((status = GetMessageW(&message, nullptr, 0, 0)) > 0) {
 		DispatchMessageW(&message);
 	}
 	SetWindowLongPtrW(window, GWLP_USERDATA, 0);
 	if (status < 0 || message.wParam != 0) {
-		throw std::runtime_error(
-			"Recording interrupted. Check LocalAppData/MozkeyDiagnostics.");
+		throw std::runtime_error("Recording interrupted. Check LocalAppData/MozkeyDiagnostics.");
 	}
 	recorderState.Sample(GetTickCount64());
 	recorderState.Save(false);
@@ -421,28 +451,35 @@ void Monitor(HWND window, Recorder &recorderState) {
 // Exercise the real ETW transport with a synthetic callback from another
 // thread, then with a callback and an open transition on the target thread.
 void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
-	recorder.history.Add(GetTickCount64(),
-						 target.Line("toggle.down") +
-							 (marker == Marker::Works ? "vk=0x19" : "vk=0xC0"));
+	recorder.history.Add(
+		GetTickCount64(),
+		target.Line("toggle.down") + (marker == Marker::Works ? "vk=0x19" : "vk=0xC0")
+	);
 	Sleep(20); // ETW uses the system clock, with coarser precision than Now().
 	const auto emit = [] {
 		REGHANDLE provider {};
-		Check(EventRegister(&kMozkeyProvider, nullptr, nullptr, &provider) ==
-				  ERROR_SUCCESS,
-			  "Test provider");
+		Check(
+			EventRegister(&kMozkeyProvider, nullptr, nullptr, &provider) == ERROR_SUCCESS,
+			"Test provider"
+		);
 		const auto registered = resident::Registration(GetCurrentProcessId());
 		constexpr UCHAR information = 4;
 		constexpr ULONGLONG inputDiagnostic = 0x1;
 		const auto keyStatus = EventWriteString(
-			provider, information, inputDiagnostic,
-			L"tip.keyboard.down_result key=25 hr=0 eaten=1 open=0");
-		const auto modeStatus =
-			EventWriteString(provider, information, inputDiagnostic,
-							 L"tip.mode.open_change scheduled=1 open=1");
+			provider,
+			information,
+			inputDiagnostic,
+			L"tip.keyboard.down_result key=25 hr=0 eaten=1 open=0"
+		);
+		const auto modeStatus = EventWriteString(
+			provider,
+			information,
+			inputDiagnostic,
+			L"tip.mode.open_change scheduled=1 open=1"
+		);
 		EventUnregister(provider);
 		Check(registered == "registered", "Provider lookup");
-		Check(keyStatus == ERROR_SUCCESS && modeStatus == ERROR_SUCCESS,
-			  "Test events");
+		Check(keyStatus == ERROR_SUCCESS && modeStatus == ERROR_SUCCESS, "Test events");
 	};
 	if (marker == Marker::Works) {
 		emit();
@@ -455,8 +492,7 @@ void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
 }
 
 void ExtractTip(HINSTANCE instance) {
-	const auto resource = FindResourceW(
-		instance, MAKEINTRESOURCEW(IDR_DIAGNOSTIC_TIP), RT_RCDATA);
+	const auto resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_DIAGNOSTIC_TIP), RT_RCDATA);
 	Check(resource != nullptr, "No diagnostic TIP embedded in this build.");
 	const auto size = SizeofResource(instance, resource);
 	const auto data = LockResource(LoadResource(instance, resource));
@@ -465,27 +501,23 @@ void ExtractTip(HINSTANCE instance) {
 	std::ofstream file(output, std::ios::binary | std::ios::noreplace);
 	file.write(static_cast<const char *>(data), size);
 	file.close();
-	Check(file.good(),
-		  "Cannot export TIP (destination exists or write failed)");
+	Check(file.good(), "Cannot export TIP (destination exists or write failed)");
 }
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
-	Recorder recorderState;
+	Recorder recorderState {};
 	HWND window {};
 	int result = 0;
 	try {
 		if (std::wstring_view(command) == L"--self-test") {
 			// CI uses the actual ETW start, rotation, reader and ZIP writer.
 			// No global hotkeys, input devices or desktop probes are involved.
-			const Target target {GetCurrentProcessId(), GetCurrentThreadId(),
-								 0x04090409, true};
+			const Target target {GetCurrentProcessId(), GetCurrentThreadId(), 0x04090409, true};
 			recorderState.Start();
 			TestCapture(recorderState, target, Marker::Stuck);
 			recorderState.Save(true);
-			TestCapture(recorderState,
-						{target.pid, target.tid, 0x04110411, true},
-						Marker::Works);
+			TestCapture(recorderState, {target.pid, target.tid, 0x04110411, true}, Marker::Works);
 			recorderState.Save(false);
 			return 0;
 		}
@@ -498,9 +530,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
 		windowClass.hInstance = instance;
 		windowClass.lpszClassName = L"MozkeyDiagnosticMonitor";
 		Check(RegisterClassW(&windowClass) != 0, "window class");
-		window =
-			CreateWindowW(windowClass.lpszClassName, L"Mozkey Diagnostics", 0,
-						  0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+		window = CreateWindowW(
+			windowClass.lpszClassName,
+			L"Mozkey Diagnostics",
+			0,
+			0,
+			0,
+			0,
+			0,
+			nullptr,
+			nullptr,
+			instance,
+			nullptr
+		);
 		Check(window != nullptr, "window");
 		Monitor(window, recorderState);
 	} catch (const std::exception &error) {

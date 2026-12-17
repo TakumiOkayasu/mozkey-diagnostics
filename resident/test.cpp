@@ -8,26 +8,28 @@ using namespace resident;
 // A different app can emit diagnostic events while the target only sees
 // Raw Input. Evidence must never cross a marker, thread switch or lock.
 void TestEvidence() {
-	const auto results = CollectEvidence({
-		"t,10,20,resident,,state,hkl=0x04090409 focus=true ",
-		"t,10,21,mozkey,0,tip.keyboard.down,key=25",
-		"t,11,20,mozkey,0,tip.mode.open_change,open=1",
-		"t,10,20,resident,,toggle.down,vk=0xC0",
-		"t,10,20,resident,,marker,result=stuck",
-		"t,10,20,windows-tsf-msctf,73,input_profile.activate,",
-		"t,10,20,windows-tsf-msctf,20,tip.activate.stop,service=MozcCompatible",
-		"t,10,20,mozkey,0,tip.keyboard.test_down,key=25",
-		"t,10,20,resident,,toggle.down,vk=0x19",
-		"t,10,20,mozkey,0,tip.keyboard.down_result,key=25 eaten=1",
-		"t,10,20,mozkey,0,tip.mode.open_change,open=1",
-		"t,10,20,resident,,marker,result=works",
-		"t,10,20,mozkey,0,tip.keyboard.down,key=25",
-		"t,0,0,resident,,lock,",
-		"t,10,20,resident,,state,focus=true",
-		"t,10,20,resident,,toggle.down,vk=0x19",
-		"t,10,21,resident,,state,focus=true",
-		"t,10,20,resident,,marker,result=stuck",
-	});
+	const auto results = CollectEvidence(
+		{
+			"t,10,20,resident,,state,hkl=0x04090409 focus=true ",
+			"t,10,21,mozkey,0,tip.keyboard.down,key=25",
+			"t,11,20,mozkey,0,tip.mode.open_change,open=1",
+			"t,10,20,resident,,toggle.down,vk=0xC0",
+			"t,10,20,resident,,marker,result=stuck",
+			"t,10,20,windows-tsf-msctf,73,input_profile.activate,",
+			"t,10,20,windows-tsf-msctf,20,tip.activate.stop,service=MozcCompatible",
+			"t,10,20,mozkey,0,tip.keyboard.test_down,key=25",
+			"t,10,20,resident,,toggle.down,vk=0x19",
+			"t,10,20,mozkey,0,tip.keyboard.down_result,key=25 eaten=1",
+			"t,10,20,mozkey,0,tip.mode.open_change,open=1",
+			"t,10,20,resident,,marker,result=works",
+			"t,10,20,mozkey,0,tip.keyboard.down,key=25",
+			"t,0,0,resident,,lock,",
+			"t,10,20,resident,,state,focus=true",
+			"t,10,20,resident,,toggle.down,vk=0x19",
+			"t,10,21,resident,,state,focus=true",
+			"t,10,20,resident,,marker,result=stuck",
+		}
+	);
 	assert(results.size() == 3);
 	const auto &failed = results[0];
 	assert(failed.markerLine == 6 && failed.raw == std::vector<unsigned> {5});
@@ -44,25 +46,44 @@ void TestEvidence() {
 // A lock may return to the same thread. The new observation interval
 // starts empty even if a diagnostic callback is pending on the old one.
 void TestDiscontinuity() {
-	for (const auto boundary :
-		 {"t,0,0,resident,,lock,", "t,1,2,resident,,state,focus=false"}) {
-		const auto records = CollectEvidence({
-			"t,1,2,resident,,toggle.down,vk=0x19",
-			boundary,
-			"t,1,2,mozkey,0,tip.keyboard.down,key=25",
-			"t,1,2,resident,,marker,result=works",
-		});
+	for (const auto boundary : {"t,0,0,resident,,lock,", "t,1,2,resident,,state,focus=false"}) {
+		const auto records = CollectEvidence(
+			{
+				"t,1,2,resident,,toggle.down,vk=0x19",
+				boundary,
+				"t,1,2,mozkey,0,tip.keyboard.down,key=25",
+				"t,1,2,resident,,marker,result=works",
+			}
+		);
 		assert(records.size() == 1 && records.front().raw.empty());
 		assert(records.front().keyboard.empty());
 	}
 }
 
+// Keep empty arrays, element order and numeric line references across markers.
+void TestEvidenceJson() {
+	assert(EvidenceJson({}) == "[]");
+	const auto records = CollectEvidence(
+		{
+			"t,1,2,resident,,toggle.down,vk=0x19",
+			"t,1,2,resident,,toggle.down,vk=0xC0",
+			"t,1,2,resident,,marker,result=works",
+			"t,1,2,resident,,marker,result=stuck",
+		}
+	);
+	constexpr auto expected =
+		R"([{"markerLine":4,"raw":[2,3],"profile":[],"service":[],"keyboard":[],"openChange":[]},)"
+		R"({"markerLine":5,"raw":[],"profile":[],"service":[],"keyboard":[],"openChange":[]}])";
+	assert(EvidenceJson(records) == expected);
+}
+
 int main() {
+	TestEvidenceJson();
 	TestDiscontinuity();
 	TestEvidence();
 	// A failure followed by recovery must survive in order, even on the
 	// inclusive boundary. A new marker extends the post-trigger interval.
-	History history;
+	History history {};
 	history.Add(0, "old");
 	history.Add(1, "edge");
 	history.Mark(60001, Marker::Stuck);
@@ -71,8 +92,7 @@ int main() {
 	assert(!history.Due(70001));
 	assert(history.Due(79999));
 	assert(history.rows.size() == 3 && history.rows.front().second == "edge");
-	assert(history.rows[1].second == "stuck" &&
-		   history.rows[2].second == "works");
+	assert(history.rows[1].second == "stuck" && history.rows[2].second == "works");
 	history.Reset();
 	assert(!history.Due(999999) && history.rows.empty());
 	history.Mark(100000, Marker::ImeX);
@@ -101,7 +121,7 @@ int main() {
 
 	// An opposite result on another thread must never be presented as a
 	// layout transition. Match across saves only within this run.
-	Comparison comparison;
+	Comparison comparison {};
 	assert(comparison.Observe(Marker::Stuck, 100, 2, 0x04090409) == "unknown");
 	assert(comparison.Observe(Marker::Works, 100, 3, 0x04110411) == "unknown");
 	assert(comparison.Observe(Marker::Works, 100, 2, 0x04110411) == "changed");
@@ -112,13 +132,17 @@ int main() {
 	// The path may carry serial numbers. Only exact model tokens may escape.
 	assert(Model(L"HID#VID_0853&PID_0303#secret") == "VID_0853&PID_0303");
 	assert(Model(L"VID_000a&PID_ab12&MI_00") == "VID_000a&PID_ab12");
+	assert(Model(L"VID_G123&PID_0303") == "unknown");
 	assert(Model(L"VID_1234&PID_12345") == "unknown");
 	assert(Model(L"VID_1234&PID_1Ａ23") == "unknown");
 	assert(Model(L"VID_1234&PID_") == "unknown");
 
 	// Unrelated keys, bare backquote, break-only packets and auto-repeat
 	// must never count as a toggle. Release may follow Alt release.
-	Toggle toggle;
+	Toggle toggle {};
+	assert(!toggle.Accept(0x19, 0x29, 2, true, 1));
+	assert(!toggle.Accept(0x19, 0x28, 0, true, 1));
+	assert(!toggle.Accept(0x41, 0x29, 0, true, 1));
 	assert(!toggle.Accept(0x41, 0x1e, 0, true, 1));
 	assert(!toggle.Accept(0xc0, 0x29, 0, false, 1));
 	assert(!toggle.Accept(0x19, 0x29, 1, true, 1));

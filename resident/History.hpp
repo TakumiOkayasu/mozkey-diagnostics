@@ -28,8 +28,9 @@ inline constexpr std::uint64_t kMaxBatchMs = 60'000;
 inline constexpr std::size_t kMaxHistoryRows = 8192;
 
 struct History {
-	std::deque<std::pair<std::uint64_t, std::string>> rows;
-	std::uint64_t firstMarkerMs {}, deadlineMs {};
+	std::deque<std::pair<std::uint64_t, std::string>> rows {};
+	std::uint64_t firstMarkerMs {};
+	std::uint64_t deadlineMs {};
 	bool truncated {};
 
 	void Add(std::uint64_t tickMs, std::string row) {
@@ -55,8 +56,11 @@ struct History {
 	}
 
 	bool Due(std::uint64_t tickMs) const {
-		return deadlineMs &&
-			   (tickMs >= deadlineMs || tickMs - firstMarkerMs >= kMaxBatchMs);
+		if (!deadlineMs) {
+			return false;
+		}
+		const bool batchExpired = tickMs - firstMarkerMs >= kMaxBatchMs;
+		return tickMs >= deadlineMs || batchExpired;
 	}
 
 	void Reset() { *this = {}; }
@@ -64,14 +68,20 @@ struct History {
 
 struct Comparison {
 	struct Sample {
-		unsigned processId {}, threadId {}, keyboardLayout {};
+		unsigned processId {};
+		unsigned threadId {};
+		unsigned keyboardLayout {};
 	};
-	Sample failure, success;
+	Sample failure {};
+	Sample success {};
 
-	std::string_view Observe(Marker marker, unsigned processId,
-							 unsigned threadId, unsigned keyboardLayout) {
-		if (marker == Marker::ImeX || !processId || !threadId ||
-			!keyboardLayout) {
+	std::string_view Observe(
+		Marker marker,
+		unsigned processId,
+		unsigned threadId,
+		unsigned keyboardLayout
+	) {
+		if (marker == Marker::ImeX || !processId || !threadId || !keyboardLayout) {
 			return "unknown";
 		}
 		auto &current = marker == Marker::Stuck ? failure : success;
@@ -87,7 +97,9 @@ struct Comparison {
 inline std::string Model(std::wstring_view devicePath) {
 	constexpr std::wstring_view vendorPrefix = L"VID_";
 	constexpr std::wstring_view productPrefix = L"&PID_";
-	constexpr std::wstring_view hexDigits = L"0123456789abcdefABCDEF";
+	const auto isHexId = [](std::wstring_view id) {
+		return id.find_first_not_of(L"0123456789abcdefABCDEF") == id.npos;
+	};
 	constexpr std::size_t idLength = 4;
 	constexpr auto separator = vendorPrefix.size() + idLength;
 	constexpr auto productStart = separator + productPrefix.size();
@@ -97,8 +109,10 @@ inline std::string Model(std::wstring_view devicePath) {
 		return "unknown";
 	}
 	const auto token = devicePath.substr(vendorStart);
-	if (token.size() < modelLength ||
-		token.substr(separator, productPrefix.size()) != productPrefix) {
+	if (token.size() < modelLength) {
+		return "unknown";
+	}
+	if (!token.substr(separator).starts_with(productPrefix)) {
 		return "unknown";
 	}
 	if (token.size() > modelLength) {
@@ -109,11 +123,10 @@ inline std::string Model(std::wstring_view devicePath) {
 	}
 	const auto vendor = token.substr(vendorPrefix.size(), idLength);
 	const auto product = token.substr(productStart, idLength);
-	if (vendor.find_first_not_of(hexDigits) != token.npos ||
-		product.find_first_not_of(hexDigits) != token.npos) {
+	if (!isHexId(vendor) || !isHexId(product)) {
 		return "unknown";
 	}
-	std::string model;
+	std::string model {};
 	for (const auto ascii : token.substr(0, modelLength)) {
 		model.push_back(static_cast<char>(ascii));
 	}
@@ -127,22 +140,26 @@ inline constexpr unsigned kKeyBreak = 1;
 
 class Toggle {
 public:
-	bool Accept(unsigned virtualKey, unsigned scanCode, unsigned rawFlags,
-				bool altPressed, std::uintptr_t deviceHandle) {
-		if (scanCode != kBackquoteScanCode ||
-			(virtualKey != kKanjiKey && virtualKey != kOem3Key) ||
-			rawFlags > kKeyBreak) {
+	bool Accept(
+		unsigned virtualKey,
+		unsigned scanCode,
+		unsigned rawFlags,
+		bool altPressed,
+		std::uintptr_t deviceHandle
+	) {
+		const bool toggleKey = virtualKey == kKanjiKey || virtualKey == kOem3Key;
+		if (!toggleKey || scanCode != kBackquoteScanCode || rawFlags > kKeyBreak) {
 			return false;
 		}
+		const bool samePress = pressedKey_ == virtualKey && pressedDevice_ == deviceHandle;
 		if (rawFlags == kKeyBreak) {
-			if (pressedKey_ != virtualKey || pressedDevice_ != deviceHandle) {
+			if (!samePress) {
 				return false;
 			}
 			pressedKey_ = 0;
 			return true;
 		}
-		if (!altPressed ||
-			(pressedKey_ == virtualKey && pressedDevice_ == deviceHandle)) {
+		if (!altPressed || samePress) {
 			return false;
 		}
 		pressedKey_ = virtualKey;

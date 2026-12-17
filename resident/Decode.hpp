@@ -2,6 +2,5 @@
 #include "../interop/EtwTraceReader.hpp"
 
 namespace resident {
-[[nodiscard]] std::optional<std::string>
-DecodeRow(const mozkey::trace::Event &event);
+[[nodiscard]] std::optional<std::string> DecodeRow(const mozkey::trace::Event &event);
 }
