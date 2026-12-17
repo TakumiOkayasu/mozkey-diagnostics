@@ -5,6 +5,12 @@ on:
     paths:
       - Mozkey-v1.4.0-diagnostics.patch
       - Build-DiagnosticTip.ps1
+      - .github/scripts/Build-WithTip.ps1
+      - .github/scripts/Initialize-Msvc.ps1
+      - resident/Build.ps1
+      - resident/Find-Tip.ps1
+      - resident/Tip.rc
+      - resident/Resource.h
       - tests/Test-DiagnosticTipBuild.ps1
       - .github/workflows/diagnostic-tip.yml
   workflow_dispatch:
@@ -44,24 +50,9 @@ jobs:
             !/src/data/test/
           persist-credentials: false
       - name: Compile and link the diagnostic TIP and run its regression test
-        run: pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot .\.upstream-mozkey
+        run: pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot .\.upstream-mozkey -BuildEvents "$env:RUNNER_TEMP/tip-events.json"
       - name: Bundle the tested x64 TIP for manual diagnostics
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          Push-Location .upstream-mozkey/src
-          try {
-            $output = & bazelisk info bazel-bin --config=oss_windows --config=release_build --platforms=//:windows-x86_64 --cxxopt=-Werror=nullability-completeness --host_cxxopt=-Werror=nullability-completeness
-            if ($LASTEXITCODE) { throw 'Bazel output lookup failed.' }
-          } finally { Pop-Location }
-          $dll = .\resident\Find-Tip.ps1 -OutputLines $output
-          .\resident\Build.ps1 -Tip $dll
-          $process = Start-Process -FilePath ./MozkeyDiagnostics.exe -ArgumentList '--export-tip' -Wait -PassThru
-          $exported = Join-Path $env:LOCALAPPDATA 'MozkeyDiagnostics/mozc_tip64.dll'
-          if ($process.ExitCode -or (Get-FileHash $exported).Hash -ne (Get-FileHash $dll).Hash) {
-            throw 'The embedded TIP differs from the tested build.'
-          }
+        run: .\.github\scripts\Build-WithTip.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MozkeyDiagnostics-with-tip

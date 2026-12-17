@@ -3,122 +3,156 @@
 #include <cstdint>
 #include <deque>
 #include <string>
-#include <utility>
 #include <string_view>
+#include <utility>
 
 namespace resident {
 
-struct History
-{
+enum class Marker { ImeX, Stuck, Works };
+
+inline std::string_view MarkerLabel(Marker marker) {
+	switch (marker) {
+	case Marker::ImeX:
+		return "ime-x";
+	case Marker::Stuck:
+		return "stuck";
+	case Marker::Works:
+		return "works";
+	}
+	return "unknown";
+}
+
+inline constexpr std::uint64_t kHistoryMs = 60'000;
+inline constexpr std::uint64_t kPostMarkerMs = 10'000;
+inline constexpr std::uint64_t kMaxBatchMs = 60'000;
+inline constexpr std::size_t kMaxHistoryRows = 8192;
+
+struct History {
 	std::deque<std::pair<std::uint64_t, std::string>> rows;
-	std::uint64_t first {}, deadline {};
+	std::uint64_t firstMarkerMs {}, deadlineMs {};
 	bool truncated {};
 
-	void Add(std::uint64_t now, std::string row)
-	{
-		if (!deadline) {
-			while (!rows.empty() && now - rows.front().first > 60000) {
+	void Add(std::uint64_t tickMs, std::string row) {
+		if (!deadlineMs) {
+			while (!rows.empty() && tickMs - rows.front().first > kHistoryMs) {
 				rows.pop_front();
 			}
 		}
-		if (rows.size() == 8192) {
+		if (rows.size() >= kMaxHistoryRows) {
 			truncated = true;
 			rows.pop_front();
 		}
-		rows.emplace_back(now, std::move(row));
+		rows.emplace_back(tickMs, std::move(row));
 	}
 
-	void Mark(std::uint64_t now, int key, std::string prefix = {})
-	{
-		Add(now, prefix + (key == 8 ? "ime-x" : key == 9 ? "stuck" : "works"));
-		if (!deadline) {
-			first = now;
+	void Mark(std::uint64_t tickMs, Marker marker, std::string rowPrefix = {}) {
+		rowPrefix += MarkerLabel(marker);
+		Add(tickMs, std::move(rowPrefix));
+		if (!deadlineMs) {
+			firstMarkerMs = tickMs;
 		}
-		deadline = now + 10000;
+		deadlineMs = tickMs + kPostMarkerMs;
 	}
 
-	bool Due(std::uint64_t now) const
-	{
-		return deadline && (now >= deadline || now - first >= 60000);
+	bool Due(std::uint64_t tickMs) const {
+		return deadlineMs &&
+			   (tickMs >= deadlineMs || tickMs - firstMarkerMs >= kMaxBatchMs);
 	}
 
 	void Reset() { *this = {}; }
 };
 
-struct Comparison
-{
-	struct Sample
-	{
-		unsigned pid {}, tid {}, layout {};
+struct Comparison {
+	struct Sample {
+		unsigned processId {}, threadId {}, keyboardLayout {};
 	};
 	Sample failure, success;
 
-	std::string_view Observe(int key, unsigned pid, unsigned tid, unsigned layout)
-	{
-		if ((key != 9 && key != 10) || !pid || !tid || !layout) {
+	std::string_view Observe(Marker marker, unsigned processId,
+							 unsigned threadId, unsigned keyboardLayout) {
+		if (marker == Marker::ImeX || !processId || !threadId ||
+			!keyboardLayout) {
 			return "unknown";
 		}
-		auto& current = key == 9 ? failure : success;
-		const auto& other = key == 9 ? success : failure;
-		current = {pid, tid, layout};
-		if (pid != other.pid || tid != other.tid) {
+		auto &current = marker == Marker::Stuck ? failure : success;
+		const auto &other = marker == Marker::Stuck ? success : failure;
+		current = {processId, threadId, keyboardLayout};
+		if (processId != other.processId || threadId != other.threadId) {
 			return "unknown";
 		}
-		return layout == other.layout ? "same" : "changed";
+		return keyboardLayout == other.keyboardLayout ? "same" : "changed";
 	}
 };
 
-inline std::string Model(std::wstring_view path)
-{
-	const auto pos = path.find(L"VID_");
-	if (pos == path.npos) {
+inline std::string Model(std::wstring_view devicePath) {
+	constexpr std::wstring_view vendorPrefix = L"VID_";
+	constexpr std::wstring_view productPrefix = L"&PID_";
+	constexpr std::wstring_view hexDigits = L"0123456789abcdefABCDEF";
+	constexpr std::size_t idLength = 4;
+	constexpr auto separator = vendorPrefix.size() + idLength;
+	constexpr auto productStart = separator + productPrefix.size();
+	constexpr auto modelLength = productStart + idLength;
+	const auto vendorStart = devicePath.find(vendorPrefix);
+	if (vendorStart == devicePath.npos) {
 		return "unknown";
 	}
-	const auto token = path.substr(pos);
-	if (token.size() < 17 || token.substr(8, 5) != L"&PID_") {
+	const auto token = devicePath.substr(vendorStart);
+	if (token.size() < modelLength ||
+		token.substr(separator, productPrefix.size()) != productPrefix) {
 		return "unknown";
 	}
-	if (token.size() > 17 && token[17] != L'#' && token[17] != L'&' && token[17] != 0) {
-		return "unknown";
+	if (token.size() > modelLength) {
+		const auto next = token[modelLength];
+		if (next != L'#' && next != L'&' && next != L'\0') {
+			return "unknown";
+		}
 	}
-	constexpr std::wstring_view hex = L"0123456789abcdefABCDEF";
-	if (token.substr(4, 4).find_first_not_of(hex) != token.npos ||
-		token.substr(13, 4).find_first_not_of(hex) != token.npos) {
+	const auto vendor = token.substr(vendorPrefix.size(), idLength);
+	const auto product = token.substr(productStart, idLength);
+	if (vendor.find_first_not_of(hexDigits) != token.npos ||
+		product.find_first_not_of(hexDigits) != token.npos) {
 		return "unknown";
 	}
 	std::string model;
-	for (const auto ascii : token.substr(0, 17)) {
+	for (const auto ascii : token.substr(0, modelLength)) {
 		model.push_back(static_cast<char>(ascii));
 	}
 	return model;
 }
 
-class Toggle
-{
+inline constexpr unsigned kBackquoteScanCode = 0x29;
+inline constexpr unsigned kKanjiKey = 0x19;
+inline constexpr unsigned kOem3Key = 0xc0;
+inline constexpr unsigned kKeyBreak = 1;
+
+class Toggle {
 public:
-	bool Accept(unsigned vk, unsigned scan, unsigned flags, bool alt, std::uintptr_t device)
-	{
-		if (scan != 0x29 || (vk != 0x19 && vk != 0xc0) || flags > 1) {
+	bool Accept(unsigned virtualKey, unsigned scanCode, unsigned rawFlags,
+				bool altPressed, std::uintptr_t deviceHandle) {
+		if (scanCode != kBackquoteScanCode ||
+			(virtualKey != kKanjiKey && virtualKey != kOem3Key) ||
+			rawFlags > kKeyBreak) {
 			return false;
 		}
-		if (flags == 1) {
-			if (key_ != vk || source_ != device) {
+		if (rawFlags == kKeyBreak) {
+			if (pressedKey_ != virtualKey || pressedDevice_ != deviceHandle) {
 				return false;
 			}
-			key_ = 0;
+			pressedKey_ = 0;
 			return true;
 		}
-		if (!alt || (key_ == vk && source_ == device)) {
+		if (!altPressed ||
+			(pressedKey_ == virtualKey && pressedDevice_ == deviceHandle)) {
 			return false;
 		}
-		key_ = vk;
-		source_ = device;
+		pressedKey_ = virtualKey;
+		pressedDevice_ = deviceHandle;
 		return true;
 	}
 
 private:
-	unsigned key_ {};
-	std::uintptr_t source_ {};
+	unsigned pressedKey_ {};
+	std::uintptr_t pressedDevice_ {};
 };
 
 } // namespace resident

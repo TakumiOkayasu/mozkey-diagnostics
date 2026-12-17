@@ -20,18 +20,46 @@ if ('hkl=0x04090409 focus=true hklVsOpposite=unknown result=stuck' -notin $resul
 }
 Write-Host 'PASS: ETW rotation and exported failure/recovery comparison'
 
-# The Bazel launcher prints environment settings before the actual output directory.
+# The final target may live in a transitioned configuration with spaces in its path.
 $bin = Join-Path ([IO.Path]::GetTempPath()) ("TIP build " + [guid]::NewGuid())
 try {
   $null = New-Item -Type Directory -Path "$bin/win32/tip" -Force
   $dll = Join-Path $bin 'win32/tip/mozc_tip64.dll'
-  $lines = @('BAZEL_LLVM=D:\tools', $bin)
+  $events = Join-Path $bin 'events.json'
+  $file = @{ name = 'win32/tip/mozc_tip64.dll.dll'; uri = [uri]::new("$dll.dll").AbsoluteUri }
+  $event = @{ namedSetOfFiles = @{ files = @($file) } }
   [IO.File]::WriteAllText("$dll.dll", 'intermediate')
+  $event | ConvertTo-Json -Depth 5 -Compress | Set-Content $events
   $rejected = $false
-  try { & "$PSScriptRoot/Find-Tip.ps1" -OutputLines $lines } catch { $rejected = $true }
+  try { & "$PSScriptRoot/Find-Tip.ps1" -Events $events } catch { $rejected = $true }
   if (!$rejected) { throw 'Accepted the intermediate DLL.' }
   [IO.File]::WriteAllText($dll, 'final')
-  $actual = & "$PSScriptRoot/Find-Tip.ps1" -OutputLines $lines
+  $file.name = 'win32/tip/mozc_tip64.dll'
+  $file.uri = [uri]::new($dll).AbsoluteUri
+  $event | ConvertTo-Json -Depth 5 -Compress | Add-Content $events
+  $actual = & "$PSScriptRoot/Find-Tip.ps1" -Events $events
+  if ($actual -ne [IO.Path]::GetFullPath($dll)) { throw 'Wrong final DLL.' }
+} finally {
+  Remove-Item -LiteralPath $bin -Force -Recurse
+}
+# The final target may live in a transitioned configuration with spaces in its path.
+$bin = Join-Path ([IO.Path]::GetTempPath()) ("TIP build " + [guid]::NewGuid())
+try {
+  $null = New-Item -Type Directory -Path "$bin/win32/tip" -Force
+  $dll = Join-Path $bin 'win32/tip/mozc_tip64.dll'
+  $events = Join-Path $bin 'events.json'
+  $file = @{ name = 'win32/tip/mozc_tip64.dll.dll'; uri = [uri]::new("$dll.dll").AbsoluteUri }
+  $event = @{ namedSetOfFiles = @{ files = @($file) } }
+  [IO.File]::WriteAllText("$dll.dll", 'intermediate')
+  $event | ConvertTo-Json -Depth 5 -Compress | Set-Content $events
+  $rejected = $false
+  try { & "$PSScriptRoot/Find-Tip.ps1" -Events $events } catch { $rejected = $true }
+  if (!$rejected) { throw 'Accepted the intermediate DLL.' }
+  [IO.File]::WriteAllText($dll, 'final')
+  $file.name = 'win32/tip/mozc_tip64.dll'
+  $file.uri = [uri]::new($dll).AbsoluteUri
+  $event | ConvertTo-Json -Depth 5 -Compress | Add-Content $events
+  $actual = & "$PSScriptRoot/Find-Tip.ps1" -Events $events
   if ($actual -ne [IO.Path]::GetFullPath($dll)) { throw 'Wrong final DLL.' }
 } finally {
   Remove-Item -LiteralPath $bin -Force -Recurse

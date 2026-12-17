@@ -23,8 +23,7 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 - 合図の前は直近約60秒が目安です。ETW は16 MB で循環し、端末側の記録は最大8192行です。ETW の切り替え中に空白が生じる場合があります。異常終了時は直近の合図を保存できないことがあります。
 - `hklVsOpposite` は同じ起動中に直近の反対の結果と PID・TID が一致した場合の HKL 比較です。`changed` は変化あり、`same` は同じ、`unknown` は比較不能です。これだけで IME の開閉状態は判定できません。
 
-Diagnostic TIP の配布物には v1.4.0 用の診断 DLL を同梱します。同梱版を `--export-tip` 付きで起動すると上記保存先の直下に `mozc_tip64.dll` を書き出します。既存ファイルは上書きしません。どちらの EXE も DLL をインストール・登録しません。内部イベントを取得するには[診断版の導入](DIAGNOSTICS.md#診断版-mozkey-を導入する)が別途必要です。
-
+Diagnostic TIP の配布物には v1.4.0 用の診断 DLL を同梱します。同梱版を `--export-tip` 付きで起動すると`%LOCALAPPDATA%\MozkeyDiagnostics\mozc_tip64.dll` を書き出します。既存ファイルは上書きしません。どちらの EXE も DLL をインストール・登録しません。内部イベントを取得するには[診断版の導入](DIAGNOSTICS.md#診断版-mozkey-を導入する)が別途必要です。
 
 ## 準備
 
