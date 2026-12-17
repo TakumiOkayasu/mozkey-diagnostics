@@ -176,8 +176,11 @@ function Invoke-InputCase($Case, $Bundle) {
   $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
   $passive = $Case.Input -eq 'X'
   $failure = $null
+  $screen = [Collections.Generic.List[string]]::new()
   try {
-    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
+    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>&1 | ForEach-Object {
+      if ($_ -is [Management.Automation.InformationRecord]) { $screen.Add($_.MessageData) } else { $_ }
+    })
   } catch { $failure = $_ }
 
   Assert-True ([MozkeyShutdownProbe]::RawInputReleased()) 'Leaked a keyboard registration or window.'
@@ -186,7 +189,12 @@ function Invoke-InputCase($Case, $Bundle) {
   $capture = & $collector -Action Status 6>$null
   $logs = Join-Path $Bundle 'logs'
   [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $capture 'diagnostics.zip'), $logs)
+  $shown = @($screen | Where-Object { $_ -match 'vk=0x|scan=0x' })
+  if ($passive -or $Case['Failure']) {
+    Assert-True ($shown.Count -eq 0) 'Displayed keys without a validated packet.'
+  }
   if ($Case['Failure']) {
+    if ($Case.Mode -eq 7) { Assert-True (!($screen -match '左 Alt')) 'Asked for input after registration failed.' }
     Assert-True ($failure -and $failure.Exception.Message -match $Case.Failure) "Missing failure for $($Case.Failure)."
     Assert-True ($attempts -eq $Case.RegistrationCalls) "Unexpected Raw Input registration/removal calls: $attempts."
     $partial = @(Import-Csv (Join-Path $logs 'timeline.csv'))
@@ -227,6 +235,12 @@ function Invoke-InputCase($Case, $Bundle) {
     "$($key.event) $($key.details -replace ' device=1 model=VID_1234&PID_5678$', '')"
   }
   Assert-True (($actual -join ',') -ceq ($expected -join ',')) "Unexpected Raw Input events: $actual"
+  # The same operation must be visible live and recoverable from the default ZIP.
+  Assert-True ($shown.Count -eq $keys.Count) 'Lost or extra live key events.'
+  for ($i = 0; $i -lt $keys.Count; ++$i) {
+    $direction = if ($keys[$i].event -eq 'toggle.down') { '押下' } else { '解放' }
+    Assert-True ($shown[$i].Contains($direction) -and $shown[$i].Contains($keys[$i].details)) 'Screen and archive disagree.'
+  }
   # Packet 1 can be in a separate batch with its own clock reference.
   $times = $keys[1..4] | ForEach-Object { [DateTimeOffset]::Parse($_.utc).ToUnixTimeMilliseconds() }
   $offsets = $times | ForEach-Object { $_ - $times[0] }

@@ -809,8 +809,12 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
       $ready = Get-InputState
       if (Get-InputTargetMismatch $Target $ready) { return $ready }
       if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
-      Write-Information '次の1操作のキーコードを記録します。左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
+      Write-Information '次の1操作を記録します。Raw Input の仮想キーコード (vk)、スキャンコード (scan)、フラグ (flags) を表示します。'
       $listener.Start()
+      $ready = Get-InputState
+      if (Get-InputTargetMismatch $Target $ready) { return $ready }
+      if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+      Write-Information '左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
     } else {
       Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
     }
@@ -841,7 +845,10 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
         if ((Get-ActiveTime) -ge $end) { return $verified }
         foreach ($edge in $edges) {
           $device = if ($edge.Source) { $edge.Source } else { 'unknown' }
-          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details "$($edge.Details) device=$device model=$($edge.Model)"
+          $details = "$($edge.Details) device=$device model=$($edge.Model)"
+          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $details
+          $direction = if ($edge.Name -eq 'toggle.down') { '押下' } else { '解放' }
+          Write-Information "Raw Input  $direction  $details"
         }
       }
     }
@@ -894,7 +901,6 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
     if ($Symptom -eq 'A' -and $rows.event -contains 'after' -and !$sources.Count) {
       Write-Information 'この操作のキー記録はありません。入力元は不明です。'
     }
-    if ($sources.Count) { Write-Information "入力元 (採取内番号と機種ID) $($sources -join ', ')" }
     if ($sources.Count -gt 1) { Write-Information '入力元が複数または不明です。同じキーボードで操作したか確認してください。' }
   }
 }

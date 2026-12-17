@@ -586,7 +586,7 @@ try {
         if ($_ -is [Management.Automation.WarningRecord]) { $_.Message }
       })
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'win32.csv'))
-      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,prepare,prompt,listen,disposed,tip' } else { 'tip' }
+      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,prepare,listen,prompt,disposed,tip' } else { 'tip' }
       $expectedRows = if ($responses.ContainsKey('After')) { 'baseline,before,tip.reply,after,tip.reply' } else { 'baseline,before,tip.reply' }
       Assert-True (($calls -join ',') -eq $expectedCalls) "Wrong prompt or request order: $calls"
       Assert-True (($rows.event -join ',') -eq $expectedRows) "Lost a boundary or response: $($rows.event)"
@@ -778,13 +778,29 @@ try {
         $listener | Add-Member ScriptMethod Read {
           if ($this.Sent) { return }
           $this.Sent = $true
+          $clock.Received = $clock.Ms
           if ($when -eq 'timeout') { $clock.Ms += 10000 }
           [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
         }
         $listener | Add-Member ScriptMethod Dispose {}
         return $listener
       }
-      [void](& $invokeCollector -KeepFiles -Symptom A -NoLock 3>$null)
+      # Observe the stream while the clock is running. A summary at exit is too late.
+      $live = [Collections.Generic.List[object]]::new()
+      $result = @(& $invokeCollector -KeepFiles -Symptom A -NoLock 3>$null 6>&1 | ForEach-Object {
+        if ($_ -is [Management.Automation.InformationRecord]) {
+          if ($_.MessageData -match 'vk=0x') {
+            $live.Add(@{ At = $clock.Ms; Line = $_.MessageData })
+          }
+        } else { $_ }
+      })
+      Assert-True ($result.Count -eq 1 -and $result[0] -eq (Get-CurrentCapture).Path) 'Key output polluted the path result.'
+      if ($when -eq 'during') {
+        Assert-True ($live.Count -eq 1 -and $live[0].At -eq $clock.Received) 'The operator did not see the key in the first poll.'
+        Assert-True ($live[0].Line -match '押下.*vk=0x19 scan=0x1A flags=0x00') 'Displayed expected keys instead of measured input.'
+      } else {
+        Assert-True ($live.Count -eq 0) 'Displayed a late packet.'
+      }
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
         if ($when -eq 'during') {
@@ -824,6 +840,7 @@ try {
         return $listener
       }
       $output = (& $invokeCollector -KeepFiles -Symptom A -NoLock 3>&1 6>&1) -join ' '
+      Assert-True ($output -notmatch 'vk=0x|scan=0x') 'Displayed a discarded packet.'
       Assert-True $state.Closed 'Did not release the listener.'
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
@@ -835,7 +852,7 @@ try {
           Assert-True ($rows[-1].details -match 'reason=FocusWindowChanged') 'Lost the reason for aborting the comparison.'
         }
       }
-      if ($when -eq 'prepare') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
+      if ($when -in 'prepare','register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }
   }
 
