@@ -473,6 +473,77 @@ try {
     }
   }
 
+  # The operator finishes switching windows after the initial countdown.
+  # A valid input field in the launcher must not become the comparison target.
+  Invoke-TestCase 'wait for the requested app before announcing the lock' {
+    $clock = @{ Ms = 0; LockedAt = $null }
+    function Get-ActiveTime { [TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+    function Start-Sleep($Milliseconds) {
+      $clock.Ms += $Milliseconds
+      if ($clock.Ms -gt 20000) { throw 'Waited past the target window.' }
+    }
+    function Get-InputState {
+      $state = New-InputState
+      if ($clock.Ms -lt 7500) { $state.ForegroundProcessId = $state.FocusProcessId = 13 }
+      return $state
+    }
+    function Get-InputProcessName($ProcessId) { if ($ProcessId -eq 12) { 'Editor' } else { 'Launcher' } }
+    function Wait-SessionUnlock { $clock.LockedAt = $clock.Ms; Write-Information 'lock-now'; return $true }
+    function Watch-InputChanges { Get-InputState }
+    $out = @(& $invokeCollector -Symptom A -TargetProcess editor.exe 3>$null 6>&1)
+    Assert-True ($clock.LockedAt -eq 7500) 'Prompted before the editor had focus or missed the return.'
+    Assert-True (($out -join ' ') -cmatch 'Editor.*PID=12.*lock-now') 'Did not show the selected app before lock.'
+    $dest = Join-Path $captureRoot 'unpacked'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $out[-1] 'diagnostics.zip'), $dest)
+    $rows = @(Import-Csv (Join-Path $dest 'timeline.csv'))
+    Assert-True (($rows.event -join ',') -eq 'baseline,unlock,before,after' -and !($rows.pid -ne '12')) 'Wrong app in comparison.'
+    $info = Get-Content (Join-Path $dest 'capture.json') -Raw | ConvertFrom-Json
+    Assert-True ($info.TargetProcess -ceq 'editor') 'Lost the requested process name.'
+  }
+
+  # Neither an inaccessible name nor a similar name should trigger collection.
+  foreach ($mode in 'mismatch','unknown','stop') {
+    Invoke-TestCase "reject unconfirmed target before sampling: $mode" {
+      $clock = @{ Ms = 0 }
+      function Get-ActiveTime { [TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
+      function Start-Sleep($Milliseconds) {
+        $clock.Ms += $Milliseconds
+        if ($clock.Ms -gt 15000) { throw 'Target wait did not stop.' }
+        if ($mode -eq 'stop' -and $clock.Ms -eq 6000) {
+          [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
+        }
+      }
+      function Get-InputState { New-InputState }
+      function Get-InputProcessName { if ($mode -ne 'unknown') { 'EditorHelper' } }
+      function Wait-SessionUnlock { throw 'Prompted for lock with an unrelated baseline.' }
+      function Request-InputSnapshot { throw 'Asked the wrong TIP.' }
+      function New-ToggleListener { throw 'Recorded in the wrong process.' }
+      $folder = & $invokeCollector -Symptom A -TipSnapshot -KeepFiles -NoLock:($mode -eq 'unknown') -TargetProcess Editor 3>$null
+      if ($mode -eq 'stop') {
+        Assert-True ($clock.Ms -eq 6000) 'Ignored Stop while waiting for the application.'
+      } else {
+        $rows = @(Import-Csv (Join-Path $folder 'timeline.csv'))
+        $reason = if ($mode -eq 'unknown') { 'ProcessNameUnavailable' } else { 'TargetProcessMismatch' }
+        Assert-True ($clock.Ms -eq 15000 -and $rows.Count -eq 1 -and $rows[0].event -eq 'target.unavailable' -and
+          $rows[0].details.Contains("reason=$reason")) 'Wrong target reported as a baseline or missing reason.'
+      }
+      Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Leaked ETW after abandoning target selection.'
+    }
+  }
+
+  # Resolving a PID can race Stop. No lock or operation should be requested.
+  Invoke-TestCase 'stop during process validation prevents the lock prompt' {
+    function Get-InputState { New-InputState }
+    function Wait-GuidedSnapshot { $true }
+    function Get-InputProcessName {
+      [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
+      return 'Editor'
+    }
+    function Wait-SessionUnlock { throw 'Prompted for lock after Stop.' }
+    $null = & $invokeCollector -Symptom A -TargetProcess Editor
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Leaked the trace after Stop.'
+  }
+
   # A reused HWND is insufficient if its owner, thread or GUI state changed.
   Invoke-TestCase 'invalid or replaced targets suppress both sampling and the toggle prompt' {
     function Start-Sleep {}
@@ -676,10 +747,12 @@ try {
   Invoke-TestCase 'default bundle separates ETL and remains stopped after cleanup' {
     function Get-InputState { New-InputState }
     function Wait-GuidedSnapshot { $true }
+    function Get-InputProcessName { 'Editor' }
     function Test-RecordingActive { $true }
     function Watch-InputChanges { New-InputState }
     $out = @(& $invokeCollector -Symptom A -Keyboard External -HardwareLayout US -NoLock 3>$null 6>&1)
     $folder = $out[-1]
+    Assert-True (($out -join ' ') -match 'Editor.*PID=12') 'No app shown when using the default target.'
     Assert-True (($out -join ' ') -match 'External' -and ($out -join ' ') -match '0x04090409') 'Missing capture conditions.'
     Assert-True (((Get-ChildItem $folder -Name | Sort-Object) -join ',') -eq 'diagnostics.zip,events.etl') 'Unexpected output files.'
     $dest = Join-Path $captureRoot 'unpacked'

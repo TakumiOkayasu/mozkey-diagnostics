@@ -20,7 +20,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 
 1. 「A」の場合は外付けなら `1E`、内蔵なら `1I`、未指定なら `1` を選びます。「×」の場合は `2` を選びます。
    選んだ番号を入力して Enter を押し、5秒以内に入力欄にカーソルを置きます。症状 `1` (`1E`、`1I` を含む) では IME を「A」にします。
-2. 案内が出たら `Win+L` でロックし、解除します。**解除後は次の案内が出るまで、キーやマウスに触れないでください。**
+2. 「比較対象」のアプリ名を確認します。対象が正しければ、案内に従って `Win+L` でロックし、解除します。**解除後は次の案内が出るまで、キーやマウスに触れないでください。**
 3. 入力欄に戻るよう案内が出た場合だけ、10秒以内にロック前と同じ空の入力欄をクリックします。
    文字を入力せず、次の案内を待ってください。
 
@@ -64,6 +64,12 @@ ZIP には採取条件や操作記録が入ります。`events.etl` がある場
 
 ```powershell
 pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US
+```
+
+アプリの切り替えが間に合わないと、別の入力先が比較対象になります。`-TargetProcess` でプロセス名を指定すると、最初の待ち時間の後に指定したアプリの入力欄を最大10秒待ちます。確認できなければロックを案内せずに終了します。
+
+```powershell
+pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -TargetProcess notepad -Symptom A -Keyboard External -HardwareLayout US
 ```
 
 キーボードと配列は自己申告です。画面と `capture.json` で確認してください。
