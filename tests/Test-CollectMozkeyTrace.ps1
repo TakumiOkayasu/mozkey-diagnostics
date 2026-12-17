@@ -769,8 +769,8 @@ try {
 
   # Only the first operation belongs to the requested comparison. A late read
   # must never add a key after the ten-second observation period.
-  foreach ($when in 'during','timeout') {
-    Invoke-TestCase "an unexpected key arrives during capture or at the deadline: $when" {
+  foreach ($when in 'during','timeout','stopAfterFirst') {
+    Invoke-TestCase "live input and saved events respect the observation window: $when" {
       $clock = @{ Ms = 0 }
       function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
       function Start-Sleep($Milliseconds) { $clock.Ms += $Milliseconds }
@@ -784,7 +784,11 @@ try {
           $this.Sent = $true
           $clock.Received = $clock.Ms
           if ($when -eq 'timeout') { $clock.Ms += 10000 }
-          [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
+          $op = [Mozkey472Toggle+Operation]::new()
+          $op.Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
+          if ($when -eq 'stopAfterFirst') {
+            $op.Accept(0x19, 0x1a, 1, [DateTime]::UtcNow)
+          }
         }
         $listener | Add-Member ScriptMethod Dispose {}
         return $listener
@@ -795,20 +799,26 @@ try {
         if ($_ -is [Management.Automation.InformationRecord]) {
           if ($_.MessageData -match 'vk=0x') {
             $live.Add(@{ At = $clock.Ms; Line = $_.MessageData })
+            # A second shell requests Stop while the first line is being printed.
+            if ($when -eq 'stopAfterFirst' -and $live.Count -eq 1) {
+              [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
+            }
           }
         } else { $_ }
       })
       Assert-True ($result.Count -eq 1 -and $result[0] -eq (Get-CurrentCapture).Path) 'Key output polluted the path result.'
-      if ($when -eq 'during') {
-        Assert-True ($live.Count -eq 1 -and $live[0].At -eq $clock.Received) 'The operator did not see the key in the first poll.'
+      if ($when -ne 'timeout') {
+        Assert-True ($live.Count -eq 1) "Expected one displayed event, got $($live.Count)."
+        Assert-True ($live[0].At -eq $clock.Received) 'The operator did not see the key in the first poll.'
         Assert-True ($live[0].Line -match '押下.*vk=0x19 scan=0x1A flags=0x00') 'Displayed expected keys instead of measured input.'
       } else {
         Assert-True ($live.Count -eq 0) 'Displayed a late packet.'
       }
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
-        if ($when -eq 'during') {
-          Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.down,after') "Lost the remapped key in $file."
+        if ($when -ne 'timeout') {
+          $expected = if ($when -eq 'during') { 'baseline,before,toggle.down,after' } else { 'baseline,before,toggle.down' }
+          Assert-True (($rows.event -join ',') -eq $expected) "Unexpected events in $file - $($rows.event)"
           Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00 device=unknown model=unknown') "Unexpected key metadata in $file."
         } else {
           Assert-True (($rows.event -join ',') -eq 'baseline,before,after') "Kept late input or lost a boundary in $file."
