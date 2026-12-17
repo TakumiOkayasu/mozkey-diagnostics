@@ -25,8 +25,8 @@ public sealed class Mozkey472Toggle : IDisposable
     public sealed class Operation
     {
         private const int KeyLimit = 2;
-        private readonly HashSet<(ushort Key, ushort Scan, ushort Flags)> distinctPresses =
-            new HashSet<(ushort, ushort, ushort)>();
+        private readonly HashSet<(IntPtr Device, ushort Key, ushort Scan, ushort Flags)> distinctPresses =
+            new HashSet<(IntPtr, ushort, ushort, ushort)>();
         private readonly Dictionary<IntPtr, int> sources = new Dictionary<IntPtr, int>();
         private int presses;
         private int releases;
@@ -53,7 +53,7 @@ public sealed class Mozkey472Toggle : IDisposable
             if (down)
             {
                 // A repeated make is still part of this operation.
-                distinctPresses.Add((virtualKey, scanCode, flags));
+                distinctPresses.Add((device, virtualKey, scanCode, flags));
                 if (releases > 0 || distinctPresses.Count > KeyLimit)
                 {
                     Complete = true;

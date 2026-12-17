@@ -177,26 +177,31 @@ function Invoke-InputCase($Case, $Bundle) {
   $passive = $Case.Input -eq 'X'
   $failure = $null
   try {
-    $output = @(& $collector -KeepFiles -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
+    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
   } catch { $failure = $_ }
 
   Assert-True ([MozkeyShutdownProbe]::RawInputReleased()) 'Leaked a keyboard registration or window.'
   Assert-True ([MozkeyShutdownProbe]::Registrations() -eq 0 -and [MozkeyShutdownProbe]::UnregisterCalls() -eq 0) 'A diagnostic hotkey was registered.'
   $attempts = [MozkeyShutdownProbe]::RawRegistrationAttempts()
+  $capture = & $collector -Action Status 6>$null
+  $logs = Join-Path $Bundle 'logs'
+  [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $capture 'diagnostics.zip'), $logs)
   if ($Case['Failure']) {
     Assert-True ($failure -and $failure.Exception.Message -match $Case.Failure) "Missing failure for $($Case.Failure)."
     Assert-True ($attempts -eq $Case.RegistrationCalls) "Unexpected Raw Input registration/removal calls: $attempts."
-    $captures = Join-Path $Bundle 'captures'
-    $capture = Join-Path $captures ([IO.File]::ReadAllText((Join-Path $captures 'current.txt')).Trim())
-    $partial = @(Import-Csv (Join-Path $capture 'timeline.csv'))
+    $partial = @(Import-Csv (Join-Path $logs 'timeline.csv'))
     Assert-True (($partial.event -join ',') -eq 'baseline,before') 'Lost the pre-operation sample or reported a false result on failure.'
     Assert-True (Test-Path (Join-Path $Bundle 'etw-stop-uptime')) 'The ETW controller never received Stop.'
-    Assert-True (Test-Path (Join-Path $capture 'complete.txt')) 'ETW cleanup did not complete.'
+    Assert-True (Test-Path (Join-Path $logs 'complete.txt')) 'ETW cleanup did not complete.'
     return
   }
 
   if ($failure) { throw $failure }
-  $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
+  Assert-True ($output[-1] -eq $capture) 'Missing capture folder.'
+  $rows = @(Import-Csv -LiteralPath (Join-Path $logs 'timeline.csv'))
+  $thread = if ($Case.Mode -eq 6) { '2' } else { '1' }
+  $layout = if ($thread -eq '2') { '0x04110411' } else { '0x04090409' }
+  Assert-True ($rows[0].tid -eq $thread -and $rows[0].details.Contains("layout=$layout")) 'Wrong keyboard layout for focus thread.'
   if ($passive) {
     Assert-True ($attempts -eq 0) 'The X path subscribed to keyboard input.'
     Assert-True (($rows.event -join ',') -eq 'baseline,before,tip.reply,after,tip.reply') 'Missing passive boundaries.'
@@ -217,7 +222,7 @@ function Invoke-InputCase($Case, $Bundle) {
   Assert-True (($boundaries -join ',') -eq 'baseline,before,after') 'Unexpected input boundaries.'
   $keys = @($rows | Where-Object event -Like 'toggle.*')
   $actual = foreach ($key in $keys) {
-    Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq '1') 'Wrong input target.'
+    Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq $thread) 'Wrong input target.'
     Assert-True ($key.details -match ' device=1 model=VID_1234&PID_5678$') 'Missing or unstable Raw Input source.'
     "$($key.event) $($key.details -replace ' device=1 model=VID_1234&PID_5678$', '')"
   }

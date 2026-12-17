@@ -297,7 +297,7 @@ int GetGUIThreadInfo(std::uint32_t, GuiThreadInfo* info) {
 		errno = EINVAL;
 		return 0;
 	}
-	info->focus = &foregroundWindow;
+	info->focus = scenario == Scenario::Diagnosis ? &otherThread : &foregroundWindow;
 	return 1;
 }
 
@@ -388,8 +388,8 @@ unsigned RawRegistrationAttempts() {
 	return registrationAttempts;
 }
 
-KeyboardLayout* GetKeyboardLayout(std::uint32_t) {
-	return nullptr;
+KeyboardLayout* GetKeyboardLayout(std::uint32_t thread) {
+	return reinterpret_cast<KeyboardLayout*>(thread == 2 ? 0x04110411u : 0x04090409u);
 }
 
 } // extern "C"

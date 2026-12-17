@@ -85,11 +85,16 @@ function Initialize-CaptureFolder($Prefix, $Id = [Guid]::NewGuid().ToString('N')
 function Get-CurrentCapture {
   if (-not (Test-Path -LiteralPath $currentFile -PathType Leaf)) { return }
   $name = [IO.File]::ReadAllText($currentFile).Trim()
-  if ($name -notmatch '^capture-\d{8}-\d{6}-(?<id>[a-f0-9]{32})$') {
+  if ($name -notmatch '^(?<done>done:)?(?<folder>capture-\d{8}-\d{6}-(?<id>[a-f0-9]{32}))$') {
     throw 'captures\current.txt に書かれた保存先フォルダーの名前が正しくありません。'
   }
 
-  $path = Join-Path $captureRoot $name
+  $path = Join-Path $captureRoot $Matches.folder
+  # A completed bundle can be moved independently of the recording state.
+  if ($Matches.ContainsKey('done')) {
+    if (![IO.Directory]::Exists($path)) { return }
+    return [pscustomobject]@{ Path = $path; Manifest = $null }
+  }
   if (![IO.File]::Exists((Join-Path $path 'capture.json')) -and [IO.File]::Exists((Join-Path $path 'diagnostics.zip'))) {
     return [pscustomobject]@{ Path = $path; Manifest = $null }
   }
@@ -124,15 +129,15 @@ function Get-InputState {
     $guiError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
   }
 
-  $layout = $null
-  if ($threadId -ne 0) {
-    $handle = [Mozkey472Snapshot]::GetKeyboardLayout($threadId)
-    if ($handle -ne [IntPtr]::Zero) { $layout = '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
-  }
   $focusThread = $null
   [uint32] $focusProcess = 0
   if ($guiRead -and $gui.Focus -ne [IntPtr]::Zero) {
     $focusThread = [Mozkey472Snapshot]::GetWindowThreadProcessId($gui.Focus, [ref] $focusProcess)
+  }
+  $layout = $null
+  if ($focusThread) {
+    $handle = [Mozkey472Snapshot]::GetKeyboardLayout($focusThread)
+    if ($handle -ne [IntPtr]::Zero) { $layout = '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
   }
   $stableForeground = $window -ne [IntPtr]::Zero -and
     $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
@@ -466,7 +471,7 @@ function Test-CaptureComplete($Capture) {
 function Compress-Capture($Path) {
   # Only include files produced by this collector. Never include raw ETW payloads.
   $files = @(Get-ChildItem -LiteralPath $Path -File | Where-Object {
-    -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-[\w-]+\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
+    -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-\d{8}-\d{9}-[a-z0-9][a-z0-9-]{0,31}-[a-f0-9]{8}\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
   })
   $zip = Join-Path $Path 'diagnostics.zip'
   $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
@@ -489,6 +494,7 @@ function Compress-Capture($Path) {
       }
     } finally { $check.Dispose() }
     [IO.File]::Move($temp, $zip)
+    Write-TextFileAtomically $currentFile ('done:' + (Split-Path -Leaf $Path))
     # Keep the completion marker until the manifest has been removed.
     foreach ($file in $files | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
   } finally { [IO.File]::Delete($temp) }

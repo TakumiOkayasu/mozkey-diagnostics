@@ -675,6 +675,37 @@ try {
     Assert-True ($rows[-1].event -eq 'target.unavailable' -and $rows[-1].details -match 'reason=FocusMissing') 'Missing initial reason.'
   }
 
+  # Moving a finished ZIP must not prevent the next capture or stop a stale session.
+  Invoke-TestCase 'start again after moving the last archive' {
+    $previous = & $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly
+    Move-Item -LiteralPath (Join-Path $previous 'diagnostics.zip') -Destination $testRoot
+    $next = & $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly
+    Assert-True ($previous -ne $next -and (Test-Path (Join-Path $next 'diagnostics.zip'))) 'Could not start a new capture.'
+    Assert-True ($fakeControllerCalls.Count -eq 0) 'Touched ETW after moving the archive.'
+  }
+
+  # A shareable bundle must not collect or remove an unrelated file.
+  Invoke-TestCase 'leave unrelated JSON outside the archive' {
+    $folder = & $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly -KeepFiles
+    $realMark = Write-CaptureObservation $folder 'baseline-after' 'Observed' 0 -ResultOnly
+    $private = Join-Path $folder 'marks-private.json'
+    [IO.File]::WriteAllText($private, 'private')
+    Compress-Capture $folder
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $folder 'diagnostics.zip'))
+    try {
+      Assert-True ($zip.GetEntry([IO.Path]::GetFileName($realMark)) -and ![IO.File]::Exists($realMark)) 'Lost an actual observation.'
+      Assert-True (!$zip.GetEntry('marks-private.json') -and [IO.File]::Exists($private)) 'Bundled or deleted a private file.'
+    } finally { $zip.Dispose() }
+  }
+
+  Invoke-TestCase 'two identical keys on different devices exhaust the two-key limit' {
+    $op = [Mozkey472Toggle+Operation]::new()
+    $now = [DateTime]::UtcNow
+    $null = $op.Accept(18,56,0,$now,[IntPtr]1)
+    $null = $op.Accept(18,56,0,$now,[IntPtr]2)
+    Assert-True ($null -eq $op.Accept(65,30,0,$now,[IntPtr]2)) 'Included a third key.'
+  }
+
   # The codes are evidence. A right Alt or an unexpected extended key may be
   # exactly what Windows reported for the operator's left Alt and backquote.
   Invoke-TestCase 'retain both unexpected codes and the raw prefix on a single release' {
