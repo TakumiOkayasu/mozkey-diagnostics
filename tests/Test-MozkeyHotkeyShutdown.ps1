@@ -24,8 +24,8 @@ $cases = @(
   @{ Name = 'record one operation when neither code matches'; Mode = 6; Input = 'A' }
   @{ Name = 'an existing keyboard registration is not replaced'; Mode = 7; Input = 'A'; Failure = '登録済み'; RegistrationCalls = 0 }
   @{ Name = 'a read failure releases Raw Input'; Mode = 8; Input = 'A'; Failure = 'GetRawInputData'; RegistrationCalls = 2 }
-  @{ Name = 'the focused TIP acknowledges only the first request'; Mode = 9; Input = 'X' }
-  @{ Name = 'report the same keys across separate Raw Input reads'; Mode = 10; Input = 'A' }
+  @{ Name = 'the focused TIP acknowledges only the first request'; Mode = 9; Input = 'X'; TipSnapshot = $true }
+  @{ Name = 'pair TIP requests around separate Raw Input reads'; Mode = 10; Input = 'A'; TipSnapshot = $true }
 )
 
 function Assert-True($Condition, $Message) {
@@ -175,10 +175,11 @@ function Invoke-IsolatedCase($Case, $Bundle) {
 function Invoke-InputCase($Case, $Bundle) {
   $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
   $passive = $Case.Input -eq 'X'
+  $tipSnapshot = [bool] $Case['TipSnapshot']
   $failure = $null
   $screen = [Collections.Generic.List[string]]::new()
   try {
-    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>&1 | ForEach-Object {
+    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$tipSnapshot 3>&1 6>&1 | ForEach-Object {
       if ($_ -is [Management.Automation.InformationRecord]) { $screen.Add($_.MessageData) }
       elseif ($_ -is [Management.Automation.WarningRecord]) { $screen.Add($_.Message) }
       else { $_ }
@@ -219,6 +220,17 @@ function Invoke-InputCase($Case, $Bundle) {
     return
   }
 
+  $boundaries = $rows.event -notlike 'toggle.*'
+  if ($tipSnapshot) {
+    Assert-True (@($screen -match '判定不能').Count -eq 1) 'An old DLL can acknowledge both snapshots without reporting keys.'
+    # The native fixture only acknowledges matching start/end requests around the input.
+    $replies = @($rows | Where-Object event -eq 'tip.reply')
+    Assert-True (($replies.details -join ',') -eq 'Acknowledged,Acknowledged') "Unpaired TIP requests: $($replies.details)"
+    Assert-True (($boundaries -join ',') -eq 'baseline,before,tip.reply,after,tip.reply') 'Missing TIP boundaries.'
+  } else {
+    Assert-True (($boundaries -join ',') -eq 'baseline,before,after') 'Unexpected input boundaries.'
+  }
+
   Assert-True (!($shown -match 'vk=0x0D')) 'Displayed Enter released before the instruction.'
   Assert-True (!($rows.details -match 'vk=0x0D')) 'Archived Enter released before the instruction.'
   # Check the complete operation. The ordinary shortcut that follows it
@@ -230,8 +242,6 @@ function Invoke-InputCase($Case, $Bundle) {
     'toggle.up vk=0x19 scan=0x1A flags=0x01'
     'toggle.up vk=0x5B scan=0x5B flags=0x03'
   )
-  $boundaries = $rows.event -notlike 'toggle.*'
-  Assert-True (($boundaries -join ',') -eq 'baseline,before,after') 'Unexpected input boundaries.'
   $keys = @($rows | Where-Object event -Like 'toggle.*')
   $actual = foreach ($key in $keys) {
     Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq $thread) 'Wrong input target.'

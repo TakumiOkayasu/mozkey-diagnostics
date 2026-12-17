@@ -136,6 +136,32 @@ ETW が使えなかった場合は Windows 側の記録だけが残ります。
 今は同時押しを判定せず、キーの行がなくても `before` と `after` の比較を続けます。
 切り替わったかどうかは操作時の IME の表示で確認してください。
 
+#### 切り替え操作の通知が Mozkey に届いたか
+
+この版の診断パッチを使うと、症状 `1` と `-TipSnapshot` を組み合わせた場合だけ、終了時に Mozkey が受け取った通知の種類を表示します。外付け US キーボードでの比較例です。最初はロックせず、次に同じアプリの同じ空欄でロックを挟みます。
+
+```powershell
+pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot -NoLock
+pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot
+```
+
+`timeline.csv` の `after` から `tip.reply` までにある `tip.keyboard.observation` を確認します。各値は、操作前後の2回の問い合わせの間に、その通知や条件を一度でも確認したら `1` になります。
+
+| 項目 | 観測したこと |
+| --- | --- |
+| `tested` | Mozkey がキーの事前判定を呼び出された |
+| `down` | Mozkey が押下処理を呼び出された。アプリによっては事前判定を通らない |
+| `preserved` | TSF が予約キーを通知した。通常の押下処理とは別経路 |
+| `toggle` | 診断パッチが切り替え候補と判定した。実際に切り替わったかは `eaten`、`open` と画面で確認する |
+
+- `tested=1 down=0 preserved=0 toggle=0` なら、事前判定の通知があり、切り替え候補は確認できませんでした。Raw Input の `vk` と Alt の押下順を正常時と比べます。
+- 全項目が `0` なら、対象の押下・予約キー通知を観測していません。Windows 側の入力や TSF のフォーカスも調べます。
+- 「判定不能」の場合は通知の有無を判断できません。旧版 DLL、フォーカスの移動、15秒の観測期限超過、ETW の欠落や重複、問い合わせ失敗などを確認します。
+
+通常の押下では Alt、Ctrl、Shift、Windows キーを集計から除きます。キーの解放も集計しません。集計期間には操作案内の準備と操作後の待ち時間も含まれます。Raw Input の最初の1操作と各通知を個別に対応付けることはできません。
+
+`tip.keyboard.test_down` や `tip.keyboard.down` に `context=1 managed=0` が残り、結果が `hr=0 eaten=0` なら、[v1.4.0 のキー処理](https://github.com/koyasi777/mozkey/blob/v1.4.0/src/win32/tip/tip_keyevent_handler.cc)が内部コンテキストを取得できずに戻る経路と整合します。`hr=0` だけでは切り替えの成功を判断できません。
+
 #### 内部状態
 
 各 `tip.reply` が `Acknowledged` でも、対応する `tip.focus.snapshot` が1件ずつあるか確認してください。
@@ -510,7 +536,7 @@ ETL は 16 MB の循環形式です。古いイベントを上書きしても欠
 | `tip.mode.focus` / `tip.mode.context` / `tip.mode.edit_request` / `tip.mode.edit_session` | 左クリック後の入力先取得、編集要求、編集処理 |
 | `windows-tsf-ui` の 213～215 | Windows のメニュー要求、選択、キャンセル |
 
-診断版 Mozkey が記録するキーは IME の切り替え候補に限ります。Alt 修飾が落ち、バッククォートだけが届いた場合は Mozkey 側のキーの行が出ません。
+診断 DLL が個別のキーコードを記録するのは IME の切り替え候補だけです。Alt 修飾が落ち、バッククォートだけが届いた場合でも、集計の対象なら通知の有無は `tip.keyboard.observation` に残ります。
 `open` と `A`・`あ` は IME の開閉です。かな入力とローマ字入力の切り替えは別に確かめてください。
 
 `tip.mode.left_click_result` の `scheduled=1` には、入力先の文書がなく処理不要と判断した場合も含まれます。

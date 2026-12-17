@@ -59,6 +59,7 @@ constexpr auto kMozkeyEvents = std::to_array<std::string_view>({
 	"tip.keyboard.preserved",
 	"tip.keyboard.preserved_result",
 	"tip.keyboard.process_result",
+	"tip.keyboard.observation",
 	"tip.button.left",
 	"tip.button.right",
 	"tip.button.popup_call",
@@ -190,6 +191,23 @@ bool IsMozkeyField(std::string_view event, std::string_view field)
 	return (value == 0 || value == 1) && std::ranges::contains(kMozkeyBooleanFields, name);
 }
 
+bool IsKeyboardObservation(std::string_view details)
+{
+	bool callback_seen = false;
+	for (const std::string_view prefix : {"tested=", " down=", " preserved="}) {
+		if (!details.starts_with(prefix)) {
+			return false;
+		}
+		details.remove_prefix(prefix.size());
+		if (!details.starts_with('0') && !details.starts_with('1')) {
+			return false;
+		}
+		callback_seen = callback_seen || details.front() == '1';
+		details.remove_prefix(1);
+	}
+	return details == " toggle=0" || (callback_seen && details == " toggle=1");
+}
+
 DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 {
 	constexpr auto invalid_payload = std::unexpected {DecodeError::kInvalidMozkeyPayload};
@@ -230,12 +248,18 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 
 	const bool has_details = event_end != std::string_view::npos;
 	const auto details = has_details ? text.substr(event_end + 1) : std::string_view {};
-	const bool has_valid_fields = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [event](auto field) {
-		return IsMozkeyField(*event, std::string_view(field));
-	});
 
-	if (has_details && !has_valid_fields) {
-		return invalid_payload;
+	if (*event == "tip.keyboard.observation") {
+		if (!IsKeyboardObservation(details)) {
+			return invalid_payload;
+		}
+	} else if (has_details) {
+		const bool valid = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [event](auto field) {
+			return IsMozkeyField(*event, std::string_view(field));
+		});
+		if (!valid) {
+			return invalid_payload;
+		}
 	}
 
 	return Row {"mozkey", *event, std::string(details)};
@@ -374,6 +398,45 @@ int SelfTest()
 	if (!decodes_with_fields || !decodes_without_fields) {
 		std::cerr << "Valid Mozkey payload test failed.\n";
 		return 1;
+	}
+
+	// Distinguish a completed observation with no callback from an unrecognized
+	// press or a toggle delivered exclusively through OnPreservedKey.
+	constexpr std::string_view observation {"tip.keyboard.observation"};
+	const auto silent = std::to_array(u"tip.keyboard.observation tested=0 down=0 preserved=0 toggle=0");
+	const auto other = std::to_array(u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=0");
+	const auto preserved = std::to_array(u"tip.keyboard.observation tested=0 down=0 preserved=1 toggle=1");
+	if (!matches_row(TestRecord(silent), "mozkey", observation, "tested=0 down=0 preserved=0 toggle=0") ||
+		!matches_row(TestRecord(other), "mozkey", observation, "tested=1 down=1 preserved=0 toggle=0") ||
+		!matches_row(TestRecord(preserved), "mozkey", observation, "tested=0 down=0 preserved=1 toggle=1")) {
+		std::cerr << "Keyboard observation lost or changed.\n";
+		return 1;
+	}
+
+	// Only four ordered flags may cross this boundary. Even a key permitted
+	// in legacy toggle events must not be exported as part of an observation.
+	constexpr auto invalid_observations = std::to_array<std::u16string_view>({
+		u"tip.keyboard.observation",
+		u"tip.keyboard.observation tested=0 down=0 preserved=0",
+		u"tip.keyboard.observation tested=0 down=0 preserved=0 toggle=1",
+		u"tip.keyboard.observation tested=1 down=1 down=0 toggle=1",
+		u"tip.keyboard.observation down=1 tested=1 preserved=0 toggle=0",
+		u"tip.keyboard.observation tested=1 down=2 preserved=0 toggle=1",
+		u"tip.keyboard.observation tested=01 down=0 preserved=0 toggle=0",
+		u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=1 key=25",
+		u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=1 text=Alice",
+		u"tip.keyboard.down tested=1",
+	});
+	for (const auto payload : invalid_observations) {
+		const Event record {
+			.provider = Provider::kMozkey,
+			.id = 0,
+			.mozkey_payload = std::as_bytes(std::span {payload.data(), payload.size() + 1}),
+		};
+		if (!rejects_payload(record)) {
+			std::cerr << "Invalid keyboard observation accepted.\n";
+			return 1;
+		}
 	}
 
 	auto update_icon = std::to_array(u"tip.langbar.update enabled=0 mode=1");

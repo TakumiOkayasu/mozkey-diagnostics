@@ -64,6 +64,12 @@ public static class Mozkey472Snapshot
 
     public static string RequestTipSnapshot(IntPtr expectedForegroundWindow, uint focusProcess, uint focusThread)
     {
+        return RequestTipSnapshot(expectedForegroundWindow, focusProcess, focusThread, 0, 0);
+    }
+
+    public static string RequestTipSnapshot(IntPtr expectedForegroundWindow, uint focusProcess, uint focusThread,
+        uint phase, int token)
+    {
         if (expectedForegroundWindow == IntPtr.Zero || NativeMethods.GetForegroundWindow() != expectedForegroundWindow)
         {
             return "ForegroundChanged";
@@ -102,7 +108,7 @@ public static class Mozkey472Snapshot
 
         const uint sendFlags = SendBlock | SendAbortIfHung | SendErrorOnExit;
         IntPtr sent = NativeMethods.SendMessageTimeoutW(
-            candidate, message, UIntPtr.Zero, IntPtr.Zero, sendFlags, TipSnapshotTimeoutMilliseconds, out UIntPtr response
+            candidate, message, new UIntPtr(phase), new IntPtr(token), sendFlags, TipSnapshotTimeoutMilliseconds, out UIntPtr response
         );
         if (sent == IntPtr.Zero)
         {
