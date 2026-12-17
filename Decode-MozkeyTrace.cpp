@@ -663,6 +663,21 @@ int SelfTest()
 
 } // namespace
 
+#ifdef MOZKEY_RESIDENT
+#include "resident/Decode.hpp"
+
+std::optional<std::string> resident::DecodeRow(const mozkey::trace::Event& event)
+{
+	const auto row = DecodeEvent(event);
+	const auto stamp = ToUtcTimestamp(event.timestamp);
+	if (!row || !stamp) {
+		return {};
+	}
+	auto line = FormatCsvRow(std::string_view {*stamp}, event, *row);
+	line.pop_back();
+	return line;
+}
+#else
 int wmain(int argc, wchar_t** argv)
 {
 	static_assert(sizeof_c16_t == 2);
@@ -678,3 +693,4 @@ int wmain(int argc, wchar_t** argv)
 
 	return DecodeFile(argv[1]);
 }
+#endif

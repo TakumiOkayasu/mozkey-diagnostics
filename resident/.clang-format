@@ -1,0 +1,12 @@
+BasedOnStyle: InheritParentConfig
+ColumnLimit: 100
+AlignAfterOpenBracket: false
+AlignOperands: DontAlign
+BinPackArguments: false
+BinPackParameters: OnePerLine
+AllowAllArgumentsOnNextLine: false
+AllowAllParametersOfDeclarationOnNextLine: false
+BreakAfterOpenBracketFunction: true
+BreakBeforeCloseBracketFunction: true
+AlwaysBreakBeforeMultilineStrings: true
+PenaltyReturnTypeOnItsOwnLine: 1000

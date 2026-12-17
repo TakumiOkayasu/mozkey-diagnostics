@@ -1,7 +1,10 @@
 ﻿#Requires -Version 7.0
 
 [CmdletBinding()]
-param([Parameter(Mandatory)][string] $MozkeyRoot)
+param(
+  [Parameter(Mandatory)][string] $MozkeyRoot,
+  [string] $BuildEvents
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -38,11 +41,13 @@ try {
   Invoke-DiagnosticCommand 'python' @('build_tools/update_deps.py', '--noqt', '--noninja', '--nowix', '--nondk')
   # bazel test also builds the DLL; the second target compiles the test changed by the patch.
   # An explicit log directory avoids creating the installed IME's profile during InitMozc.
-  Invoke-DiagnosticCommand 'bazelisk' @('test', '//win32/tip:mozc_tip64',
+  $options = @('test', '//win32/tip:mozc_tip64',
     '//win32/tip:tip_input_mode_manager_test', '--config=oss_windows', '--config=release_build',
     '--platforms=//:windows-x86_64', '--build', '--nobuild_tests_only', '--test_output=errors',
     '--cxxopt=-Werror=nullability-completeness', '--host_cxxopt=-Werror=nullability-completeness',
     '--test_arg=--log_dir=.')
+  if ($BuildEvents) { $options += "--build_event_json_file=$BuildEvents" }
+  Invoke-DiagnosticCommand 'bazelisk' $options
   Write-Host ('Diagnostic TIP verification completed in {0:F1}s.' -f $elapsed.Elapsed.TotalSeconds)
 } finally {
   foreach ($name in $environment.Keys) {

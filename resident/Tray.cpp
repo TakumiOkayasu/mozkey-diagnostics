@@ -1,0 +1,564 @@
+#include "../interop/EtwTraceSession.hpp"
+#include "Decode.hpp"
+#include "Evidence.hpp"
+#include "History.hpp"
+#include "Resource.h"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include <evntprov.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <wtsapi32.h>
+
+#include "Provider.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <format>
+#include <fstream>
+#include <future>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using namespace mozkey::trace;
+constexpr UINT kTray = WM_APP + 1;
+constexpr UINT_PTR kTimer = 1;
+
+using resident::Marker;
+constexpr DWORD kArchiveTimeoutMs = 30'000;
+constexpr UINT kSampleIntervalMs = 250;
+constexpr ULONGLONG kHeartbeatMs = 1'000;
+constexpr auto kTimestampLength = UtcTimestampBuffer {}.size();
+constexpr int kStopHotkey = VK_F11;
+constexpr UINT kSaveAndExit = 1;
+constexpr std::array kMarkers {Marker::ImeX, Marker::Stuck, Marker::Works};
+static_assert(VK_F8 + kMarkers.size() == kStopHotkey);
+constexpr USHORT kGenericDesktopPage = 0x01;
+constexpr USHORT kKeyboardUsage = 0x06;
+constexpr int kKeyDownMask = 0x8000;
+constexpr auto kDevicePathCapacity = 1024;
+
+void Check(bool succeeded, std::string_view operation) {
+	if (!succeeded) {
+		throw std::runtime_error(std::string(operation));
+	}
+}
+
+std::string Now() {
+	FILETIME time {};
+	GetSystemTimePreciseAsFileTime(&time);
+	const auto stamp = ToUtcTimestamp(Timestamp {std::bit_cast<std::int64_t>(time)});
+	return std::string(std::string_view {*stamp});
+}
+
+fs::path Root() {
+	PWSTR local {};
+	Check(
+		SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)),
+		"LocalAppData"
+	);
+	const auto captureDir = fs::path(local) / L"MozkeyDiagnostics";
+	CoTaskMemFree(local);
+	fs::create_directories(captureDir);
+	return captureDir;
+}
+
+void Zip(const fs::path &captureDir) {
+	wchar_t system[MAX_PATH] {};
+	const auto length = GetSystemDirectoryW(system, MAX_PATH);
+	Check(length && length < MAX_PATH, "System32");
+	const auto tar = fs::path(system) / L"tar.exe";
+	wchar_t args[] = L"tar.exe -a -cf diagnostics.zip report.json timeline.csv";
+	STARTUPINFOW startup {sizeof(STARTUPINFOW)};
+	PROCESS_INFORMATION process {};
+	const auto launched = CreateProcessW(
+		tar.c_str(),
+		args,
+		nullptr,
+		nullptr,
+		FALSE,
+		CREATE_NO_WINDOW,
+		nullptr,
+		captureDir.c_str(),
+		&startup,
+		&process
+	);
+	Check(launched != FALSE, "tar.exe");
+	CloseHandle(process.hThread);
+	DWORD code = 1;
+	const auto waitStatus = WaitForSingleObject(process.hProcess, kArchiveTimeoutMs);
+	const bool finished =
+		waitStatus == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+	CloseHandle(process.hProcess);
+	Check(finished && code == 0 && fs::file_size(captureDir / "diagnostics.zip") > 0, "ZIP");
+	fs::remove(captureDir / "timeline.csv");
+	fs::remove(captureDir / "report.json");
+}
+
+struct Target {
+	DWORD pid {};
+	DWORD tid {};
+	unsigned long layout {};
+	bool focus {};
+	bool operator==(const Target &) const = default;
+
+	static Target Read() {
+		Target target {};
+		const HWND window = GetForegroundWindow();
+		if (!window) {
+			return {};
+		}
+		target.tid = GetWindowThreadProcessId(window, &target.pid);
+		GUITHREADINFO gui {sizeof(GUITHREADINFO)};
+		if (!target.tid || !GetGUIThreadInfo(target.tid, &gui)) {
+			return {};
+		}
+		target.focus = gui.hwndFocus != nullptr;
+		target.layout =
+			static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(target.tid)));
+		return window == GetForegroundWindow() ? target : Target {};
+	}
+
+	std::string Line(std::string_view eventName) const {
+		return std::format(
+			"{},{},{},resident,,{},hkl=0x{:08X} focus={} ",
+			Now(),
+			pid,
+			tid,
+			eventName,
+			layout,
+			focus
+		);
+	}
+};
+
+void Export(const fs::path &captureDir, const resident::History &history) {
+	std::vector<std::string> lines {};
+	for (const auto &row : history.rows) {
+		lines.push_back(row.second);
+	}
+	const auto start = lines.front().substr(0, kTimestampLength);
+	unsigned tsf {};
+	unsigned tip {};
+	unsigned rejected {};
+	const auto summary = ReadTrace(
+		captureDir / "events.etl",
+		[] {},
+		[&](const Event &event) {
+			auto line = resident::DecodeRow(event);
+			if (!line) {
+				++rejected;
+			} else if (line->compare(0, kTimestampLength, start) >= 0) {
+				(event.provider == Provider::kMozkey ? tip : tsf)++;
+				lines.push_back(std::move(*line));
+			}
+		}
+	);
+	Check(summary.has_value(), "ETL decode");
+	std::ranges::stable_sort(lines, {}, [](const std::string &line) {
+		return std::string_view(line).substr(0, kTimestampLength);
+	});
+	std::ofstream timeline(captureDir / "timeline.csv");
+	timeline << "utc,pid,tid,source,event_id,event,details\n";
+	for (const auto &line : lines) {
+		timeline << line << '\n';
+	}
+	timeline.close();
+	const auto evidence = resident::CollectEvidence(lines);
+	std::ofstream report(captureDir / "report.json");
+	constexpr auto reportPattern =
+		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
+		R"("eventsLost":{},"buffersLost":{},"historyTruncated":{},)"
+		R"("tipObserved":{},"evidence":{}}})";
+	report << std::format(
+		reportPattern,
+		evidence.size(),
+		tsf,
+		tip,
+		rejected,
+		summary->events_lost,
+		summary->buffers_lost,
+		history.truncated,
+		tip > 0,
+		resident::EvidenceJson(evidence)
+	);
+	report.close();
+	Check(timeline && report, "CSV/JSON");
+	Zip(captureDir);
+}
+
+struct Recorder {
+	NOTIFYICONDATAW icon {sizeof(NOTIFYICONDATAW)};
+	fs::path captureDir {};
+	std::wstring session {};
+	resident::History history {};
+	resident::Toggle toggle {};
+	resident::Comparison comparison {};
+	std::future<void> pending {};
+	Target last {};
+	ULONGLONG lastSampleMs {};
+	bool running {};
+	bool locked {};
+
+	void Notify(const wchar_t *message) {
+		icon.uFlags = NIF_INFO;
+		wcscpy_s(icon.szInfoTitle, L"Mozkey Diagnostics");
+		wcscpy_s(icon.szInfo, message);
+		icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+		Shell_NotifyIconW(NIM_MODIFY, &icon);
+	}
+
+	void Start() {
+		GUID id {};
+		Check(SUCCEEDED(CoCreateGuid(&id)), "GUID");
+		wchar_t guid[sizeof("{00000000-0000-0000-0000-000000000000}")] {};
+		Check(StringFromGUID2(id, guid, static_cast<int>(std::size(guid))) != 0, "Format GUID");
+		std::wstring suffix(guid);
+		std::erase_if(suffix, [](wchar_t ch) { return ch == L'{' || ch == L'}' || ch == L'-'; });
+		session = L"Mozkey472-" + suffix;
+		captureDir = Root() / suffix;
+		Check(fs::create_directory(captureDir), "capture directory");
+		const int status = StartTraceSession(session, captureDir / "events.etl", true);
+		Check(status == 0, "ETW start/provider (run as administrator)");
+		running = true;
+		lastSampleMs = 0;
+	}
+
+	void Stop() {
+		if (running) {
+			Check(StopTraceSession(session) == 0, "ETW stop");
+			running = false;
+		}
+	}
+
+	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
+		const auto change = comparison.Observe(marker, state.pid, state.tid, state.layout);
+		auto row = state.Line("marker");
+		const auto provider = resident::Registration(state.pid);
+		row += std::format("provider={} hklVsOpposite={} result=", provider, change);
+		history.Mark(tickMs, marker, std::move(row));
+	}
+
+	bool ExportReady() const {
+		if (!pending.valid()) {
+			return false;
+		}
+		return pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+	}
+
+	void FinishExport() {
+		if (pending.valid()) {
+			pending.get();
+			Notify(L"保存しました。%LOCALAPPDATA%\\MozkeyDiagnostics");
+		}
+	}
+
+	void Save(bool resumeRecording) {
+		Stop();
+		const auto completedDir = captureDir;
+		auto batch = std::move(history);
+		history.Reset();
+		if (resumeRecording) {
+			try {
+				Start();
+			} catch (...) {
+				Export(completedDir, batch);
+				throw;
+			}
+		}
+		// Do not block the window thread on decoding or compression.
+		FinishExport();
+		pending = std::async(std::launch::async, Export, completedDir, std::move(batch));
+		if (!resumeRecording) {
+			FinishExport();
+		}
+	}
+
+	void Sample(ULONGLONG tickMs) {
+		const auto state = locked ? Target {} : Target::Read();
+		if (!lastSampleMs || state != last || tickMs - lastSampleMs >= kHeartbeatMs) {
+			history.Add(tickMs, state.Line("state"));
+			lastSampleMs = tickMs;
+			last = state;
+		}
+	}
+
+	void Input(LPARAM rawInputHandle, ULONGLONG tickMs) {
+		RAWINPUT raw {};
+		UINT size = sizeof(raw);
+		const UINT bytes = GetRawInputData(
+			reinterpret_cast<HRAWINPUT>(rawInputHandle),
+			RID_INPUT,
+			&raw,
+			&size,
+			sizeof(RAWINPUTHEADER)
+		);
+		constexpr auto keyboardBytes = sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD);
+		const bool incomplete = bytes == UINT_MAX || bytes < keyboardBytes;
+		if (locked || incomplete || raw.header.dwType != RIM_TYPEKEYBOARD) {
+			return;
+		}
+		const auto &key = raw.data.keyboard;
+		const bool altPressed = (GetAsyncKeyState(VK_MENU) & kKeyDownMask) != 0;
+		const auto device = reinterpret_cast<ULONG_PTR>(raw.header.hDevice);
+		if (!toggle.Accept(key.VKey, key.MakeCode, key.Flags, altPressed, device)) {
+			return;
+		}
+		// Emit only the two fixed-width hexadecimal model IDs. Never store
+		// device handles, HID paths, serial numbers or keyboard text.
+		std::wstring path(kDevicePathCapacity, L'\0');
+		UINT length = static_cast<UINT>(path.size());
+		const auto used =
+			GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_DEVICENAME, path.data(), &length);
+		std::string model = "unknown";
+		if (used < path.size()) {
+			model = resident::Model(std::wstring_view(path).substr(0, used));
+		}
+		const auto event = key.Flags ? "toggle.up" : "toggle.down";
+		auto row = Target::Read().Line(event);
+		constexpr auto pattern = "vk=0x{:02X} scan=0x{:02X} flags=0x{:02X} model={}";
+		row += std::format(pattern, key.VKey, key.MakeCode, key.Flags, model);
+		history.Add(tickMs, std::move(row));
+	}
+};
+
+LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+	auto *recorder = reinterpret_cast<Recorder *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+	if (!recorder) {
+		return DefWindowProcW(window, message, wParam, lParam);
+	}
+	auto &recorderState = *recorder;
+	const auto tickMs = GetTickCount64();
+	try {
+		switch (message) {
+		case WM_HOTKEY:
+			if (wParam == kStopHotkey) {
+				PostMessageW(window, WM_CLOSE, 0, 0);
+			} else if (!recorderState.locked && wParam >= VK_F8 && wParam <= VK_F10) {
+				const auto marker = kMarkers[wParam - VK_F8];
+				recorderState.Mark(marker, tickMs, Target::Read());
+				const bool recovered = marker == Marker::Works;
+				recorderState.Notify(recovered ? L"正常を記録しました" : L"症状を記録しました");
+			}
+			return 0;
+		case WM_TIMER:
+			recorderState.Sample(tickMs);
+			if (recorderState.ExportReady()) {
+				recorderState.FinishExport();
+			}
+			if (recorderState.history.Due(tickMs)) {
+				recorderState.Save(true);
+			}
+			return 0;
+		case WM_WTSSESSION_CHANGE:
+			if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK) {
+				recorderState.locked = wParam == WTS_SESSION_LOCK;
+				recorderState.toggle = {};
+				recorderState.history.Add(
+					tickMs,
+					Target {}.Line(recorderState.locked ? "lock" : "unlock")
+				);
+			}
+			return 0;
+		case WM_INPUT:
+			recorderState.Input(lParam, tickMs);
+			break;
+		case kTray:
+			if (lParam == WM_RBUTTONUP) {
+				HMENU menu = CreatePopupMenu();
+				AppendMenuW(menu, MF_STRING, kSaveAndExit, L"保存して終了 (Ctrl+Shift+F11)");
+				POINT cursorPosition {};
+				GetCursorPos(&cursorPosition);
+				SetForegroundWindow(window);
+				const auto action = TrackPopupMenu(
+					menu,
+					TPM_RETURNCMD,
+					cursorPosition.x,
+					cursorPosition.y,
+					0,
+					window,
+					nullptr
+				);
+				DestroyMenu(menu);
+				if (action == kSaveAndExit) {
+					PostMessageW(window, WM_CLOSE, 0, 0);
+				}
+			}
+			return 0;
+		case WM_ENDSESSION:
+			if (!wParam) {
+				return 0;
+			}
+			[[fallthrough]];
+		case WM_CLOSE:
+			PostQuitMessage(0);
+			return 0;
+		}
+	} catch (const std::exception &error) {
+		PostQuitMessage(1);
+		MessageBoxA(nullptr, error.what(), "Mozkey Diagnostics", MB_ICONERROR);
+		return 0;
+	}
+	return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void Monitor(HWND window, Recorder &recorderState) {
+	for (int hotkey = VK_F8; hotkey <= kStopHotkey; ++hotkey) {
+		Check(
+			RegisterHotKey(window, hotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, hotkey),
+			"Ctrl+Shift+F8..F11 unavailable"
+		);
+	}
+	const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage, RIDEV_INPUTSINK, window};
+	Check(RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard)), "Raw Input");
+	Check(WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION), "WTS");
+	recorderState.icon.hWnd = window;
+	recorderState.icon.uID = 1;
+	recorderState.icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+	recorderState.icon.uCallbackMessage = kTray;
+	recorderState.icon.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
+	wcscpy_s(
+		recorderState.icon.szTip,
+		L"Mozkey | Ctrl+Shift+F8 × / F9 Aのまま / F10 正常 / F11 保存終了"
+	);
+	Check(Shell_NotifyIconW(NIM_ADD, &recorderState.icon), "tray icon");
+	Check(SetTimer(window, kTimer, kSampleIntervalMs, nullptr) != 0, "timer");
+	recorderState.Start();
+	SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&recorderState));
+	recorderState.Sample(GetTickCount64());
+	recorderState.Notify(L"待機中です。Ctrl+Shift+F8 × / F9 Aのまま / F10 正常 / F11 保存終了");
+	MSG message {};
+	int status {};
+	while ((status = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+		DispatchMessageW(&message);
+	}
+	SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+	if (status < 0 || message.wParam != 0) {
+		throw std::runtime_error("Recording interrupted. Check LocalAppData/MozkeyDiagnostics.");
+	}
+	recorderState.Sample(GetTickCount64());
+	recorderState.Save(false);
+}
+
+// Exercise the real ETW transport with a synthetic callback from another
+// thread, then with a callback and an open transition on the target thread.
+void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
+	recorder.history.Add(
+		GetTickCount64(),
+		target.Line("toggle.down") + (marker == Marker::Works ? "vk=0x19" : "vk=0xC0")
+	);
+	Sleep(20); // ETW uses the system clock, with coarser precision than Now().
+	const auto emit = [] {
+		REGHANDLE provider {};
+		Check(
+			EventRegister(&kMozkeyProvider, nullptr, nullptr, &provider) == ERROR_SUCCESS,
+			"Test provider"
+		);
+		const auto registered = resident::Registration(GetCurrentProcessId());
+		constexpr UCHAR information = 4;
+		constexpr ULONGLONG inputDiagnostic = 0x1;
+		const auto keyStatus = EventWriteString(
+			provider,
+			information,
+			inputDiagnostic,
+			L"tip.keyboard.down_result key=25 hr=0 eaten=1 open=0"
+		);
+		const auto modeStatus = EventWriteString(
+			provider,
+			information,
+			inputDiagnostic,
+			L"tip.mode.open_change scheduled=1 open=1"
+		);
+		EventUnregister(provider);
+		Check(registered == "registered", "Provider lookup");
+		Check(keyStatus == ERROR_SUCCESS && modeStatus == ERROR_SUCCESS, "Test events");
+	};
+	if (marker == Marker::Works) {
+		emit();
+	} else {
+		std::async(std::launch::async, emit).get();
+	}
+	// Keep the synthetic marker out of the callback's millisecond bucket.
+	Sleep(20);
+	recorder.Mark(marker, GetTickCount64(), target);
+}
+
+void ExtractTip(HINSTANCE instance) {
+	const auto resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_DIAGNOSTIC_TIP), RT_RCDATA);
+	Check(resource != nullptr, "No diagnostic TIP embedded in this build.");
+	const auto size = SizeofResource(instance, resource);
+	const auto data = LockResource(LoadResource(instance, resource));
+	Check(size && data, "TIP resource");
+	const auto output = Root() / "mozc_tip64.dll";
+	std::ofstream file(output, std::ios::binary | std::ios::noreplace);
+	file.write(static_cast<const char *>(data), size);
+	file.close();
+	Check(file.good(), "Cannot export TIP (destination exists or write failed)");
+}
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
+	Recorder recorderState {};
+	HWND window {};
+	int result = 0;
+	try {
+		if (std::wstring_view(command) == L"--self-test") {
+			// CI uses the actual ETW start, rotation, reader and ZIP writer.
+			// No global hotkeys, input devices or desktop probes are involved.
+			const Target target {GetCurrentProcessId(), GetCurrentThreadId(), 0x04090409, true};
+			recorderState.Start();
+			TestCapture(recorderState, target, Marker::Stuck);
+			recorderState.Save(true);
+			TestCapture(recorderState, {target.pid, target.tid, 0x04110411, true}, Marker::Works);
+			recorderState.Save(false);
+			return 0;
+		}
+		if (std::wstring_view(command) == L"--export-tip") {
+			ExtractTip(instance);
+			return 0;
+		}
+		WNDCLASSW windowClass {};
+		windowClass.lpfnWndProc = WindowProc;
+		windowClass.hInstance = instance;
+		windowClass.lpszClassName = L"MozkeyDiagnosticMonitor";
+		Check(RegisterClassW(&windowClass) != 0, "window class");
+		window = CreateWindowW(
+			windowClass.lpszClassName,
+			L"Mozkey Diagnostics",
+			0,
+			0,
+			0,
+			0,
+			0,
+			nullptr,
+			nullptr,
+			instance,
+			nullptr
+		);
+		Check(window != nullptr, "window");
+		Monitor(window, recorderState);
+	} catch (const std::exception &error) {
+		if (recorderState.running) {
+			(void)StopTraceSession(recorderState.session);
+		}
+		result = 1;
+		if (*command) {
+			return result;
+		}
+		MessageBoxA(nullptr, error.what(), "Mozkey Diagnostics", MB_ICONERROR);
+	}
+	if (window) {
+		Shell_NotifyIconW(NIM_DELETE, &recorderState.icon);
+		WTSUnRegisterSessionNotification(window);
+		DestroyWindow(window);
+	}
+	return result;
+}
