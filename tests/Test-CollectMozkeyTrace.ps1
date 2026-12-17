@@ -348,6 +348,50 @@ try {
     Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Discarded a confirmed absence.'
   }
 
+  # The same Raw Input and snapshot rows can correspond to different TIP paths.
+  # Only a complete pair and the one summary sent with the final reply count.
+  Invoke-TestCase 'distinguish no callback, an unrecognized key and an unavailable observation' {
+    $header = 'utc,pid,tid,source,event,details'
+    $samples = @(
+      $header
+      '2026-12-12T01:00:00.000Z,12,34,win32,baseline,'
+      '2026-12-12T01:00:01.000Z,12,34,win32,before,'
+      '2026-12-12T01:00:01.100Z,12,34,win32,tip.reply,Acknowledged'
+      '2026-12-12T01:00:02.000Z,12,34,win32,toggle.down,vk=0x19 scan=0x1A flags=0x00'
+      '2026-12-12T01:00:11.000Z,12,34,win32,after,'
+      '2026-12-12T01:00:11.100Z,12,34,win32,tip.reply,Acknowledged'
+    )
+    $win32 = Join-Path $captureRoot 'win32.csv'
+    [IO.File]::WriteAllLines($win32, $samples)
+    $events = Join-Path $captureRoot 'events.csv'
+    $first = '2026-12-12T01:00:01.000Z,12,34,mozkey,tip.focus.snapshot,hr=0 document=1 top_hr=0 context=1 managed=0'
+    $last = $first.Replace('01.000Z','11.000Z')
+    $summary = '2026-12-12T01:00:11.100Z,12,34,mozkey,tip.keyboard.observation,tested=1 down=0 preserved=0 toggle=0'
+    $cases = @(
+      @{ Rows = @($summary); Expect = '事前判定のみ.*切り替え候補なし' },
+      @{ Rows = @($summary.Replace('tested=1','tested=0')); Expect = '通知なし' },
+      @{ Rows = @($summary.Replace('tested=1 down=0','tested=0 down=1').Replace('toggle=0','toggle=1')); Expect = '押下処理.*切り替え候補あり' },
+      @{ Rows = @($summary.Replace('tested=1','tested=0').Replace('preserved=0','preserved=1')); Expect = '予約キー.*切り替え候補なし' },
+      @{ Rows = @(); Expect = '判定不能' },
+      @{ Rows = @($summary,$summary); Expect = '判定不能' },
+      @{ Rows = @($summary.Replace('11.100Z','10.999Z')); Expect = '判定不能' },
+      @{ Rows = @($summary.Replace(',34,',',35,')); Expect = '判定不能' },
+      @{ Rows = @($summary.Replace('mozkey','windows-tsf')); Expect = '判定不能' },
+      @{ Rows = @($summary,$first); Expect = '判定不能' }
+    )
+    foreach ($case in $cases) {
+      [IO.File]::WriteAllLines($events, [string[]](@($header,$first,$last) + $case.Rows))
+      $result = @(Export-InputTimeline $captureRoot -ObserveKeys 3>$null 6>&1)
+      Assert-True ($result.Count -eq 1 -and $result[0] -is [Management.Automation.InformationRecord] -and
+        $result[0].MessageData -match $case.Expect) "Expected $($case.Expect) for $($case.Rows), got $result"
+    }
+    [IO.File]::WriteAllLines($events, @($header,$first,$last,$summary))
+    Assert-True (@(Export-InputTimeline $captureRoot 6>&1).Count -eq 0) 'Reported keyboard activity in passive mode.'
+    $samples[-1] = $samples[-1].Replace('Acknowledged','NotAcknowledged')
+    [IO.File]::WriteAllLines($win32, $samples)
+    Assert-True ((Export-InputTimeline $captureRoot -ObserveKeys 6>&1) -match '判定不能') 'Trusted a failed reply.'
+  }
+
   # Only sleep advances virtual time. The menu opens and closes during the
   # observation, so neither boundary alone can satisfy the change assertions.
   foreach ($choice in '1', '2') {

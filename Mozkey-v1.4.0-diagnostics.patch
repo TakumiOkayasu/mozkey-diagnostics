@@ -1,5 +1,5 @@
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
-index 5515a6af..99fe50de 100644
+index 5515a6af..c280097f 100644
 --- a/src/win32/tip/BUILD.bazel
 +++ b/src/win32/tip/BUILD.bazel
 @@ -252,12 +252,25 @@ mozc_cc_library(
@@ -52,6 +52,14 @@ index 5515a6af..99fe50de 100644
          ":tip_composition_util",
          ":tip_display_attributes",
          ":tip_dll_module",
+@@ -987,6 +1003,7 @@ mozc_cc_test(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":tip_diagnostic_trace",
+         ":tip_input_mode_manager",
+         "//testing:gunit_main",
+     ],
 diff --git a/src/win32/tip/tip_diagnostic_trace.cc b/src/win32/tip/tip_diagnostic_trace.cc
 new file mode 100644
 index 00000000..3b203864
@@ -332,13 +340,76 @@ index 15e892dd..228e6e38 100644
    bool use_global_mode_ = false;
    StatePair mozc_state_;
 diff --git a/src/win32/tip/tip_input_mode_manager_test.cc b/src/win32/tip/tip_input_mode_manager_test.cc
-index 490afb05..7cc466ee 100644
+index 490afb05..a3cb0750 100644
 --- a/src/win32/tip/tip_input_mode_manager_test.cc
 +++ b/src/win32/tip/tip_input_mode_manager_test.cc
-@@ -561,6 +561,23 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
+@@ -34,6 +34,7 @@
+ #include <vector>
+
+ #include "testing/gunit.h"
++#include "win32/tip/tip_diagnostic_trace.h"
+
+ namespace mozc {
+ namespace win32 {
+@@ -561,6 +562,78 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
    EXPECT_FALSE(input_mode_manager.IsIndicatorVisible());
  }
  
++TEST(TipKeyObservationTest, AltAloneIsNotTheSecondKey) {
++  TipKeyObservation keys;
++  keys.Begin(11, 100);
++  for (const WPARAM key : {VK_MENU, VK_LMENU, VK_RMENU, VK_CONTROL, VK_SHIFT,
++                           VK_LWIN, VK_RWIN, VK_RSHIFT, VK_LCONTROL}) {
++    keys.Record(TipKeyObservation::kTest, key, false, true, 101);
++    keys.Record(TipKeyObservation::kDown, key, false, true, 102);
++  }
++  const auto empty = keys.Finish(11, 10100);
++  ASSERT_TRUE(empty);
++  EXPECT_FALSE(empty->tested || empty->down || empty->preserved || empty->toggle);
++  EXPECT_FALSE(keys.Finish(11, 10101));
++}
++
++TEST(TipKeyObservationTest, UnexpectedTestAndDirectDispatchAreDistinct) {
++  TipKeyObservation keys;
++  keys.Begin(11, 100);
++  keys.Record(TipKeyObservation::kTest, 'A', false, true, 101);
++  const auto unexpected = keys.Finish(11, 102);
++  ASSERT_TRUE(unexpected);
++  EXPECT_TRUE(unexpected->tested);
++  EXPECT_FALSE(unexpected->down || unexpected->preserved || unexpected->toggle);
++
++  keys.Begin(12, 110);
++  keys.Record(TipKeyObservation::kDown, VK_KANJI, true, true, 111);
++  keys.Record(TipKeyObservation::kDown, 'A', false, true, 112);
++  const auto direct = keys.Finish(12, 113);
++  ASSERT_TRUE(direct);
++  EXPECT_TRUE(direct->down && direct->toggle);
++  EXPECT_FALSE(direct->tested || direct->preserved);
++
++  keys.Begin(13, 120);
++  keys.Record(TipKeyObservation::kPreserved, 0, true, true, 121);
++  const auto shortcut = keys.Finish(13, 122);
++  ASSERT_TRUE(shortcut);
++  EXPECT_TRUE(shortcut->preserved && shortcut->toggle);
++  EXPECT_FALSE(shortcut->tested || shortcut->down);
++}
++
++TEST(TipKeyObservationTest, InterruptedIntervalsAreNotNegativeEvidence) {
++  TipKeyObservation keys;
++  EXPECT_FALSE(keys.Finish(1, 100));
++  keys.Begin(1, 100);
++  keys.Record(TipKeyObservation::kDown, VK_KANJI, true, true, 101);
++  keys.Record(TipKeyObservation::kTest, VK_MENU, false, false, 102);
++  EXPECT_FALSE(keys.Finish(1, 103));
++  keys.Begin(2, 100);
++  keys.Cancel();
++  EXPECT_FALSE(keys.Finish(2, 101));
++  keys.Begin(3, 100);
++  EXPECT_FALSE(keys.Finish(4, 101));
++  keys.Begin(5, 100);
++  EXPECT_FALSE(keys.Finish(5, 15100));
++}
++
 +TEST(TipInputModeManagerTest, DiagnosticsSuppressKnownSensitiveScopes) {
 +  TipInputModeManager input_mode_manager(GetThreadLocalMode());
 +  input_mode_manager.OnInitialize(true, kNativeHiragana);

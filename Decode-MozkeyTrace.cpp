@@ -376,6 +376,45 @@ int SelfTest()
 		return 1;
 	}
 
+	// Distinguish a completed observation with no callback from an unrecognized
+	// press or a toggle delivered exclusively through OnPreservedKey.
+	constexpr std::string_view observation {"tip.keyboard.observation"};
+	const auto silent = std::to_array(u"tip.keyboard.observation tested=0 down=0 preserved=0 toggle=0");
+	const auto other = std::to_array(u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=0");
+	const auto preserved = std::to_array(u"tip.keyboard.observation tested=0 down=0 preserved=1 toggle=1");
+	if (!matches_row(TestRecord(silent), "mozkey", observation, "tested=0 down=0 preserved=0 toggle=0") ||
+		!matches_row(TestRecord(other), "mozkey", observation, "tested=1 down=1 preserved=0 toggle=0") ||
+		!matches_row(TestRecord(preserved), "mozkey", observation, "tested=0 down=0 preserved=1 toggle=1")) {
+		std::cerr << "Keyboard observation lost or changed.\n";
+		return 1;
+	}
+
+	// Only four ordered flags may cross this boundary. Even a key permitted
+	// in legacy toggle events must not be exported as part of an observation.
+	constexpr auto invalid_observations = std::to_array<std::u16string_view>({
+		u"tip.keyboard.observation",
+		u"tip.keyboard.observation tested=0 down=0 preserved=0",
+		u"tip.keyboard.observation tested=0 down=0 preserved=0 toggle=1",
+		u"tip.keyboard.observation tested=1 down=1 down=0 toggle=1",
+		u"tip.keyboard.observation down=1 tested=1 preserved=0 toggle=0",
+		u"tip.keyboard.observation tested=1 down=2 preserved=0 toggle=1",
+		u"tip.keyboard.observation tested=01 down=0 preserved=0 toggle=0",
+		u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=1 key=25",
+		u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=1 text=Alice",
+		u"tip.keyboard.down tested=1",
+	});
+	for (const auto payload : invalid_observations) {
+		const Event record {
+			.provider = Provider::kMozkey,
+			.id = 0,
+			.mozkey_payload = std::as_bytes(std::span {payload.data(), payload.size() + 1}),
+		};
+		if (!rejects_payload(record)) {
+			std::cerr << "Invalid keyboard observation accepted.\n";
+			return 1;
+		}
+	}
+
 	auto update_icon = std::to_array(u"tip.langbar.update enabled=0 mode=1");
 	auto read_icon = std::to_array(u"tip.langbar.icon disabled=1 hr=0");
 	auto focus_decision = std::to_array(
