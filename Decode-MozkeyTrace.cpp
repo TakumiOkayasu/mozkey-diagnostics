@@ -1,5 +1,5 @@
 // Decodes only the event providers and fields needed by the Mozkey #472
-// diagnostic. Windows provider payloads are intentionally never read.
+// diagnostic. Windows events expose only labels and a fixed service match.
 #include "interop/EtwTraceReader.hpp"
 #include "interop/EtwEventCatalog.hpp"
 
@@ -280,7 +280,13 @@ DecodeResult DecodeEvent(const Event& record)
 {
 	switch (record.provider) {
 	case Provider::kMozkey: return ReadMozkeyPayload(record.mozkey_payload);
-	case Provider::kWindowsTsf: return ReadWindowsEvent(record.id, kWindowsTsfEvents, "windows-tsf-msctf");
+	case Provider::kWindowsTsf: {
+		auto row = ReadWindowsEvent(record.id, kWindowsTsfEvents, "windows-tsf-msctf");
+		if (row && record.mozc_service) {
+			row->details = "service=MozcCompatible";
+		}
+		return row;
+	}
 	case Provider::kWindowsTsfUi: return ReadWindowsEvent(record.id, kWindowsTsfUiEvents, "windows-tsf-ui");
 	}
 

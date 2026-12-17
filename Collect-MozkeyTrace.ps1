@@ -462,14 +462,31 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys) {
   $samples = @(Import-Csv -LiteralPath (Join-Path $Path 'win32.csv'))
   $target = $samples[0]
   $events = Join-Path $Path 'events.csv'
-  $matching = if ([IO.File]::Exists($events)) {
-    Import-Csv -LiteralPath $events | Where-Object {
-      $_.PSObject.Properties['pid'] -and $_.PSObject.Properties['tid'] -and
-        $_.pid -eq $target.pid -and $_.tid -eq $target.tid -and
-        $_.utc -ge $target.utc -and $_.utc -le $samples[-1].utc
+  $contextThreads = @{}
+  if ($target.event -eq 'baseline' -and $samples[-1].event -eq 'target.unavailable') {
+    foreach ($sample in $samples) {
+      if ($sample.event -in 'target.retry','target.unavailable' -and $sample.pid -match '^[1-9][0-9]*$' -and
+          $sample.tid -match '^[1-9][0-9]*$') {
+        $contextThreads["$($sample.pid)/$($sample.tid)"] = $true
+      }
     }
   }
-  @($samples; $matching) | Sort-Object utc -Stable | Select-Object utc, pid, tid, source, event, details |
+  # Keep recovery context separate from the original thread's TIP replies.
+  $context = [Collections.Generic.List[object]]::new()
+  $matching = if ([IO.File]::Exists($events)) {
+    Import-Csv -LiteralPath $events | ForEach-Object {
+      if ($_.PSObject.Properties['pid'] -and $_.PSObject.Properties['tid'] -and
+          $_.utc -ge $target.utc -and $_.utc -le $samples[-1].utc) {
+        if ($_.pid -eq $target.pid -and $_.tid -eq $target.tid) {
+          $_
+        } elseif ($contextThreads.ContainsKey("$($_.pid)/$($_.tid)") -and $_.source -in 'windows-tsf-msctf','windows-tsf-ui') {
+          $_.details = "scope=context $($_.details)".TrimEnd()
+          $context.Add($_)
+        }
+      }
+    }
+  }
+  @($samples; $matching; $context) | Sort-Object utc -Stable | Select-Object utc, pid, tid, source, event, details |
     Export-Csv -LiteralPath (Join-Path $Path 'timeline.csv') -Encoding utf8
   $validPhases = @()
   $observation = $null

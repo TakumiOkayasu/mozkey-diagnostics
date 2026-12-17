@@ -36,6 +36,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 案内した操作以外のキーは押さず、IME の表示を確認してください。10秒後にログを自動保存します。
 IME の表示は自動で記録できないため、保存が終わったら、操作中の表示をメモしてください。
 同じ入力先を確認できなかった場合は、`timeline.csv` の `target.unavailable` 行に理由が残ります。
+`scope=context` は別の入力先で記録した参考情報です。`service=MozcCompatible` は Mozkey と同じテキストサービス識別子を検出したことを示します。
 
 このパッチを使った診断版 Mozkey では、管理者の PowerShell で `-Symptom A -TipSnapshot` を指定すると、Mozkey が受け取ったキー通知の種類も終了時に表示します。公式版と付属の隔離テスト用 DLL はこの機能に対応していません。
 
