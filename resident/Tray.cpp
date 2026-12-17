@@ -1,5 +1,6 @@
 #include "../interop/EtwTraceSession.hpp"
 #include "Decode.hpp"
+#include "Evidence.hpp"
 #include "History.hpp"
 #include "Resource.h"
 
@@ -7,10 +8,13 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <evntprov.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wtsapi32.h>
+
+#include "Provider.hpp"
 
 #include <algorithm>
 #include <array>
@@ -128,9 +132,6 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 		lines.push_back(row.second);
 	}
 	const auto start = lines.front().substr(0, kTimestampLength);
-	const auto markers = std::ranges::count_if(lines, [](const auto &row) {
-		return row.contains(",resident,,marker,");
-	});
 	unsigned tsf {}, tip {}, rejected {};
 	const auto summary = ReadTrace(
 		captureDir / "events.etl", [] {},
@@ -153,11 +154,13 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 		timeline << line << '\n';
 	}
 	timeline.close();
+	const auto evidence = resident::CollectEvidence(lines);
 	std::ofstream report(captureDir / "report.json");
 	report << std::format(
-		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},"eventsLost":{},"buffersLost":{},"historyTruncated":{},"tipObserved":{}}})",
-		markers, tsf, tip, rejected, summary->events_lost,
-		summary->buffers_lost, history.truncated, tip > 0);
+		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},"eventsLost":{},"buffersLost":{},"historyTruncated":{},"tipObserved":{},"evidence":{}}})",
+		evidence.size(), tsf, tip, rejected, summary->events_lost,
+		summary->buffers_lost, history.truncated, tip > 0,
+		resident::EvidenceJson(evidence));
 	report.close();
 	Check(timeline && report, "CSV/JSON");
 	Zip(captureDir);
@@ -215,7 +218,9 @@ struct Recorder {
 			comparison.Observe(marker, state.pid, state.tid, state.layout);
 		history.Mark(tickMs, marker,
 					 state.Line("marker") +
-						 std::format("hklVsOpposite={} result=", change));
+						 std::format("provider={} hklVsOpposite={} result=",
+									 resident::Registration(state.pid),
+									 change));
 	}
 
 	void FinishExport() {
@@ -413,6 +418,42 @@ void Monitor(HWND window, Recorder &recorderState) {
 	recorderState.Save(false);
 }
 
+// Exercise the real ETW transport with a synthetic callback from another
+// thread, then with a callback and an open transition on the target thread.
+void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
+	recorder.history.Add(GetTickCount64(),
+						 target.Line("toggle.down") +
+							 (marker == Marker::Works ? "vk=0x19" : "vk=0xC0"));
+	Sleep(20); // ETW uses the system clock, with coarser precision than Now().
+	const auto emit = [] {
+		REGHANDLE provider {};
+		Check(EventRegister(&kMozkeyProvider, nullptr, nullptr, &provider) ==
+				  ERROR_SUCCESS,
+			  "Test provider");
+		const auto registered = resident::Registration(GetCurrentProcessId());
+		constexpr UCHAR information = 4;
+		constexpr ULONGLONG inputDiagnostic = 0x1;
+		const auto keyStatus = EventWriteString(
+			provider, information, inputDiagnostic,
+			L"tip.keyboard.down_result key=25 hr=0 eaten=1 open=0");
+		const auto modeStatus =
+			EventWriteString(provider, information, inputDiagnostic,
+							 L"tip.mode.open_change scheduled=1 open=1");
+		EventUnregister(provider);
+		Check(registered == "registered", "Provider lookup");
+		Check(keyStatus == ERROR_SUCCESS && modeStatus == ERROR_SUCCESS,
+			  "Test events");
+	};
+	if (marker == Marker::Works) {
+		emit();
+	} else {
+		std::async(std::launch::async, emit).get();
+	}
+	// Keep the synthetic marker out of the callback's millisecond bucket.
+	Sleep(20);
+	recorder.Mark(marker, GetTickCount64(), target);
+}
+
 void ExtractTip(HINSTANCE instance) {
 	const auto resource = FindResourceW(
 		instance, MAKEINTRESOURCEW(IDR_DIAGNOSTIC_TIP), RT_RCDATA);
@@ -437,10 +478,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
 		if (std::wstring_view(command) == L"--self-test") {
 			// CI uses the actual ETW start, rotation, reader and ZIP writer.
 			// No global hotkeys, input devices or desktop probes are involved.
+			const Target target {GetCurrentProcessId(), GetCurrentThreadId(),
+								 0x04090409, true};
 			recorderState.Start();
-			recorderState.Mark(Marker::Stuck, 100, {100, 2, 0x04090409, true});
+			TestCapture(recorderState, target, Marker::Stuck);
 			recorderState.Save(true);
-			recorderState.Mark(Marker::Works, 200, {100, 2, 0x04110411, true});
+			TestCapture(recorderState,
+						{target.pid, target.tid, 0x04110411, true},
+						Marker::Works);
 			recorderState.Save(false);
 			return 0;
 		}

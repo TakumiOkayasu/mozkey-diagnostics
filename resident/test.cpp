@@ -1,10 +1,65 @@
+#include "Evidence.hpp"
 #include "History.hpp"
 #include <cassert>
 #include <iostream>
 
 using namespace resident;
 
+// A different app can emit diagnostic events while the target only sees
+// Raw Input. Evidence must never cross a marker, thread switch or lock.
+void TestEvidence() {
+	const auto results = CollectEvidence({
+		"t,10,20,resident,,state,hkl=0x04090409 focus=true ",
+		"t,10,21,mozkey,0,tip.keyboard.down,key=25",
+		"t,11,20,mozkey,0,tip.mode.open_change,open=1",
+		"t,10,20,resident,,toggle.down,vk=0xC0",
+		"t,10,20,resident,,marker,result=stuck",
+		"t,10,20,windows-tsf-msctf,73,input_profile.activate,",
+		"t,10,20,windows-tsf-msctf,20,tip.activate.stop,service=MozcCompatible",
+		"t,10,20,mozkey,0,tip.keyboard.test_down,key=25",
+		"t,10,20,resident,,toggle.down,vk=0x19",
+		"t,10,20,mozkey,0,tip.keyboard.down_result,key=25 eaten=1",
+		"t,10,20,mozkey,0,tip.mode.open_change,open=1",
+		"t,10,20,resident,,marker,result=works",
+		"t,10,20,mozkey,0,tip.keyboard.down,key=25",
+		"t,0,0,resident,,lock,",
+		"t,10,20,resident,,state,focus=true",
+		"t,10,20,resident,,toggle.down,vk=0x19",
+		"t,10,21,resident,,state,focus=true",
+		"t,10,20,resident,,marker,result=stuck",
+	});
+	assert(results.size() == 3);
+	const auto &failed = results[0];
+	assert(failed.markerLine == 6 && failed.raw == std::vector<unsigned> {5});
+	assert(failed.keyboard.empty() && failed.openChange.empty());
+	const auto &recovered = results[1];
+	assert(recovered.raw == std::vector<unsigned> {10});
+	assert(recovered.profile == std::vector<unsigned> {7});
+	assert(recovered.service == std::vector<unsigned> {8});
+	assert((recovered.keyboard == std::vector<unsigned> {9, 11}));
+	assert(recovered.openChange == std::vector<unsigned> {12});
+	assert(results[2].raw.empty() && results[2].keyboard.empty());
+}
+
+// A lock may return to the same thread. The new observation interval
+// starts empty even if a diagnostic callback is pending on the old one.
+void TestDiscontinuity() {
+	for (const auto boundary :
+		 {"t,0,0,resident,,lock,", "t,1,2,resident,,state,focus=false"}) {
+		const auto records = CollectEvidence({
+			"t,1,2,resident,,toggle.down,vk=0x19",
+			boundary,
+			"t,1,2,mozkey,0,tip.keyboard.down,key=25",
+			"t,1,2,resident,,marker,result=works",
+		});
+		assert(records.size() == 1 && records.front().raw.empty());
+		assert(records.front().keyboard.empty());
+	}
+}
+
 int main() {
+	TestDiscontinuity();
+	TestEvidence();
 	// A failure followed by recovery must survive in order, even on the
 	// inclusive boundary. A new marker extends the post-trigger interval.
 	History history;

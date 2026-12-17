@@ -10,9 +10,31 @@ $results = foreach ($dir in $created) {
   if (!(Test-Path "$path/events.etl") -or @(Get-ChildItem $path -File).Count -ne 2) { throw 'Incomplete bundle.' }
   Expand-Archive -LiteralPath "$path/diagnostics.zip" -DestinationPath "$path/check"
   $report = Get-Content "$path/check/report.json" -Raw | ConvertFrom-Json
-  $marks = @(Import-Csv "$path/check/timeline.csv" | Where-Object event -eq marker)
+  $rows = @(Import-Csv "$path/check/timeline.csv")
+  $marks = @($rows | Where-Object event -eq marker)
   if ($marks.Count -ne 1 -or $report.markers -ne 1) { throw 'Lost or duplicated marker.' }
-  $marks[0].details
+  $evidence = $report.evidence[0]
+  if ($report.evidence.Count -ne 1 -or $rows[$evidence.markerLine - 2].event -ne 'marker') {
+    throw 'Missing or misplaced marker evidence.'
+  }
+  if ($evidence.raw.Count -ne 1 -or $rows[$evidence.raw[0] - 2].event -ne 'toggle.down') {
+    throw 'Wrong Raw Input reference.'
+  }
+  if ($marks[0].details.EndsWith('result=stuck')) {
+    if (!$report.tipObserved -or $evidence.keyboard.Count -or $evidence.openChange.Count) {
+      throw 'A background TIP event was attributed to the foreground application.'
+    }
+  } else {
+    if ($evidence.keyboard.Count -ne 1 -or $evidence.openChange.Count -ne 1 -or
+        $rows[$evidence.keyboard[0] - 2].details -ne 'key=25 hr=0 eaten=1 open=0' -or
+        $rows[$evidence.openChange[0] - 2].details -ne 'scheduled=1 open=1') {
+      throw 'The target TIP callback or open transition was lost.'
+    }
+  }
+  if ($marks[0].details -notmatch ' provider=(notObserved|unknown) ') {
+    throw 'A provider was reported as registered after it was unregistered.'
+  }
+  $marks[0].details -replace ' provider=(notObserved|unknown)', ''
 }
 if ('hkl=0x04090409 focus=true hklVsOpposite=unknown result=stuck' -notin $results -or
     'hkl=0x04110411 focus=true hklVsOpposite=changed result=works' -notin $results) {

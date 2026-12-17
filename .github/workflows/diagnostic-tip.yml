@@ -11,6 +11,8 @@ on:
       - resident/Find-Tip.ps1
       - resident/Tip.rc
       - resident/Resource.h
+      - resident/Provider.hpp
+      - tests/DiagnosticProvider.cpp
       - tests/Test-DiagnosticTipBuild.ps1
       - .github/workflows/diagnostic-tip.yml
   workflow_dispatch:
