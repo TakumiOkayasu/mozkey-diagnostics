@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -34,6 +35,19 @@ struct Event
 	Timestamp timestamp {};
 	// Only Mozkey events can expose payload bytes. The view lasts for the visit.
 	std::span<const std::byte> mozkey_payload {};
+	bool mozc_service {};
+
+	void IdentifyTextService(std::uint8_t version, std::span<const std::byte> data)
+	{
+		// Mozkey v1.4.0 win32/base/tsf_profile.cc, kMozcTextService in Windows GUID byte order.
+		static constexpr std::array<std::uint8_t, 16> clsid {
+			0xc8, 0x7b, 0xa6, 0x10, 0xfa, 0x22, 0x59, 0x4a,
+			0x90, 0xdc, 0x25, 0x46, 0x65, 0x2c, 0x56, 0xbf
+		};
+		const bool lifecycle = provider == Provider::kWindowsTsf && id >= 19 && id <= 22;
+		mozc_service = lifecycle && version == 0 && data.size() == clsid.size() &&
+			std::ranges::equal(data, std::as_bytes(std::span {clsid}));
+	}
 };
 
 struct Summary

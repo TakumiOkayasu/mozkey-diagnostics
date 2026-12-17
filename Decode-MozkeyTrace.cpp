@@ -1,5 +1,5 @@
 // Decodes only the event providers and fields needed by the Mozkey #472
-// diagnostic. Windows provider payloads are intentionally never read.
+// diagnostic. Windows events expose only labels and a fixed service match.
 #include "interop/EtwTraceReader.hpp"
 #include "interop/EtwEventCatalog.hpp"
 
@@ -280,7 +280,13 @@ DecodeResult DecodeEvent(const Event& record)
 {
 	switch (record.provider) {
 	case Provider::kMozkey: return ReadMozkeyPayload(record.mozkey_payload);
-	case Provider::kWindowsTsf: return ReadWindowsEvent(record.id, kWindowsTsfEvents, "windows-tsf-msctf");
+	case Provider::kWindowsTsf: {
+		auto row = ReadWindowsEvent(record.id, kWindowsTsfEvents, "windows-tsf-msctf");
+		if (row && record.mozc_service) {
+			row->details = "service=MozcCompatible";
+		}
+		return row;
+	}
 	case Provider::kWindowsTsfUi: return ReadWindowsEvent(record.id, kWindowsTsfUiEvents, "windows-tsf-ui");
 	}
 
@@ -567,6 +573,46 @@ int SelfTest()
 		return 1;
 	}
 
+	// Only a complete v0 MSCTF service GUID can classify a TIP. Neither an
+	// unrelated event nor a different service may expose its payload in CSV.
+	static constexpr std::array<std::uint8_t, 16> service {
+		0xc8, 0x7b, 0xa6, 0x10, 0xfa, 0x22, 0x59, 0x4a,
+		0x90, 0xdc, 0x25, 0x46, 0x65, 0x2c, 0x56, 0xbf
+	};
+	const auto guid = std::as_bytes(std::span {service});
+	for (const auto& [id, label] : kWindowsTsfEvents) {
+		Event record {.provider = Provider::kWindowsTsf, .id = id};
+		record.IdentifyTextService(0, guid);
+		const bool lifecycle = label.starts_with("tip.activate.") || label.starts_with("tip.deactivate.");
+		if (!matches_row(record, "windows-tsf-msctf", label, lifecycle ? "service=MozcCompatible" : "")) {
+			std::cerr << "Unexpected service classification for " << label << '\n';
+			return 1;
+		}
+	}
+	const auto classified = [](Provider provider, std::uint8_t version, std::span<const std::byte> payload) {
+		Event record {.provider = provider, .id = 19};
+		record.IdentifyTextService(version, payload);
+		return record.mozc_service;
+	};
+	std::array<std::byte, service.size() + 1> oversized {};
+	std::ranges::copy(guid, oversized.begin());
+	const auto truncated_guid = guid.first(guid.size() - 1);
+	if (classified(Provider::kWindowsTsfUi, 0, guid) ||
+		classified(Provider::kWindowsTsf, 1, guid) ||
+		classified(Provider::kWindowsTsf, 0, oversized) ||
+		classified(Provider::kWindowsTsf, 0, truncated_guid)) {
+		std::cerr << "Accepted an unknown service event schema.\n";
+		return 1;
+	}
+	auto unrelated = service;
+	unrelated.back() ^= 1;
+	Event other_service {.provider = Provider::kWindowsTsf, .id = 19};
+	other_service.IdentifyTextService(0, std::as_bytes(std::span {unrelated}));
+	if (!matches_row(other_service, "windows-tsf-msctf", "tip.activate.start")) {
+		std::cerr << "Leaked or misclassified an unrelated service.\n";
+		return 1;
+	}
+
 	const auto focus = TestRecord(unsafe, Provider::kWindowsTsf, 52);
 
 	if (!matches_row(focus, "windows-tsf-msctf", "thread_focus.gain.start")) {
@@ -622,6 +668,21 @@ int SelfTest()
 
 } // namespace
 
+#ifdef MOZKEY_RESIDENT
+#include "resident/Decode.hpp"
+
+std::optional<std::string> resident::DecodeRow(const mozkey::trace::Event& event)
+{
+	const auto row = DecodeEvent(event);
+	const auto stamp = ToUtcTimestamp(event.timestamp);
+	if (!row || !stamp) {
+		return {};
+	}
+	auto line = FormatCsvRow(std::string_view {*stamp}, event, *row);
+	line.pop_back();
+	return line;
+}
+#else
 int wmain(int argc, wchar_t** argv)
 {
 	static_assert(sizeof_c16_t == 2);
@@ -637,3 +698,4 @@ int wmain(int argc, wchar_t** argv)
 
 	return DecodeFile(argv[1]);
 }
+#endif

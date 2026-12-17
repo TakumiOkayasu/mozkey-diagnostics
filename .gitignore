@@ -1,8 +1,6 @@
 /captures/
 /interop/bin/
 /interop/obj/
-/Decode-MozkeyTrace.exe
-/MozkeyTraceControl.exe
-/Mozkey472Emulation.exe
 /native-build.json
 /.native-build-*/
+*.exe

@@ -52,20 +52,24 @@ void WINAPI OnTraceEvent(EVENT_RECORD* record) noexcept
 	}
 
 	const bool is_string_only = (header.Flags & EVENT_HEADER_FLAG_STRING_ONLY) != 0;
-	const bool has_mozkey_payload = *provider == Provider::kMozkey && is_string_only && record->UserData != nullptr;
-	const auto payload = has_mozkey_payload
+	const auto payload = record->UserData != nullptr
 		? std::span<const std::byte> {static_cast<const std::byte*>(record->UserData), record->UserDataLength}
 		: std::span<const std::byte> {};
 
 	try {
-		context.visit(Event {
+		Event event {
 			.provider = *provider,
 			.id = header.EventDescriptor.Id,
 			.process_id = header.ProcessId,
 			.thread_id = header.ThreadId,
 			.timestamp = Timestamp {header.TimeStamp.QuadPart},
-			.mozkey_payload = payload,
-		});
+		};
+		if (*provider == Provider::kMozkey && is_string_only) {
+			event.mozkey_payload = payload;
+		} else if (!is_string_only) {
+			event.IdentifyTextService(header.EventDescriptor.Version, payload);
+		}
+		context.visit(event);
 	} catch (...) {
 		// An exception cannot cross the ETW callback boundary.
 		context.callback_failed = true;

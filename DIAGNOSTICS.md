@@ -61,6 +61,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -TipSnap
 保存先の `timeline.csv` を開いてください。Windows の記録と、最初の入力先と同じ PID・TID の ETW イベントが時刻順に並びます。
 ETW が使えなかった場合は Windows 側の記録だけが残ります。
 
+比較を中止した場合は、`target.retry` と `target.unavailable` に記録された別の PID・TID の組も確認します。該当する Windows TSF イベントには `scope=context` を付けます。これらは入力先の移動を追うための参考情報です。最初の入力先のキー通知や内部状態の判定には使いません。
+
+`events.csv` と `timeline.csv` の `tip.activate.*` と `tip.deactivate.*` で、Mozkey と同じテキストサービス識別子を確認できると `service=MozcCompatible` が付きます。Mozc 系で共有する識別子のため、DLL の種類やバージョンは区別できません。`stop` は処理の終了を表し、成功したかどうかは分かりません。
+
 | 確認したいこと | 見る箇所 |
 | --- | --- |
 | 解除後に入力先が戻ったか | ロック前の `baseline`、解除通知後の最初の記録 `unlock`、案内前の `before` で `focus` と `menu` を比べます。入力先を確認できなくなると `target.unavailable` で比較を打ち切ります。 |

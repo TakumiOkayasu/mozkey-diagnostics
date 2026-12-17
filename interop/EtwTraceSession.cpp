@@ -95,7 +95,7 @@ int ControlTraceSession(const std::wstring& name, ULONG command)
 
 } // namespace
 
-int StartTraceSession(const std::wstring& name, const std::filesystem::path& path)
+int StartTraceSession(const std::wstring& name, const std::filesystem::path& path, bool require_all)
 {
 	const auto& file_name = path.native();
 
@@ -131,13 +131,16 @@ int StartTraceSession(const std::wstring& name, const std::filesystem::path& pat
 	const std::array provider_statuses {mozkey, tsf, tsf_ui};
 	const bool any_provider_enabled = std::ranges::contains(provider_statuses, static_cast<ULONG>(ERROR_SUCCESS));
 
-	if (!any_provider_enabled) {
+	const auto first_error = std::ranges::find_if(provider_statuses, [](ULONG status) {
+		return status != ERROR_SUCCESS;
+	});
+	if (first_error != provider_statuses.end() && (require_all || !any_provider_enabled)) {
 		TraceProperties stop_trace {};
 		const ULONG stop = ControlTraceW(session, nullptr, &stop_trace.properties, EVENT_TRACE_CONTROL_STOP);
 
 		PrintLine(stdout, "stop_status={}", stop);
 
-		return static_cast<int>(mozkey);
+		return static_cast<int>(*first_error);
 	}
 
 	return ERROR_SUCCESS;

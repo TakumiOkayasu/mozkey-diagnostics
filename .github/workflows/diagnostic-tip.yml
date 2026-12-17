@@ -5,6 +5,14 @@ on:
     paths:
       - Mozkey-v1.4.0-diagnostics.patch
       - Build-DiagnosticTip.ps1
+      - .github/scripts/Build-WithTip.ps1
+      - .github/scripts/Initialize-Msvc.ps1
+      - resident/Build.ps1
+      - resident/Find-Tip.ps1
+      - resident/Tip.rc
+      - resident/Resource.h
+      - resident/Provider.hpp
+      - tests/DiagnosticProvider.cpp
       - tests/Test-DiagnosticTipBuild.ps1
       - .github/workflows/diagnostic-tip.yml
   workflow_dispatch:
@@ -44,4 +52,12 @@ jobs:
             !/src/data/test/
           persist-credentials: false
       - name: Compile and link the diagnostic TIP and run its regression test
-        run: pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot .\.upstream-mozkey
+        run: pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot .\.upstream-mozkey -BuildEvents "$env:RUNNER_TEMP/tip-events.json"
+      - name: Bundle the tested x64 TIP for manual diagnostics
+        run: .\.github\scripts\Build-WithTip.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MozkeyDiagnostics-with-tip
+          path: MozkeyDiagnostics.exe
+          if-no-files-found: error
+          retention-days: 7
