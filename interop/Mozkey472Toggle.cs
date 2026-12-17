@@ -21,6 +21,7 @@ public sealed class Mozkey472Toggle : IDisposable
     private readonly Operation operation = new Operation();
     private readonly Dictionary<int, string> models = new Dictionary<int, string>();
     private IntPtr window;
+    private uint promptTick;
 
     public sealed class Operation
     {
@@ -156,6 +157,11 @@ public sealed class Mozkey472Toggle : IDisposable
         }
     }
 
+    public void MarkPrompt()
+    {
+        promptTick = Native.GetTickCount();
+    }
+
     // A bounded batch leaves time to verify focus and respond to Stop.
     public IReadOnlyList<Transition> Read()
     {
@@ -176,6 +182,12 @@ public sealed class Mozkey472Toggle : IDisposable
             {
                 Native.PostQuitMessage((int)msg.WParam.ToUInt32());
                 throw new OperationCanceledException();
+            }
+            // Registration precedes the final focus check. Ignore older input
+            // before it can consume the operation, including across tick wrap.
+            if (unchecked((int)(msg.Time - promptTick)) < 0)
+            {
+                continue;
             }
             Packet packet = ReadKeyboard(msg.LParam);
             if (packet.Header.Type != Keyboard)

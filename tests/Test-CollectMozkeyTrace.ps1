@@ -377,6 +377,7 @@ try {
       function New-ToggleListener {
         if ($choice -ne '1') { throw 'The X path must never subscribe to keyboard input.' }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start {}
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $clock.Closed = $true }
@@ -489,6 +490,7 @@ try {
     function New-ToggleListener {
       if ($clock.Ms -lt 6250) { throw 'Subscribed before the original field returned.' }
       $listener = [pscustomobject]@{}
+      $listener | Add-Member ScriptMethod MarkPrompt {}
       $listener | Add-Member ScriptMethod Start {}
       $listener | Add-Member ScriptMethod Read {}
       $listener | Add-Member ScriptMethod Dispose {}
@@ -576,6 +578,7 @@ try {
       function New-ToggleListener {
         $calls.Add('prepare')
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start { $calls.Add('listen') }
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
@@ -774,6 +777,7 @@ try {
       function Get-InputState { New-InputState }
       function New-ToggleListener {
         $listener = [pscustomobject]@{ Sent = $false }
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start {}
         $listener | Add-Member ScriptMethod Read {
           if ($this.Sent) { return }
@@ -823,6 +827,7 @@ try {
       function New-ToggleListener {
         if ($when -eq 'prepare') { $state.Focus = 92 }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start {
           if ($when -eq 'prepare') { throw 'Started recording in the wrong field.' }
           if ($when -eq 'register') { $state.Focus = 92 }

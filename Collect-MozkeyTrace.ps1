@@ -814,6 +814,7 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
       $ready = Get-InputState
       if (Get-InputTargetMismatch $Target $ready) { return $ready }
       if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+      $listener.MarkPrompt()
       Write-Information '左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
     } else {
       Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
