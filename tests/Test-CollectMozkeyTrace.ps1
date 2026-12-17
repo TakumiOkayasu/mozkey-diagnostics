@@ -769,7 +769,12 @@ try {
 
   # Only the first operation belongs to the requested comparison. A late read
   # must never add a key after the ten-second observation period.
-  foreach ($when in 'during','timeout','stopAfterFirst') {
+  foreach ($scenario in @(
+    @{ When = 'during'; Events = 'baseline,before,toggle.down,after' },
+    @{ When = 'timeout'; Events = 'baseline,before,after' },
+    @{ When = 'stopAfterFirst'; Events = 'baseline,before,toggle.down' }
+  )) {
+    $when = $scenario.When
     Invoke-TestCase "live input and saved events respect the observation window: $when" {
       $clock = @{ Ms = 0 }
       function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
@@ -816,12 +821,9 @@ try {
       }
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
+        Assert-True (($rows.event -join ',') -eq $scenario.Events) "Unexpected events in $file - $($rows.event)"
         if ($when -ne 'timeout') {
-          $expected = if ($when -eq 'during') { 'baseline,before,toggle.down,after' } else { 'baseline,before,toggle.down' }
-          Assert-True (($rows.event -join ',') -eq $expected) "Unexpected events in $file - $($rows.event)"
           Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00 device=unknown model=unknown') "Unexpected key metadata in $file."
-        } else {
-          Assert-True (($rows.event -join ',') -eq 'baseline,before,after') "Kept late input or lost a boundary in $file."
         }
       }
     }

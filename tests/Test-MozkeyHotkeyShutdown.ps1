@@ -179,7 +179,9 @@ function Invoke-InputCase($Case, $Bundle) {
   $screen = [Collections.Generic.List[string]]::new()
   try {
     $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>&1 | ForEach-Object {
-      if ($_ -is [Management.Automation.InformationRecord]) { $screen.Add($_.MessageData) } else { $_ }
+      if ($_ -is [Management.Automation.InformationRecord]) { $screen.Add($_.MessageData) }
+      elseif ($_ -is [Management.Automation.WarningRecord]) { $screen.Add($_.Message) }
+      else { $_ }
     })
   } catch { $failure = $_ }
 
@@ -205,7 +207,7 @@ function Invoke-InputCase($Case, $Bundle) {
   }
 
   if ($failure) { throw $failure }
-  Assert-True ($output[-1] -eq $capture) 'Missing capture folder.'
+  Assert-True ($output.Count -eq 1 -and $output[0] -eq $capture) 'Expected only the capture folder on the success stream.'
   $rows = @(Import-Csv -LiteralPath (Join-Path $logs 'timeline.csv'))
   $thread = if ($Case.Mode -eq 6) { '2' } else { '1' }
   $layout = if ($thread -eq '2') { '0x04110411' } else { '0x04090409' }
@@ -243,7 +245,7 @@ function Invoke-InputCase($Case, $Bundle) {
     $direction = if ($keys[$i].event -eq 'toggle.down') { '押下' } else { '解放' }
     Assert-True ($shown[$i].Contains($direction) -and $shown[$i].Contains($keys[$i].details)) 'Screen and archive disagree.'
   }
-  # Packet 1 can be in a separate batch with its own clock reference.
+  # The first press can be in a separate batch with its own clock reference.
   $times = $keys[1..4] | ForEach-Object { [DateTimeOffset]::Parse($_.utc).ToUnixTimeMilliseconds() }
   $offsets = $times | ForEach-Object { $_ - $times[0] }
   Assert-True (($offsets -join ',') -eq '0,1,2,3') "Wrong message timing in milliseconds: $offsets."
