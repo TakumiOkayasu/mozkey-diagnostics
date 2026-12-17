@@ -41,6 +41,7 @@ try {
   Invoke-DiagnosticCommand 'bazelisk' @('test', '//win32/tip:mozc_tip64',
     '//win32/tip:tip_input_mode_manager_test', '--config=oss_windows', '--config=release_build',
     '--platforms=//:windows-x86_64', '--build', '--nobuild_tests_only', '--test_output=errors',
+    '--cxxopt=-Werror=nullability-completeness', '--host_cxxopt=-Werror=nullability-completeness',
     '--test_arg=--log_dir=.')
   Write-Host ('Diagnostic TIP verification completed in {0:F1}s.' -f $elapsed.Elapsed.TotalSeconds)
 } finally {

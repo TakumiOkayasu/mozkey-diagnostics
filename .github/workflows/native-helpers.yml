@@ -30,7 +30,12 @@ jobs:
           repository: koyasi777/mozkey
           ref: 1e1e7e4d25a30110789b045b2261482610417873 # v1.4.0
           path: .upstream-mozkey
-          sparse-checkout: src/win32/tip
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/win32/tip/
+            /src/base/strings/unicode.h
+            /src/base/win32/com.h
+            /src/renderer/renderer_client.h
           persist-credentials: false
       - name: Verify the diagnostic patch against Mozkey v1.4.0
         run: git -C .upstream-mozkey apply --check "$env:GITHUB_WORKSPACE/Mozkey-v1.4.0-diagnostics.patch"
