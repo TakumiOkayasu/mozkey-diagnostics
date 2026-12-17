@@ -217,6 +217,8 @@ function Invoke-InputCase($Case, $Bundle) {
     return
   }
 
+  Assert-True (!($shown -match 'vk=0x0D')) 'Displayed Enter released before the instruction.'
+  Assert-True (!($rows.details -match 'vk=0x0D')) 'Archived Enter released before the instruction.'
   # Check the complete operation. The ordinary shortcut that follows it
   # must be excluded even if both operations arrive in a single read.
   $expected = @(

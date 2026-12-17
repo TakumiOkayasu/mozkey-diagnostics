@@ -104,6 +104,13 @@ constexpr Keyboard kBurst[] {
 	{0x29, 1, 0, 0xc0}, {0x38, 1, 0, 0x12}
 };
 unsigned int nextPacket = 0;
+// The post-registration focus check crosses a tick. A stray release
+// precedes the prompt, then the first make arrives on the prompt tick.
+constexpr Keyboard kEarlyRelease {0x1c, 1, 0, 0x0d};
+std::uint32_t PromptTick() {
+	return scenario == Scenario::SplitBurst ? 0u : ~0u;
+}
+unsigned focusChecks = 0;
 } // namespace
 
 // Match the names and parameter layouts used by the production P/Invoke declarations.
@@ -170,17 +177,17 @@ int UnregisterHotKey(Window* window, int id) {
 
 int PeekMessageW(Message* msg, Window* window, std::uint32_t first, std::uint32_t last, std::uint32_t remove) {
 	if (!listening || window != &receiver || first != 0xff || last != first || remove != 1 ||
-		nextPacket >= std::size(kBurst)) {
+		nextPacket > std::size(kBurst)) {
 		return 0;
 	}
 	// Separate the first key from the following packets without changing the input.
 	static bool paused = false;
-	if (scenario == Scenario::SplitBurst && nextPacket == 1 && !paused) {
+	if (scenario == Scenario::SplitBurst && nextPacket == 2 && !paused) {
 		paused = true;
 		return 0;
 	}
 	++nextPacket;
-	*msg = {window, first, 1, nextPacket, nextPacket, 0, 0, 0};
+	*msg = {window, first, 1, nextPacket, PromptTick() + nextPacket - 2, 0, 0, 0};
 	return 1;
 }
 
@@ -297,6 +304,9 @@ int GetGUIThreadInfo(std::uint32_t, GuiThreadInfo* info) {
 		errno = EINVAL;
 		return 0;
 	}
+	if (listening) {
+		++focusChecks;
+	}
 	info->focus = scenario == Scenario::Diagnosis ? &otherThread : &foregroundWindow;
 	return 1;
 }
@@ -363,7 +373,7 @@ unsigned GetRawInputDeviceInfoW(std::uintptr_t device, unsigned command, char16_
 }
 
 unsigned GetRawInputData(std::uintptr_t id, unsigned command, Packet* data, unsigned* size, unsigned header) {
-	if (scenario == Scenario::ReadFailure || !id || id > std::size(kBurst) ||
+	if (scenario == Scenario::ReadFailure || !id || id > std::size(kBurst) + 1 ||
 		command != 0x10000003 || header != sizeof(Header) || *size < sizeof(Packet)) {
 		return ~0u;
 	}
@@ -372,12 +382,15 @@ unsigned GetRawInputData(std::uintptr_t id, unsigned command, Packet* data, unsi
 	if (*size < bytes) {
 		return ~0u;
 	}
-	*data = {{1, bytes, 42u, 1}, kBurst[id - 1]};
+	*data = {{1, bytes, 42u, 1}, id == 1 ? kEarlyRelease : kBurst[id - 2]};
 	return bytes;
 }
 
 unsigned GetTickCount() {
-	return 16;
+	if (!focusChecks) {
+		return PromptTick() - 1;
+	}
+	return focusChecks == 1 ? PromptTick() : 16u;
 }
 
 int RawInputReleased() {
