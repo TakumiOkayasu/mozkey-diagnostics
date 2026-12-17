@@ -29,6 +29,7 @@ param(
 
   [ValidateSet('A', 'X')]
   [string] $Symptom,
+  [string] $TargetProcess,
   [switch] $NoLock,
   [ValidateSet('External', 'Internal', 'Unknown')]
   [string] $Keyboard = 'Unknown',
@@ -776,6 +777,49 @@ function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot) {
   return $false
 }
 
+function Get-InputProcessName($ProcessId) {
+  if (!$ProcessId) { return }
+  $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+  if ($process) {
+    try { return $process.ProcessName }
+    catch { return }
+    finally { $process.Dispose() }
+  }
+}
+
+function Wait-DiagnosisTarget($Rows, $Name, $Deadline, $StopRequest) {
+  $state = Get-InputState
+  if (!$Name) { return $state }
+
+  # Allow a late switch from the launcher. Never retarget after locking.
+  $until = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
+  $prompted = $false
+  while (Test-RecordingActive $Deadline $StopRequest) {
+    $reason = Get-InputTargetMismatch $state $state
+    if (!$reason) {
+      $actual = Get-InputProcessName $state.ForegroundProcessId
+      if (!$actual) { $reason = 'ProcessNameUnavailable' }
+      elseif (![string]::Equals($actual, $Name, [StringComparison]::OrdinalIgnoreCase)) { $reason = 'TargetProcessMismatch' }
+      else {
+        $verified = Get-InputState
+        $reason = Get-InputTargetMismatch $state $verified
+        if (!$reason) { return $verified }
+      }
+    }
+    if ((Get-ActiveTime) -ge $until) {
+      Add-InputSample $Rows 'target.unavailable' -Details "reason=$reason"
+      Write-Warning "指定したアプリ $Name の入力欄を確認できません ($reason)。比較を中止します。"
+      return
+    }
+    if (!$prompted) {
+      Write-Information "10秒以内に $Name の空の入力欄に戻ってください。まだロックしないでください。"
+      $prompted = $true
+    }
+    Start-Sleep -Milliseconds 100
+    $state = Get-InputState
+  }
+}
+
 function Wait-InputReturn($Rows, $Target, $Deadline, $StopRequest) {
   if (-not (Wait-SessionUnlock $Deadline $StopRequest $Rows)) {
     Write-Warning '解除を確認する前に記録が終了しました。'
@@ -863,10 +907,12 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
   $prompt = "$Delay 秒以内に対象アプリの空の入力欄にカーソルを置いてください。"
   if ($Symptom -eq 'A') { $prompt += ' IME を「A」にしてください。' }
   if (-not (Wait-GuidedSnapshot $Deadline $StopRequest $Delay $prompt)) { return }
-  $target = Get-InputState
   $rows = [Collections.Generic.List[object]]::new()
-  Add-InputSample $rows 'baseline' $target
   try {
+    $name = $Capture.Manifest.TargetProcess
+    $target = Wait-DiagnosisTarget $rows $name $Deadline $StopRequest
+    if (!$target) { return }
+    Add-InputSample $rows 'baseline' $target
     $initialMismatch = Get-InputTargetMismatch $target $target
     if ($initialMismatch) {
       Add-InputSample $rows 'target.unavailable' $target -Reason $initialMismatch
@@ -874,6 +920,9 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       return
     }
 
+    $app = Get-InputProcessName $target.ForegroundProcessId
+    if (!$app) { $app = 'アプリ名不明' }
+    Write-Information "比較対象  $app  PID=$($target.ForegroundProcessId) TID=$($target.FocusThreadId) HKL=$($target.KeyboardLayout)"
     $before = if ($NoLock) { Get-InputState } else { Wait-InputReturn $rows $target $Deadline $StopRequest }
     if (-not $before -or -not (Test-RecordingActive $Deadline $StopRequest)) { return }
     $reason = Get-InputTargetMismatch $target $before
@@ -896,11 +945,11 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
     }
     [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
   } finally {
-    $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8
+    if ($rows.Count) { $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8 }
     $sources = @($rows | Where-Object event -Like 'toggle.*' | ForEach-Object {
       $_.details -replace '^.* device=', ''
     } | Sort-Object -Unique)
-    if ($Symptom -eq 'A' -and $rows.event -contains 'after' -and !$sources.Count) {
+    if ($rows.Count -and $Symptom -eq 'A' -and $rows.event -contains 'after' -and !$sources.Count) {
       Write-Information 'この操作のキー記録はありません。入力元は不明です。'
     }
     if ($sources.Count -gt 1) { Write-Information '入力元が複数または不明です。同じキーボードで操作したか確認してください。' }
@@ -908,7 +957,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
 }
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe, [string] $Symptom, [switch] $NoLock,
-    [switch] $KeepFiles, [string] $Keyboard = 'Unknown', [string] $HardwareLayout = 'Unknown',
+    [switch] $KeepFiles, [string] $TargetProcess, [string] $Keyboard = 'Unknown', [string] $HardwareLayout = 'Unknown',
     [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
@@ -945,6 +994,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     if ($TipSnapshot) { $manifest['TipSnapshotRequested'] = $true }
     if ($Symptom) {
       $manifest['Symptom'] = $Symptom
+      $manifest['TargetProcess'] = $TargetProcess
       $manifest['KeyboardRequested'] = $Keyboard
       $manifest['HardwareLayoutRequested'] = $HardwareLayout
       Write-Information "症状=$Symptom キーボード(申告)=$Keyboard Windows配列(申告)=$HardwareLayout ロック=$(-not $NoLock) 内部状態=$([bool]$TipSnapshot)"
@@ -992,6 +1042,12 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   Write-Output $path
 }
 
+if ($PSBoundParameters.ContainsKey('TargetProcess')) {
+  $TargetProcess = $TargetProcess.Trim() -replace '\.exe$', ''
+  if ($Action -ne 'Diagnose' -or !$TargetProcess -or $TargetProcess -match '[\\/:*?"<>|\x00-\x1F]') {
+    throw '-TargetProcess には診断対象のプロセス名だけを指定してください。-Action Diagnose 専用です。'
+  }
+}
 if ($Action -ne 'Diagnose' -and ($PSBoundParameters.ContainsKey('Keyboard') -or $PSBoundParameters.ContainsKey('HardwareLayout'))) {
   throw '-Keyboard と -HardwareLayout は -Action Diagnose で使えます。'
 }
@@ -1025,7 +1081,7 @@ switch ($Action) {
         'q' { return }
       }
     }
-    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -Keyboard $Keyboard -HardwareLayout $HardwareLayout -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
+    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -TargetProcess $TargetProcess -Keyboard $Keyboard -HardwareLayout $HardwareLayout -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
       -TipSnapshot:$TipSnapshot -RequireEtw:($RequireEtw -or $TipSnapshot)
   }
   'Record' {
