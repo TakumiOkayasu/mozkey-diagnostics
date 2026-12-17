@@ -289,6 +289,32 @@ try {
     Assert-True ($rows[3].details -eq 'managed=0') 'Lost the pre-handler observation.'
   }
 
+  # A late focus switch can precede the lock. Preserve only Windows metadata from
+  # observed retry/exit threads. Their TIP replies must never validate the target.
+  Invoke-TestCase 'failed comparison keeps labelled Windows context without borrowing another TIP reply' {
+    $header = 'utc,pid,tid,source,event,details'
+    [IO.File]::WriteAllLines((Join-Path $captureRoot 'win32.csv'), @(
+      $header
+      '2026-12-12T01:00:00.000Z,12,34,win32,baseline,'
+      '2026-12-12T01:00:02.000Z,13,35,win32,target.retry,reason=ProcessChanged'
+      '2026-12-12T01:00:03.000Z,14,36,win32,target.unavailable,reason=ProcessChanged'
+    ))
+    [IO.File]::WriteAllLines((Join-Path $captureRoot 'events.csv'), @(
+      $header
+      '2026-12-12T00:59:59.999Z,13,35,windows-tsf-msctf,too.early,'
+      '2026-12-12T01:00:00.100Z,12,34,windows-tsf-msctf,thread_input_focus.stop,'
+      '2026-12-12T01:00:00.200Z,13,35,windows-tsf-msctf,tip.activate.start,service=MozcCompatible'
+      '2026-12-12T01:00:00.300Z,13,36,windows-tsf-msctf,wrong.thread,'
+      '2026-12-12T01:00:01.000Z,13,35,mozkey,tip.keyboard.observation,tested=1 down=1 preserved=0 toggle=1'
+      '2026-12-12T01:00:02.100Z,14,36,windows-tsf-msctf,thread_focus.gain.stop,'
+      '2026-12-12T01:00:03.001Z,14,36,windows-tsf-msctf,too.late,'
+    ))
+    Export-InputTimeline $captureRoot
+    $rows = @(Import-Csv (Join-Path $captureRoot 'timeline.csv'))
+    Assert-True (($rows.event -join ',') -eq 'baseline,thread_input_focus.stop,tip.activate.start,target.retry,thread_focus.gain.stop,target.unavailable') 'Lost recovery evidence or mixed in unrelated events.'
+    Assert-True ($rows[2].details -eq 'scope=context service=MozcCompatible' -and $rows[4].details -eq 'scope=context' -and !$rows[1].details) 'Failed to separate context from the original target.'
+  }
+
   # A successful reply does not prove the decoder received a usable snapshot.
   # Use distinct states so a repeated first response cannot stand in for the second.
   Invoke-TestCase 'only one complete Mozkey snapshot per request permits comparison' {

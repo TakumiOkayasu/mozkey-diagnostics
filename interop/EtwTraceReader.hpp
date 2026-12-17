@@ -34,6 +34,9 @@ struct Event
 	Timestamp timestamp {};
 	// Only Mozkey events can expose payload bytes. The view lasts for the visit.
 	std::span<const std::byte> mozkey_payload {};
+	bool mozc_service {};
+
+	void IdentifyTextService(std::uint8_t, std::span<const std::byte>) {}
 };
 
 struct Summary
