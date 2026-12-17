@@ -575,12 +575,11 @@ int SelfTest()
 
 	// Only a complete v0 MSCTF service GUID can classify a TIP. Neither an
 	// unrelated event nor a different service may expose its payload in CSV.
-	std::array<std::uint8_t, 17> service {
+	static constexpr std::array<std::uint8_t, 16> service {
 		0xc8, 0x7b, 0xa6, 0x10, 0xfa, 0x22, 0x59, 0x4a,
-		0x90, 0xdc, 0x25, 0x46, 0x65, 0x2c, 0x56, 0xbf, 0
+		0x90, 0xdc, 0x25, 0x46, 0x65, 0x2c, 0x56, 0xbf
 	};
-	const auto bytes = std::as_bytes(std::span {service});
-	const auto guid = bytes.first<16>();
+	const auto guid = std::as_bytes(std::span {service});
 	for (const auto& [id, label] : kWindowsTsfEvents) {
 		Event record {.provider = Provider::kWindowsTsf, .id = id};
 		record.IdentifyTextService(0, guid);
@@ -595,14 +594,20 @@ int SelfTest()
 		record.IdentifyTextService(version, payload);
 		return record.mozc_service;
 	};
-	if (classified(Provider::kWindowsTsfUi, 0, guid) || classified(Provider::kWindowsTsf, 1, guid) ||
-		classified(Provider::kWindowsTsf, 0, bytes) || classified(Provider::kWindowsTsf, 0, guid.first<15>())) {
+	std::array<std::byte, service.size() + 1> oversized {};
+	std::ranges::copy(guid, oversized.begin());
+	const auto truncated = guid.first(guid.size() - 1);
+	if (classified(Provider::kWindowsTsfUi, 0, guid) ||
+		classified(Provider::kWindowsTsf, 1, guid) ||
+		classified(Provider::kWindowsTsf, 0, oversized) ||
+		classified(Provider::kWindowsTsf, 0, truncated)) {
 		std::cerr << "Accepted an unknown service event schema.\n";
 		return 1;
 	}
-	service[15] ^= 1;
+	auto unrelated = service;
+	unrelated.back() ^= 1;
 	Event other_service {.provider = Provider::kWindowsTsf, .id = 19};
-	other_service.IdentifyTextService(0, guid);
+	other_service.IdentifyTextService(0, std::as_bytes(std::span {unrelated}));
 	if (!matches_row(other_service, "windows-tsf-msctf", "tip.activate.start")) {
 		std::cerr << "Leaked or misclassified an unrelated service.\n";
 		return 1;
