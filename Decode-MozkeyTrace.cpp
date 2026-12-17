@@ -596,11 +596,11 @@ int SelfTest()
 	};
 	std::array<std::byte, service.size() + 1> oversized {};
 	std::ranges::copy(guid, oversized.begin());
-	const auto truncated = guid.first(guid.size() - 1);
+	const auto truncated_guid = guid.first(guid.size() - 1);
 	if (classified(Provider::kWindowsTsfUi, 0, guid) ||
 		classified(Provider::kWindowsTsf, 1, guid) ||
 		classified(Provider::kWindowsTsf, 0, oversized) ||
-		classified(Provider::kWindowsTsf, 0, truncated)) {
+		classified(Provider::kWindowsTsf, 0, truncated_guid)) {
 		std::cerr << "Accepted an unknown service event schema.\n";
 		return 1;
 	}
