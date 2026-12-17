@@ -101,6 +101,11 @@ try {
     foreach ($argument in '--config=oss_windows', '--config=release_build', '--platforms=//:windows-x86_64', '--build', '--nobuild_tests_only', '--test_arg=--log_dir=.') {
       Assert-True ($argument -in $arguments) "Missing build option: $argument"
     }
+    # Shared headers are compiled for both the TIP and build-time tools.
+    foreach ($scope in '--cxxopt=', '--host_cxxopt=') {
+      $flags = @($arguments | Where-Object { $_.StartsWith($scope) })
+      Assert-True ($flags -contains "${scope}-Werror=nullability-completeness") "Missing nullability check for $scope"
+    }
     foreach ($call in @($dependencies[0], $builds[0])) {
       Assert-True ($call.Directory -ceq (Join-Path $checkout 'src')) 'The upstream Bazel configuration was not used.'
     }

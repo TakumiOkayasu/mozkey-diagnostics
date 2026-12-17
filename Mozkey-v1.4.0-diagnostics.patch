@@ -1,8 +1,112 @@
+diff --git a/src/base/strings/unicode.h b/src/base/strings/unicode.h
+index 66d692d1..9931c541 100644
+--- a/src/base/strings/unicode.h
++++ b/src/base/strings/unicode.h
+@@ -155,11 +155,11 @@ absl::string_view Utf8Substring(absl::string_view sv, size_t pos, size_t count);
+ // Represents both a UTF-8 string and its decoded result.
+ class UnicodeChar {
+  public:
+-  UnicodeChar(const char* utf8, bool ok, const uint_fast8_t bytes_seen,
+-              char32_t codepoint)
++  UnicodeChar(const char* absl_nonnull utf8, bool ok,
++              const uint_fast8_t bytes_seen, char32_t codepoint)
+       : utf8_(utf8), dr_(GetDecodeResult(ok, bytes_seen, codepoint)) {}
+-  UnicodeChar(const char* utf8, const uint_fast8_t bytes_seen,
+-              char32_t codepoint)
++  UnicodeChar(const char* absl_nonnull utf8,
++              const uint_fast8_t bytes_seen, char32_t codepoint)
+       : UnicodeChar(utf8, /*ok=*/true, bytes_seen, codepoint) {}
+
+   UnicodeChar(const UnicodeChar&) = default;
+@@ -190,7 +190,7 @@ class UnicodeChar {
+     return utf8_internal::DecodeResult::Sentinel();
+   }
+
+-  const char* utf8_;
++  const char* absl_nonnull utf8_;
+   utf8_internal::DecodeResult dr_;
+ };
+
+@@ -264,7 +264,7 @@ class Utf8CharIterator {
+   bool ok() const { return dr_.ok(); }
+
+   // Returns a const char pointer to the current iterator position.
+-  const char* to_address() const { return std::to_address(iter_); }
++  const char* absl_nullable to_address() const { return std::to_address(iter_); }
+
+   // Returns a substring of the original string between this iterator and
+   // another iterator last.
+@@ -330,7 +330,7 @@ class Utf8AsCharsBase {
+   // Constructs Utf8AsCharBase of the first count characters in the array s.
+   //
+   // Complexity: constant
+-  Utf8AsCharsBase(const CharT* s ABSL_ATTRIBUTE_LIFETIME_BOUND,
++  Utf8AsCharsBase(const CharT* absl_nullable s ABSL_ATTRIBUTE_LIFETIME_BOUND,
+                   const size_type count)
+       : sv_(s, count) {}
+
+@@ -420,7 +420,7 @@ class Utf8AsCharsBase {
+   }
+
+  private:
+-  const CharT* EndPtr() const { return std::to_address(sv_.end()); }
++  const CharT* absl_nonnull EndPtr() const { return std::to_address(sv_.end()); }
+
+   StringViewT sv_;
+ };
+diff --git a/src/base/win32/com.h b/src/base/win32/com.h
+index 07ca3fca..6db8ff4c 100644
+--- a/src/base/win32/com.h
++++ b/src/base/win32/com.h
+@@ -131,7 +131,7 @@ inline wil::unique_bstr MakeUniqueBSTR(const std::wstring_view source) {
+   return wil::unique_bstr(SysAllocStringLen(source.data(), source.size()));
+ }
+
+-inline wil::unique_bstr MakeUniqueBSTR(const wchar_t* source) {
++inline wil::unique_bstr MakeUniqueBSTR(const wchar_t* absl_nullable source) {
+   return wil::unique_bstr(SysAllocString(source));
+ }
+
+@@ -147,9 +147,10 @@ inline wil::unique_bstr MakeUniqueBSTR(const wchar_t* source) {
+ template <typename T, typename U>
+ HResult SaveToOutParam(T value, U* absl_nullable out);
+ template <typename T, typename U>
+-HResult SaveToOutParam(T* absl_nullable value, U** absl_nullable out);
++HResult SaveToOutParam(T* absl_nullable value, U* absl_nullable* absl_nullable out);
+ template <typename T, typename U>
+-HResult SaveToOutParam(wil::com_ptr_nothrow<T> value, U** absl_nullable out) {
++HResult SaveToOutParam(wil::com_ptr_nothrow<T> value,
++                       U* absl_nullable* absl_nullable out) {
+   return SaveToOutParam<T, U>(value.detach(), out);
+ }
+ template <typename T>
+@@ -178,7 +179,7 @@ HResult SaveToOutParam(T value, U* absl_nullable out) {
+ }
+
+ template <typename T, typename U>
+-HResult SaveToOutParam(T* absl_nullable value, U** absl_nullable out) {
++HResult SaveToOutParam(T* absl_nullable value, U* absl_nullable* absl_nullable out) {
+   if (out == nullptr) {
+     return HResultInvalidArg();
+   }
+diff --git a/src/renderer/renderer_client.h b/src/renderer/renderer_client.h
+index d2827a76..241ef7c0 100644
+--- a/src/renderer/renderer_client.h
++++ b/src/renderer/renderer_client.h
+@@ -54,7 +54,7 @@ class RendererLauncherInterface {
+   virtual void StartRenderer(
+       absl::string_view name, absl::string_view renderer_path,
+       bool disable_renderer_path_check,
+-      IPCClientFactoryInterface* client_factory_intarface) = 0;
++      IPCClientFactoryInterface* absl_nonnull ipc_client_factory_interface) = 0;
+
+   // force to terminate the renderer
+   // do not use this method unless protocol version mismatch
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
-index 5515a6af..c280097f 100644
+index 5515a6af..e90885a4 100644
 --- a/src/win32/tip/BUILD.bazel
 +++ b/src/win32/tip/BUILD.bazel
-@@ -252,12 +252,25 @@ mozc_cc_library(
+@@ -252,12 +252,26 @@ mozc_cc_library(
      deps = ["@com_microsoft_wil//:wil"],
  )
  
@@ -15,6 +119,7 @@ index 5515a6af..c280097f 100644
 +    deps = [
 +        "//bazel/win32:advapi32",
 +        "//bazel/win32:user32",
++        "@com_google_absl//absl/base:nullability",
 +    ],
 +)
 +
@@ -28,7 +133,7 @@ index 5515a6af..c280097f 100644
          ":tip_display_attributes",
          ":tip_dll_module",
          ":tip_edit_session",
-@@ -416,6 +429,7 @@ mozc_cc_library(
+@@ -416,6 +430,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -36,7 +141,7 @@ index 5515a6af..c280097f 100644
          ":tip_edit_session",
          ":tip_input_mode_manager",
          ":tip_mode_indicator_key",
-@@ -457,6 +471,7 @@ mozc_cc_library(
+@@ -457,6 +472,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -44,7 +149,7 @@ index 5515a6af..c280097f 100644
          ":tip_dll_module",
          ":tip_lang_bar_callback",
          ":tip_resource",
-@@ -836,6 +851,7 @@ mozc_cc_library(
+@@ -836,6 +852,7 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -52,7 +157,7 @@ index 5515a6af..c280097f 100644
          ":tip_composition_util",
          ":tip_display_attributes",
          ":tip_dll_module",
-@@ -987,6 +1003,7 @@ mozc_cc_test(
+@@ -987,6 +1004,7 @@ mozc_cc_test(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
@@ -60,9 +165,39 @@ index 5515a6af..c280097f 100644
          ":tip_input_mode_manager",
          "//testing:gunit_main",
      ],
+diff --git a/src/win32/tip/tip_candidate_list.h b/src/win32/tip/tip_candidate_list.h
+index 5a6f4511..2b4bce3f 100644
+--- a/src/win32/tip/tip_candidate_list.h
++++ b/src/win32/tip/tip_candidate_list.h
+@@ -64,10 +64,10 @@ class TipCandidateList : public TipComImplements<ITfCandidateList> {
+
+   // The ITfCandidateList interface methods.
+   STDMETHODIMP EnumCandidates(
+-      IEnumTfCandidates** absl_nullable enum_candidate) override;
++      IEnumTfCandidates* absl_nullable* absl_nullable enum_candidate) override;
+   STDMETHODIMP GetCandidate(
+       ULONG index,
+-      ITfCandidateString** absl_nullable candidate_string) override;
++      ITfCandidateString* absl_nullable* absl_nullable candidate_string) override;
+   STDMETHODIMP GetCandidateNum(ULONG* absl_nullable count) override;
+   STDMETHODIMP SetResult(ULONG index,
+                          TfCandidateResult candidate_result) override;
+diff --git a/src/win32/tip/tip_candidate_string.h b/src/win32/tip/tip_candidate_string.h
+index 934dd685..1df86d1d 100644
+--- a/src/win32/tip/tip_candidate_string.h
++++ b/src/win32/tip/tip_candidate_string.h
+@@ -46,7 +46,7 @@ class TipCandidateString : public TipComImplements<ITfCandidateString> {
+       : index_(index), value_(std::move(value)) {}
+
+   // The ITfCandidateString interface methods.
+-  STDMETHODIMP GetString(BSTR* absl_nullable str) override;
++  STDMETHODIMP GetString(BSTR absl_nullable* absl_nullable str) override;
+   STDMETHODIMP GetIndex(ULONG* absl_nullable index) override;
+
+  private:
 diff --git a/src/win32/tip/tip_diagnostic_trace.cc b/src/win32/tip/tip_diagnostic_trace.cc
 new file mode 100644
-index 00000000..3b203864
+index 00000000..e1451a3e
 --- /dev/null
 +++ b/src/win32/tip/tip_diagnostic_trace.cc
 @@ -0,0 +1,79 @@
@@ -108,7 +243,7 @@ index 00000000..3b203864
 +                                kInputDiagnostic);
 +}
 +
-+bool TraceTipDiagnostic(const wchar_t* event,
++bool TraceTipDiagnostic(const wchar_t* absl_nonnull event,
 +                        std::initializer_list<TipDiagnosticField> fields) {
 +  if (!TipDiagnosticTraceEnabled()) {
 +    return false;
@@ -147,10 +282,10 @@ index 00000000..3b203864
 +}  // namespace mozc::win32::tsf
 diff --git a/src/win32/tip/tip_diagnostic_trace.h b/src/win32/tip/tip_diagnostic_trace.h
 new file mode 100644
-index 00000000..3fc80601
+index 00000000..9846c9f6
 --- /dev/null
 +++ b/src/win32/tip/tip_diagnostic_trace.h
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,94 @@
 +// Copyright 2026 Mozkey contributors.
 +// Use of this source code is governed by the BSD-style license in LICENSE.
 +
@@ -162,6 +297,8 @@ index 00000000..3fc80601
 +#include <cstdint>
 +#include <initializer_list>
 +#include <optional>
++
++#include "absl/base/nullability.h"
 +
 +namespace mozc::win32::tsf {
 +
@@ -223,7 +360,7 @@ index 00000000..3fc80601
 +};
 +
 +struct TipDiagnosticField {
-+  const wchar_t* name;
++  const wchar_t* absl_nonnull name;
 +  int64_t value;
 +};
 +
@@ -234,7 +371,7 @@ index 00000000..3fc80601
 +
 +// The event and field names must be literals without whitespace or '='.
 +// Do not include arbitrary keystrokes, text, window handles or paths.
-+bool TraceTipDiagnostic(const wchar_t* event,
++bool TraceTipDiagnostic(const wchar_t* absl_nonnull event,
 +                        std::initializer_list<TipDiagnosticField> fields = {});
 +
 +// Check only the virtual keys that Windows can use for the IME toggle.
@@ -243,6 +380,29 @@ index 00000000..3fc80601
 +}  // namespace mozc::win32::tsf
 +
 +#endif  // MOZC_WIN32_TIP_TIP_DIAGNOSTIC_TRACE_H_
+diff --git a/src/win32/tip/tip_display_attributes.h b/src/win32/tip/tip_display_attributes.h
+index 3e7d1065..cae47ca4 100644
+--- a/src/win32/tip/tip_display_attributes.h
++++ b/src/win32/tip/tip_display_attributes.h
+@@ -48,7 +48,8 @@ class TipDisplayAttribute : public TipComImplements<ITfDisplayAttributeInfo> {
+  public:
+   // ITfDisplayAttributeInfo interface methods
+   STDMETHODIMP GetGUID(GUID* absl_nullable guid) override;
+-  STDMETHODIMP GetDescription(BSTR* absl_nullable description) override;
++  STDMETHODIMP GetDescription(
++      BSTR absl_nullable* absl_nullable description) override;
+   STDMETHODIMP
+   GetAttributeInfo(TF_DISPLAYATTRIBUTE* absl_nullable attribute) override;
+   STDMETHODIMP
+@@ -135,7 +136,7 @@ void SetGeckoDisplayCompatibilityBackground(
+     COLORREF background_color, bool use_explicit_background);
+ void ClearGeckoDisplayCompatibilityBackground();
+ void ApplyGeckoDisplayCompatibilityBackground(
+-    TF_DISPLAYATTRIBUTE* attribute);
++    TF_DISPLAYATTRIBUTE* absl_nullable attribute);
+
+ void SetPendingRomanDisplayAttributeSystemGray();
+ void SetPendingRomanDisplayAttributeSampledColors(
 diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
 index fece8102..becf60fc 100644
 --- a/src/win32/tip/tip_edit_session.cc
@@ -361,6 +521,44 @@ index fece8102..becf60fc 100644
      return false;
    }
  
+diff --git a/src/win32/tip/tip_enum_candidates.h b/src/win32/tip/tip_enum_candidates.h
+index 6216bd27..7c0039d3 100644
+--- a/src/win32/tip/tip_enum_candidates.h
++++ b/src/win32/tip/tip_enum_candidates.h
+@@ -48,9 +48,9 @@ class TipEnumCandidates : public TipComImplements<IEnumTfCandidates> {
+       : candidates_(std::move(candidates)) {}
+
+   STDMETHODIMP Clone(
+-      IEnumTfCandidates** absl_nullable enum_candidates) override;
++      IEnumTfCandidates* absl_nullable* absl_nullable enum_candidates) override;
+   STDMETHODIMP Next(ULONG count,
+-                    ITfCandidateString** absl_nullable candidate_string,
++                    ITfCandidateString* absl_nullable* absl_nullable candidate_string,
+                     ULONG* absl_nullable opt_fetched_count) override;
+   STDMETHODIMP Reset() override;
+   STDMETHODIMP Skip(ULONG count) override;
+diff --git a/src/win32/tip/tip_enum_display_attributes.h b/src/win32/tip/tip_enum_display_attributes.h
+index 654fdee0..c4b50737 100644
+--- a/src/win32/tip/tip_enum_display_attributes.h
++++ b/src/win32/tip/tip_enum_display_attributes.h
+@@ -48,11 +48,12 @@ class TipEnumDisplayAttributes
+   TipEnumDisplayAttributes() : index_(0) {}
+
+   // IEnumTfDisplayAttributeInfo
+-  STDMETHODIMP
+-  Clone(IEnumTfDisplayAttributeInfo** absl_nullable enum_attributes) override;
+-  STDMETHODIMP
+-  Next(ULONG count, ITfDisplayAttributeInfo** absl_nonnull attribute_array,
+-       ULONG* absl_nullable fetched) override;
++  STDMETHODIMP Clone(
++      IEnumTfDisplayAttributeInfo* absl_nullable* absl_nullable enum_attributes) override;
++  STDMETHODIMP Next(
++      ULONG count,
++      ITfDisplayAttributeInfo* absl_nullable* absl_nonnull attribute_array,
++      ULONG* absl_nullable fetched) override;
+   STDMETHODIMP Reset() override;
+   STDMETHODIMP Skip(ULONG count) override;
+
 diff --git a/src/win32/tip/tip_input_mode_manager.cc b/src/win32/tip/tip_input_mode_manager.cc
 index 21dcb736..bec3fa95 100644
 --- a/src/win32/tip/tip_input_mode_manager.cc
@@ -585,6 +783,29 @@ index f888ee74..a24f0fb9 100644
    if (!result) {
      return E_FAIL;
    }
+diff --git a/src/win32/tip/tip_reconvert_function.h b/src/win32/tip/tip_reconvert_function.h
+index 0be7a975..d8b97212 100644
+--- a/src/win32/tip/tip_reconvert_function.h
++++ b/src/win32/tip/tip_reconvert_function.h
+@@ -61,15 +61,15 @@ class TipReconvertFunction : public TipComImplements<ITfFnReconversion> {
+       : text_service_(std::move(text_service)) {}
+
+   // The ITfFunction interface method.
+-  STDMETHODIMP GetDisplayName(BSTR* absl_nullable name) override;
++  STDMETHODIMP GetDisplayName(BSTR absl_nullable* absl_nullable name) override;
+
+   // The ITfFnReconversion interface methods.
+   STDMETHODIMP QueryRange(ITfRange* absl_nullable range,
+-                          ITfRange** absl_nullable new_range,
++                          ITfRange* absl_nullable* absl_nullable new_range,
+                           BOOL* absl_nullable opt_convertible) override;
+   STDMETHODIMP
+   GetReconversion(ITfRange* absl_nullable range,
+-                  ITfCandidateList** absl_nullable candidate_list) override;
++                  ITfCandidateList* absl_nullable* absl_nullable candidate_list) override;
+   STDMETHODIMP Reconvert(ITfRange* absl_nullable range) override;
+
+  private:
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
 index caf8fb49..11bd3c6c 100644
 --- a/src/win32/tip/tip_text_service.cc

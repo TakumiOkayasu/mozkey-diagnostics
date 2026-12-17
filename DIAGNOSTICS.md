@@ -405,8 +405,10 @@ pwsh -NoProfile -File .\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-chec
 
 ```powershell
 python build_tools/update_deps.py --noqt --noninja --nowix --nondk
-bazelisk test //win32/tip:mozc_tip64 //win32/tip:tip_input_mode_manager_test --config=oss_windows --config=release_build --platforms=//:windows-x86_64 --build --nobuild_tests_only --test_output=errors --test_arg=--log_dir=.
+bazelisk test //win32/tip:mozc_tip64 //win32/tip:tip_input_mode_manager_test --config=oss_windows --config=release_build --platforms=//:windows-x86_64 --build --nobuild_tests_only --test_output=errors --cxxopt=-Werror=nullability-completeness --host_cxxopt=-Werror=nullability-completeness --test_arg=--log_dir=.
 ```
+
+診断 DLL とビルド用ツールのコンパイル時に、Clang の `-Wnullability-completeness` をエラーとして扱います。注釈が混在するヘッダーでは、引数や戻り値のポインターごとに null を許すか明示してください。COM の出力引数では、出力先が必要な場合でも、そこに格納する値は null になり得ます。
 
 DLL だけの指定では、パッチに含まれる `tip_input_mode_manager_test.cc` はコンパイルされないため、このテストも対象にしています。
 テストのログ先を明示し、初期化時に利用者の Mozkey プロファイル用フォルダーが作られることを避けます。
