@@ -289,9 +289,23 @@ Window* FindWindowExW(std::intptr_t parent, Window* after, const char16_t* name,
 	return after == &otherThread ? &tip : nullptr;
 }
 
-std::intptr_t SendMessageTimeoutW(Window* window, unsigned message, std::uintptr_t, std::intptr_t,
+std::intptr_t SendMessageTimeoutW(Window* window, unsigned message, std::uintptr_t phase, std::intptr_t token,
 	unsigned, unsigned timeout, std::uintptr_t* response) {
 	if (window != &tip || message != 0xc472 || timeout != 250) {
+		return 0;
+	}
+	if (scenario == Scenario::SplitBurst) {
+		static std::intptr_t activeToken = 0;
+		const bool before = ++requests == 1 && phase == 1 && nextPacket == 0;
+		if (before && token > 0 && token <= INT32_MAX) {
+			activeToken = token;
+		} else if (requests != 2 || phase != 2 || !activeToken || token != activeToken || !nextPacket) {
+			return 0;
+		}
+		*response = 0x472;
+		return 1;
+	}
+	if (phase != 0 || token != 0) {
 		return 0;
 	}
 	// A delivered message with a different response is not an acknowledgement.
