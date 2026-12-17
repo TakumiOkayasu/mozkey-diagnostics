@@ -85,11 +85,16 @@ function Initialize-CaptureFolder($Prefix, $Id = [Guid]::NewGuid().ToString('N')
 function Get-CurrentCapture {
   if (-not (Test-Path -LiteralPath $currentFile -PathType Leaf)) { return }
   $name = [IO.File]::ReadAllText($currentFile).Trim()
-  if ($name -notmatch '^capture-\d{8}-\d{6}-(?<id>[a-f0-9]{32})$') {
+  if ($name -notmatch '^(?<done>done:)?(?<folder>capture-\d{8}-\d{6}-(?<id>[a-f0-9]{32}))$') {
     throw 'captures\current.txt に書かれた保存先フォルダーの名前が正しくありません。'
   }
 
-  $path = Join-Path $captureRoot $name
+  $path = Join-Path $captureRoot $Matches.folder
+  # A completed bundle can be moved independently of the recording state.
+  if ($Matches.ContainsKey('done')) {
+    if (![IO.Directory]::Exists($path)) { return }
+    return [pscustomobject]@{ Path = $path; Manifest = $null }
+  }
   if (![IO.File]::Exists((Join-Path $path 'capture.json')) -and [IO.File]::Exists((Join-Path $path 'diagnostics.zip'))) {
     return [pscustomobject]@{ Path = $path; Manifest = $null }
   }
@@ -124,15 +129,15 @@ function Get-InputState {
     $guiError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
   }
 
-  $layout = $null
-  if ($threadId -ne 0) {
-    $handle = [Mozkey472Snapshot]::GetKeyboardLayout($threadId)
-    if ($handle -ne [IntPtr]::Zero) { $layout = '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
-  }
   $focusThread = $null
   [uint32] $focusProcess = 0
   if ($guiRead -and $gui.Focus -ne [IntPtr]::Zero) {
     $focusThread = [Mozkey472Snapshot]::GetWindowThreadProcessId($gui.Focus, [ref] $focusProcess)
+  }
+  $layout = $null
+  if ($focusThread) {
+    $handle = [Mozkey472Snapshot]::GetKeyboardLayout($focusThread)
+    if ($handle -ne [IntPtr]::Zero) { $layout = '0x{0:X8}' -f ($handle.ToInt64() -band 0xFFFFFFFFL) }
   }
   $stableForeground = $window -ne [IntPtr]::Zero -and
     $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
@@ -466,7 +471,7 @@ function Test-CaptureComplete($Capture) {
 function Compress-Capture($Path) {
   # Only include files produced by this collector. Never include raw ETW payloads.
   $files = @(Get-ChildItem -LiteralPath $Path -File | Where-Object {
-    -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-[\w-]+\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
+    -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-\d{8}-\d{9}-[a-z0-9][a-z0-9-]{0,31}-[a-f0-9]{8}\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
   })
   $zip = Join-Path $Path 'diagnostics.zip'
   $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
@@ -489,6 +494,7 @@ function Compress-Capture($Path) {
       }
     } finally { $check.Dispose() }
     [IO.File]::Move($temp, $zip)
+    Write-TextFileAtomically $currentFile ('done:' + (Split-Path -Leaf $Path))
     # Keep the completion marker until the manifest has been removed.
     foreach ($file in $files | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
   } finally { [IO.File]::Delete($temp) }
@@ -803,8 +809,13 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
       $ready = Get-InputState
       if (Get-InputTargetMismatch $Target $ready) { return $ready }
       if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
-      Write-Information '次の1操作のキーコードを記録します。左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
+      Write-Information '次の1操作を記録します。Raw Input の仮想キーコード (vk)、スキャンコード (scan)、フラグ (flags) を表示します。'
       $listener.Start()
+      $ready = Get-InputState
+      if (Get-InputTargetMismatch $Target $ready) { return $ready }
+      if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+      $listener.MarkPrompt()
+      Write-Information '左 Alt を押したまま「~」のキー (US 配列で 1 の左) を Shift なしで1回押し、両方を離してください。10秒間はほかの入力をせず、IME の表示を確認してください。'
     } else {
       Write-Information '「×」が出ているか確認してください。キーやマウスを操作せず、10秒間待ってください。'
     }
@@ -830,12 +841,16 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
       $edges = $Listener.Read()
       if ($edges) {
         $verified = Get-InputState
-        if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
         if (Get-InputTargetMismatch $Target $verified) { return $verified }
-        if ((Get-ActiveTime) -ge $end) { return $verified }
         foreach ($edge in $edges) {
+          # Writing a line can block while another shell requests Stop.
+          if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+          if ((Get-ActiveTime) -ge $end) { return $verified }
           $device = if ($edge.Source) { $edge.Source } else { 'unknown' }
-          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details "$($edge.Details) device=$device model=$($edge.Model)"
+          $details = "$($edge.Details) device=$device model=$($edge.Model)"
+          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $details
+          $direction = if ($edge.Name -eq 'toggle.down') { '押下' } else { '解放' }
+          Write-Information "Raw Input  $direction  $details"
         }
       }
     }
@@ -888,7 +903,6 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
     if ($Symptom -eq 'A' -and $rows.event -contains 'after' -and !$sources.Count) {
       Write-Information 'この操作のキー記録はありません。入力元は不明です。'
     }
-    if ($sources.Count) { Write-Information "入力元 (採取内番号と機種ID) $($sources -join ', ')" }
     if ($sources.Count -gt 1) { Write-Information '入力元が複数または不明です。同じキーボードで操作したか確認してください。' }
   }
 }

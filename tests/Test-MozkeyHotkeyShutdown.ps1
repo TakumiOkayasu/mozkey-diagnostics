@@ -176,27 +176,42 @@ function Invoke-InputCase($Case, $Bundle) {
   $collector = Join-Path $Bundle 'Collect-MozkeyTrace.ps1'
   $passive = $Case.Input -eq 'X'
   $failure = $null
+  $screen = [Collections.Generic.List[string]]::new()
   try {
-    $output = @(& $collector -KeepFiles -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
+    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>&1 | ForEach-Object {
+      if ($_ -is [Management.Automation.InformationRecord]) { $screen.Add($_.MessageData) }
+      elseif ($_ -is [Management.Automation.WarningRecord]) { $screen.Add($_.Message) }
+      else { $_ }
+    })
   } catch { $failure = $_ }
 
   Assert-True ([MozkeyShutdownProbe]::RawInputReleased()) 'Leaked a keyboard registration or window.'
   Assert-True ([MozkeyShutdownProbe]::Registrations() -eq 0 -and [MozkeyShutdownProbe]::UnregisterCalls() -eq 0) 'A diagnostic hotkey was registered.'
   $attempts = [MozkeyShutdownProbe]::RawRegistrationAttempts()
+  $capture = & $collector -Action Status 6>$null
+  $logs = Join-Path $Bundle 'logs'
+  [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $capture 'diagnostics.zip'), $logs)
+  $shown = @($screen | Where-Object { $_ -match 'vk=0x|scan=0x' })
+  if ($passive -or $Case['Failure']) {
+    Assert-True ($shown.Count -eq 0) 'Displayed keys without a validated packet.'
+  }
   if ($Case['Failure']) {
+    if ($Case.Mode -eq 7) { Assert-True (!($screen -match '左 Alt')) 'Asked for input after registration failed.' }
     Assert-True ($failure -and $failure.Exception.Message -match $Case.Failure) "Missing failure for $($Case.Failure)."
     Assert-True ($attempts -eq $Case.RegistrationCalls) "Unexpected Raw Input registration/removal calls: $attempts."
-    $captures = Join-Path $Bundle 'captures'
-    $capture = Join-Path $captures ([IO.File]::ReadAllText((Join-Path $captures 'current.txt')).Trim())
-    $partial = @(Import-Csv (Join-Path $capture 'timeline.csv'))
+    $partial = @(Import-Csv (Join-Path $logs 'timeline.csv'))
     Assert-True (($partial.event -join ',') -eq 'baseline,before') 'Lost the pre-operation sample or reported a false result on failure.'
     Assert-True (Test-Path (Join-Path $Bundle 'etw-stop-uptime')) 'The ETW controller never received Stop.'
-    Assert-True (Test-Path (Join-Path $capture 'complete.txt')) 'ETW cleanup did not complete.'
+    Assert-True (Test-Path (Join-Path $logs 'complete.txt')) 'ETW cleanup did not complete.'
     return
   }
 
   if ($failure) { throw $failure }
-  $rows = @(Import-Csv -LiteralPath (Join-Path $output[-1] 'timeline.csv'))
+  Assert-True ($output.Count -eq 1 -and $output[0] -eq $capture) 'Expected only the capture folder on the success stream.'
+  $rows = @(Import-Csv -LiteralPath (Join-Path $logs 'timeline.csv'))
+  $thread = if ($Case.Mode -eq 6) { '2' } else { '1' }
+  $layout = if ($thread -eq '2') { '0x04110411' } else { '0x04090409' }
+  Assert-True ($rows[0].tid -eq $thread -and $rows[0].details.Contains("layout=$layout")) 'Wrong keyboard layout for focus thread.'
   if ($passive) {
     Assert-True ($attempts -eq 0) 'The X path subscribed to keyboard input.'
     Assert-True (($rows.event -join ',') -eq 'baseline,before,tip.reply,after,tip.reply') 'Missing passive boundaries.'
@@ -204,6 +219,8 @@ function Invoke-InputCase($Case, $Bundle) {
     return
   }
 
+  Assert-True (!($shown -match 'vk=0x0D')) 'Displayed Enter released before the instruction.'
+  Assert-True (!($rows.details -match 'vk=0x0D')) 'Archived Enter released before the instruction.'
   # Check the complete operation. The ordinary shortcut that follows it
   # must be excluded even if both operations arrive in a single read.
   $expected = @(
@@ -217,12 +234,18 @@ function Invoke-InputCase($Case, $Bundle) {
   Assert-True (($boundaries -join ',') -eq 'baseline,before,after') 'Unexpected input boundaries.'
   $keys = @($rows | Where-Object event -Like 'toggle.*')
   $actual = foreach ($key in $keys) {
-    Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq '1') 'Wrong input target.'
+    Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq $thread) 'Wrong input target.'
     Assert-True ($key.details -match ' device=1 model=VID_1234&PID_5678$') 'Missing or unstable Raw Input source.'
     "$($key.event) $($key.details -replace ' device=1 model=VID_1234&PID_5678$', '')"
   }
   Assert-True (($actual -join ',') -ceq ($expected -join ',')) "Unexpected Raw Input events: $actual"
-  # Packet 1 can be in a separate batch with its own clock reference.
+  # The same operation must be visible live and recoverable from the default ZIP.
+  Assert-True ($shown.Count -eq $keys.Count) 'Lost or extra live key events.'
+  for ($i = 0; $i -lt $keys.Count; ++$i) {
+    $direction = if ($keys[$i].event -eq 'toggle.down') { '押下' } else { '解放' }
+    Assert-True ($shown[$i].Contains($direction) -and $shown[$i].Contains($keys[$i].details)) 'Screen and archive disagree.'
+  }
+  # The first press can be in a separate batch with its own clock reference.
   $times = $keys[1..4] | ForEach-Object { [DateTimeOffset]::Parse($_.utc).ToUnixTimeMilliseconds() }
   $offsets = $times | ForEach-Object { $_ - $times[0] }
   Assert-True (($offsets -join ',') -eq '0,1,2,3') "Wrong message timing in milliseconds: $offsets."

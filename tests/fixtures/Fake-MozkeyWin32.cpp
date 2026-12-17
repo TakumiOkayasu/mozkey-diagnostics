@@ -98,12 +98,19 @@ struct Packet {
 // Neither key has its expected codes. Include a repeat, both releases,
 // then a normal Alt+backquote that must not leak into the first operation.
 constexpr Keyboard kBurst[] {
+	{0x1c, 1, 0, 0x0d}, // Enter released before the instruction.
 	{0x5b, 2, 0, 0x5b}, {0x1a, 0, 0, 0x19}, {0x1a, 0, 0, 0x19},
 	{0x1a, 1, 0, 0x19}, {0x5b, 3, 0, 0x5b},
 	{0x38, 0, 0, 0x12}, {0x29, 0, 0, 0xc0},
 	{0x29, 1, 0, 0xc0}, {0x38, 1, 0, 0x12}
 };
 unsigned int nextPacket = 0;
+// The post-registration focus check crosses a tick. A stray release
+// precedes the prompt, then the first make arrives on the prompt tick.
+std::uint32_t PromptTick() {
+	return scenario == Scenario::SplitBurst ? 0u : ~0u;
+}
+unsigned focusChecks = 0;
 } // namespace
 
 // Match the names and parameter layouts used by the production P/Invoke declarations.
@@ -175,12 +182,12 @@ int PeekMessageW(Message* msg, Window* window, std::uint32_t first, std::uint32_
 	}
 	// Separate the first key from the following packets without changing the input.
 	static bool paused = false;
-	if (scenario == Scenario::SplitBurst && nextPacket == 1 && !paused) {
+	if (scenario == Scenario::SplitBurst && nextPacket == 2 && !paused) {
 		paused = true;
 		return 0;
 	}
 	++nextPacket;
-	*msg = {window, first, 1, nextPacket, nextPacket, 0, 0, 0};
+	*msg = {window, first, 1, nextPacket, PromptTick() + nextPacket - 2, 0, 0, 0};
 	return 1;
 }
 
@@ -297,7 +304,10 @@ int GetGUIThreadInfo(std::uint32_t, GuiThreadInfo* info) {
 		errno = EINVAL;
 		return 0;
 	}
-	info->focus = &foregroundWindow;
+	if (listening) {
+		++focusChecks;
+	}
+	info->focus = scenario == Scenario::Diagnosis ? &otherThread : &foregroundWindow;
 	return 1;
 }
 
@@ -377,7 +387,10 @@ unsigned GetRawInputData(std::uintptr_t id, unsigned command, Packet* data, unsi
 }
 
 unsigned GetTickCount() {
-	return 16;
+	if (!focusChecks) {
+		return PromptTick() - 1;
+	}
+	return focusChecks == 1 ? PromptTick() : 16u;
 }
 
 int RawInputReleased() {
@@ -388,8 +401,8 @@ unsigned RawRegistrationAttempts() {
 	return registrationAttempts;
 }
 
-KeyboardLayout* GetKeyboardLayout(std::uint32_t) {
-	return nullptr;
+KeyboardLayout* GetKeyboardLayout(std::uint32_t thread) {
+	return reinterpret_cast<KeyboardLayout*>(thread == 2 ? 0x04110411u : 0x04090409u);
 }
 
 } // extern "C"

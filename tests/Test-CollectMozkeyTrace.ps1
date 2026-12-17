@@ -377,6 +377,7 @@ try {
       function New-ToggleListener {
         if ($choice -ne '1') { throw 'The X path must never subscribe to keyboard input.' }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start {}
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $clock.Closed = $true }
@@ -489,6 +490,7 @@ try {
     function New-ToggleListener {
       if ($clock.Ms -lt 6250) { throw 'Subscribed before the original field returned.' }
       $listener = [pscustomobject]@{}
+      $listener | Add-Member ScriptMethod MarkPrompt {}
       $listener | Add-Member ScriptMethod Start {}
       $listener | Add-Member ScriptMethod Read {}
       $listener | Add-Member ScriptMethod Dispose {}
@@ -576,6 +578,7 @@ try {
       function New-ToggleListener {
         $calls.Add('prepare')
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start { $calls.Add('listen') }
         $listener | Add-Member ScriptMethod Read {}
         $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
@@ -586,7 +589,7 @@ try {
         if ($_ -is [Management.Automation.WarningRecord]) { $_.Message }
       })
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'win32.csv'))
-      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,prepare,prompt,listen,disposed,tip' } else { 'tip' }
+      $expectedCalls = if ($responses.ContainsKey('After')) { 'tip,prepare,listen,prompt,disposed,tip' } else { 'tip' }
       $expectedRows = if ($responses.ContainsKey('After')) { 'baseline,before,tip.reply,after,tip.reply' } else { 'baseline,before,tip.reply' }
       Assert-True (($calls -join ',') -eq $expectedCalls) "Wrong prompt or request order: $calls"
       Assert-True (($rows.event -join ',') -eq $expectedRows) "Lost a boundary or response: $($rows.event)"
@@ -675,6 +678,37 @@ try {
     Assert-True ($rows[-1].event -eq 'target.unavailable' -and $rows[-1].details -match 'reason=FocusMissing') 'Missing initial reason.'
   }
 
+  # Moving a finished ZIP must not prevent the next capture or stop a stale session.
+  Invoke-TestCase 'start again after moving the last archive' {
+    $previous = & $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly
+    Move-Item -LiteralPath (Join-Path $previous 'diagnostics.zip') -Destination $testRoot
+    $next = & $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly
+    Assert-True ($previous -ne $next -and (Test-Path (Join-Path $next 'diagnostics.zip'))) 'Could not start a new capture.'
+    Assert-True ($fakeControllerCalls.Count -eq 0) 'Touched ETW after moving the archive.'
+  }
+
+  # A shareable bundle must not collect or remove an unrelated file.
+  Invoke-TestCase 'leave unrelated JSON outside the archive' {
+    $folder = & $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly -KeepFiles
+    $realMark = Write-CaptureObservation $folder 'baseline-after' 'Observed' 0 -ResultOnly
+    $private = Join-Path $folder 'marks-private.json'
+    [IO.File]::WriteAllText($private, 'private')
+    Compress-Capture $folder
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $folder 'diagnostics.zip'))
+    try {
+      Assert-True ($zip.GetEntry([IO.Path]::GetFileName($realMark)) -and ![IO.File]::Exists($realMark)) 'Lost an actual observation.'
+      Assert-True (!$zip.GetEntry('marks-private.json') -and [IO.File]::Exists($private)) 'Bundled or deleted a private file.'
+    } finally { $zip.Dispose() }
+  }
+
+  Invoke-TestCase 'two identical keys on different devices exhaust the two-key limit' {
+    $op = [Mozkey472Toggle+Operation]::new()
+    $now = [DateTime]::UtcNow
+    $null = $op.Accept(18,56,0,$now,[IntPtr]1)
+    $null = $op.Accept(18,56,0,$now,[IntPtr]2)
+    Assert-True ($null -eq $op.Accept(65,30,0,$now,[IntPtr]2)) 'Included a third key.'
+  }
+
   # The codes are evidence. A right Alt or an unexpected extended key may be
   # exactly what Windows reported for the operator's left Alt and backquote.
   Invoke-TestCase 'retain both unexpected codes and the raw prefix on a single release' {
@@ -735,32 +769,61 @@ try {
 
   # Only the first operation belongs to the requested comparison. A late read
   # must never add a key after the ten-second observation period.
-  foreach ($when in 'during','timeout') {
-    Invoke-TestCase "an unexpected key arrives during capture or at the deadline: $when" {
+  foreach ($scenario in @(
+    @{ When = 'during'; Events = 'baseline,before,toggle.down,after' },
+    @{ When = 'timeout'; Events = 'baseline,before,after' },
+    @{ When = 'stopAfterFirst'; Events = 'baseline,before,toggle.down' }
+  )) {
+    $when = $scenario.When
+    Invoke-TestCase "live input and saved events respect the observation window: $when" {
       $clock = @{ Ms = 0 }
       function Get-ActiveTime { [uint64][TimeSpan]::FromMilliseconds($clock.Ms).Ticks }
       function Start-Sleep($Milliseconds) { $clock.Ms += $Milliseconds }
       function Get-InputState { New-InputState }
       function New-ToggleListener {
         $listener = [pscustomobject]@{ Sent = $false }
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start {}
         $listener | Add-Member ScriptMethod Read {
           if ($this.Sent) { return }
           $this.Sent = $true
+          $clock.Received = $clock.Ms
           if ($when -eq 'timeout') { $clock.Ms += 10000 }
-          [Mozkey472Toggle+Operation]::new().Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
+          $op = [Mozkey472Toggle+Operation]::new()
+          $op.Accept(0x19, 0x1a, 0, [DateTime]::UtcNow)
+          if ($when -eq 'stopAfterFirst') {
+            $op.Accept(0x19, 0x1a, 1, [DateTime]::UtcNow)
+          }
         }
         $listener | Add-Member ScriptMethod Dispose {}
         return $listener
       }
-      [void](& $invokeCollector -KeepFiles -Symptom A -NoLock 3>$null)
+      # Observe the stream while the clock is running. A summary at exit is too late.
+      $live = [Collections.Generic.List[object]]::new()
+      $result = @(& $invokeCollector -KeepFiles -Symptom A -NoLock 3>$null 6>&1 | ForEach-Object {
+        if ($_ -is [Management.Automation.InformationRecord]) {
+          if ($_.MessageData -match 'vk=0x') {
+            $live.Add(@{ At = $clock.Ms; Line = $_.MessageData })
+            # A second shell requests Stop while the first line is being printed.
+            if ($when -eq 'stopAfterFirst' -and $live.Count -eq 1) {
+              [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
+            }
+          }
+        } else { $_ }
+      })
+      Assert-True ($result.Count -eq 1 -and $result[0] -eq (Get-CurrentCapture).Path) 'Key output polluted the path result.'
+      if ($when -ne 'timeout') {
+        Assert-True ($live.Count -eq 1) "Expected one displayed event, got $($live.Count)."
+        Assert-True ($live[0].At -eq $clock.Received) 'The operator did not see the key in the first poll.'
+        Assert-True ($live[0].Line -match '押下.*vk=0x19 scan=0x1A flags=0x00') 'Displayed expected keys instead of measured input.'
+      } else {
+        Assert-True ($live.Count -eq 0) 'Displayed a late packet.'
+      }
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
-        if ($when -eq 'during') {
-          Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.down,after') "Lost the remapped key in $file."
+        Assert-True (($rows.event -join ',') -eq $scenario.Events) "Unexpected events in $file - $($rows.event)"
+        if ($when -ne 'timeout') {
           Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00 device=unknown model=unknown') "Unexpected key metadata in $file."
-        } else {
-          Assert-True (($rows.event -join ',') -eq 'baseline,before,after') "Kept late input or lost a boundary in $file."
         }
       }
     }
@@ -776,6 +839,7 @@ try {
       function New-ToggleListener {
         if ($when -eq 'prepare') { $state.Focus = 92 }
         $listener = [pscustomobject]@{}
+        $listener | Add-Member ScriptMethod MarkPrompt {}
         $listener | Add-Member ScriptMethod Start {
           if ($when -eq 'prepare') { throw 'Started recording in the wrong field.' }
           if ($when -eq 'register') { $state.Focus = 92 }
@@ -793,6 +857,7 @@ try {
         return $listener
       }
       $output = (& $invokeCollector -KeepFiles -Symptom A -NoLock 3>&1 6>&1) -join ' '
+      Assert-True ($output -notmatch 'vk=0x|scan=0x') 'Displayed a discarded packet.'
       Assert-True $state.Closed 'Did not release the listener.'
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
@@ -804,7 +869,7 @@ try {
           Assert-True ($rows[-1].details -match 'reason=FocusWindowChanged') 'Lost the reason for aborting the comparison.'
         }
       }
-      if ($when -eq 'prepare') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
+      if ($when -in 'prepare','register') { Assert-True ($output -notmatch '左 Alt') 'Prompted in the wrong field.' }
     }
   }
 
