@@ -18,7 +18,8 @@ ref) [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 ```
 
-1. 症状の番号を入力して Enter を押し、5秒以内に入力欄にカーソルを置きます。`1` を選んだ場合は IME を「A」にします。
+1. 「A」の場合は外付けなら `1E`、内蔵なら `1I`、未指定なら `1` を選びます。「×」の場合は `2` を選びます。
+   選んだ番号を入力して Enter を押し、5秒以内に入力欄にカーソルを置きます。`1` を選んだ場合は IME を「A」にします。
    症状 `1` では、操作の案内が出た後に最初に押したキーのコードを記録します。
 2. 案内が出たら `Win+L` でロックし、解除します。**解除後は次の案内が出るまで、キーやマウスに触れないでください。**
 3. 入力欄に戻るよう案内が出た場合だけ、10秒以内にロック前と同じ空の入力欄をクリックします。
@@ -50,12 +51,25 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action 
 
 ## ログを確認する
 
-画面に表示された `captures\capture-*` フォルダーを開きます。
+終了時に表示された `captures\capture-*` の `diagnostics.zip` を別のフォルダーに展開します。
+ZIP には採取条件や操作記録が入ります。`events.etl` がある場合は ZIP の外に残ります。
+従来どおり個別ファイルを残すには、採取開始時に `-KeepFiles` を付けてください。
+
+外付けキーボードで Windows の配列設定が英語 (101/102 キー) の場合は、次のように条件を記録できます。
+
+```powershell
+pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US
+```
+
+キーボードと配列は自己申告です。画面と `capture.json` で確認してください。
+入力先の HKL はスレッドの入力言語・レイアウトを示し、物理配列とは別です。
 
 - ロック解除前後の変化は `timeline.csv` で確認できます。
 - 症状 `1` では `toggle.down` (押したとき) と `toggle.up` (離したとき) の行を見ます。
   `details` に仮想キーコード `vk`、スキャンコード `scan`、フラグ `flags` が残ります。
   例えば左 Alt の押下は `vk=0x12 scan=0x38 flags=0x00` です。
+  `device` は採取ごとの入力元番号、`model` は取得できた機種 ID (VID/PID) です。
+  `unknown` は取得できなかった項目です。番号だけでは外付けか内蔵かは分かりません。
   両方のコードが想定と違っても、最初の1操作分 (最大2キー) を記録します。
   キーの行がなくても操作前後の比較は続きます。
 - `Ctrl+Shift+F9` を押したときの記録は `marks-*.json` にあります。

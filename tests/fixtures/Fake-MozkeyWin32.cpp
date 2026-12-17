@@ -344,6 +344,24 @@ int RegisterRawInputDevices(Device* device, unsigned count, unsigned size) {
 	return listening;
 }
 
+unsigned GetRawInputDeviceInfoW(std::uintptr_t device, unsigned command, char16_t* buffer, unsigned* count) {
+	constexpr char16_t path[] {u"HID#VID_1234&PID_5678#private-instance"};
+	if (device != 42 || command != 0x20000007) {
+		return ~0u;
+	}
+	if (!buffer) {
+		*count = std::size(path);
+		return 0;
+	}
+	if (*count < std::size(path)) {
+		return ~0u;
+	}
+	for (unsigned i = 0; i < std::size(path); ++i) {
+		buffer[i] = path[i];
+	}
+	return std::size(path) - 1;
+}
+
 unsigned GetRawInputData(std::uintptr_t id, unsigned command, Packet* data, unsigned* size, unsigned header) {
 	if (scenario == Scenario::ReadFailure || !id || id > std::size(kBurst) ||
 		command != 0x10000003 || header != sizeof(Header) || *size < sizeof(Packet)) {

@@ -29,7 +29,12 @@ param(
 
   [ValidateSet('A', 'X')]
   [string] $Symptom,
-  [switch] $NoLock
+  [switch] $NoLock,
+  [ValidateSet('External', 'Internal', 'Unknown')]
+  [string] $Keyboard = 'Unknown',
+  [ValidateSet('US','JIS','Unknown')]
+  [string] $HardwareLayout = 'Unknown',
+  [switch] $KeepFiles
 )
 
 Set-StrictMode -Version Latest
@@ -85,6 +90,9 @@ function Get-CurrentCapture {
   }
 
   $path = Join-Path $captureRoot $name
+  if (![IO.File]::Exists((Join-Path $path 'capture.json')) -and [IO.File]::Exists((Join-Path $path 'diagnostics.zip'))) {
+    return [pscustomobject]@{ Path = $path; Manifest = $null }
+  }
   $manifestPath = Join-Path $path 'capture.json'
   if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw '保存先に capture.json が見つかりません。'
@@ -93,7 +101,7 @@ function Get-CurrentCapture {
   if ($manifest.Session -ne ('Mozkey472-' + $Matches.id)) {
     throw 'capture.json の ETW セッション名が保存先フォルダーの名前と一致しません。'
   }
-  return [pscustomobject]@{ Path = $path; Manifest = $manifest }
+  return [pscustomobject]@{ Path = $path; Manifest = [pscustomobject]$manifest }
 }
 
 function Get-ActiveTime {
@@ -326,7 +334,7 @@ function Export-Trace($Path) {
     $process = Start-Process -FilePath $decoder -ArgumentList ('"{0}"' -f $raw) -WindowStyle Hidden `
       -RedirectStandardOutput $decoded -RedirectStandardError $reportPath -PassThru -Wait
     if ($process.ExitCode -ne 0) {
-      Write-Warning "ETL を変換できませんでした（終了コード $($process.ExitCode)）。events.etl は残っています。$reportPath を確認してください。"
+      Write-Warning "ETL を変換できませんでした（終了コード $($process.ExitCode)）。events.etl は残っています。decoder.txt を確認してください。"
       return
     }
     Write-TraceCsvWithJst $decoded $pending
@@ -353,6 +361,9 @@ function Open-EtwSession($Capture, [switch] $Required) {
   $startCode = $LASTEXITCODE
   $startOutput | Set-Content -LiteralPath (Join-Path $path 'etw-start.txt') -Encoding ASCII
   if ($startCode -ne 0) {
+    if ($startCode -eq 183) {
+      Write-Information 'ETW セッション名または GUID が競合しました。既存セッションは停止しません。'
+    }
     if ($Required) {
       $message = "ETW を開始できませんでした (コード $startCode)。etw-start.txt を確認してください。"
       if ($startCode -eq 5) { $message += ' 管理者として開いた PowerShell でやり直してください。' }
@@ -448,6 +459,41 @@ function Export-InputTimeline($Path) {
   }
 }
 
+function Test-CaptureComplete($Capture) {
+  return $null -eq $Capture.Manifest -or [IO.File]::Exists((Join-Path $Capture.Path 'complete.txt'))
+}
+
+function Compress-Capture($Path) {
+  # Only include files produced by this collector. Never include raw ETW payloads.
+  $files = @(Get-ChildItem -LiteralPath $Path -File | Where-Object {
+    -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-[\w-]+\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
+  })
+  $zip = Join-Path $Path 'diagnostics.zip'
+  $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
+  try {
+    $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
+    try {
+      foreach ($file in $files) {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name)
+      }
+    } finally { $archive.Dispose() }
+    $check = [IO.Compression.ZipFile]::OpenRead($temp)
+    try {
+      foreach ($name in 'capture.json','complete.txt') {
+        if (!$check.GetEntry($name)) { throw "Missing $name" }
+      }
+      foreach ($file in $files) {
+        $stream = $check.GetEntry($file.Name).Open()
+        try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+        if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
+      }
+    } finally { $check.Dispose() }
+    [IO.File]::Move($temp, $zip)
+    # Keep the completion marker until the manifest has been removed.
+    foreach ($file in $files | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
+  } finally { [IO.File]::Delete($temp) }
+}
+
 function Complete-Capture($Capture) {
   $etw = Join-Path $Capture.Path 'etw-start.txt'
   $startLog = if ([IO.File]::Exists($etw)) { [IO.File]::ReadAllLines($etw) }
@@ -457,17 +503,20 @@ function Complete-Capture($Capture) {
     Close-EtwSession $Capture
   }
 
-  try { Export-Trace $Capture.Path }
+  try { $null = Export-Trace $Capture.Path }
   catch { Write-Warning "ETL を変換できませんでした。events.etl は残っています。`n$($_.Exception.Message)" }
   if ([IO.File]::Exists((Join-Path $Capture.Path 'win32.csv'))) {
     try {
       Export-InputTimeline $Capture.Path
-      Write-Information '入力先の変化は保存先の timeline.csv で確認できます。'
     } catch {
       Write-Warning "timeline.csv を作成できませんでした。win32.csv と ETW の記録を確認してください。`n$($_.Exception.Message)"
     }
   }
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
+  if ($Capture.Manifest -and $Capture.Manifest.PSObject.Properties['Bundle'] -and $Capture.Manifest.Bundle) {
+    try { Compress-Capture $Capture.Path }
+    catch { Write-Warning "ZIP の作成または後片付けに失敗しました。保存先を確認してください。$($_.Exception.Message)" }
+  }
 }
 
 function Test-RecordingActive($Deadline, $StopRequest) {
@@ -523,11 +572,11 @@ function Invoke-GuidedRecording($Capture, $Deadline, $StopRequest, $SnapshotDela
       } else {
         if ($answer -eq 'y') { 'Works' } else { 'Fails' }
       }
-      Write-CaptureObservation $Capture.Path "$phase-$operation" $outcome 0 -ResultOnly
+      $null = Write-CaptureObservation $Capture.Path "$phase-$operation" $outcome 0 -ResultOnly
     }
 
     if (-not (Wait-GuidedSnapshot $Deadline $StopRequest $SnapshotDelay)) { return }
-    Write-CaptureObservation $Capture.Path "$phase-after" 'Observed' 0
+    $null = Write-CaptureObservation $Capture.Path "$phase-after" 'Observed' 0
   }
 }
 
@@ -552,8 +601,8 @@ function Invoke-SymptomRecording($Capture, $Listener, $Deadline, $StopRequest) {
 
   $press = Wait-CaptureHotkey $Listener $Deadline $StopRequest
   if ($null -eq $press -or $press.Number -ne 9) { return }
-  $file = Write-CaptureObservation $Capture.Path 'symptom-observed' 'Observed' 0 -MarkerUtc $press.ReceivedAt
-  Write-Information "症状に気づいた時刻を記録しました。`n$file"
+  $null = Write-CaptureObservation $Capture.Path 'symptom-observed' 'Observed' 0 -MarkerUtc $press.ReceivedAt
+  Write-Information "症状に気づいた時刻を記録しました。"
   Send-FocusSafeAcknowledgement
 }
 
@@ -609,9 +658,9 @@ Alt＋バッククォートで切り替わることを確認し、A に戻して
     if (-not $observations.ContainsKey($press.Number)) { continue }
 
     $stepName, $outcome, $message = $observations[$press.Number]
-    $file = Write-CaptureObservation $Capture.Path $stepName $outcome 0 -MarkerUtc $press.ReceivedAt -TipSnapshot:$TipSnapshot
+    $null = Write-CaptureObservation $Capture.Path $stepName $outcome 0 -MarkerUtc $press.ReceivedAt -TipSnapshot:$TipSnapshot
     $recorded[$press.Number] = $true
-    Write-Information "$message`n$file"
+    Write-Information "$message"
     Send-FocusSafeAcknowledgement
   }
   if ($ImeX) {
@@ -628,6 +677,7 @@ function Read-DiagnosisChoice {
   Write-Information @'
 いま起きている症状は？
   1  IME が「A」から「あ」に切り替わらない (案内後の1操作分のキーコードを記録)
+     外付けで試す場合は 1E、内蔵なら 1I、指定しない場合は 1
   2  入力欄にカーソルがあるのに、IME に「×」が出る
   Q  終了
 
@@ -635,9 +685,9 @@ function Read-DiagnosisChoice {
 番号を選んだら対象アプリに戻り、この画面の案内を待ってください。
 '@
   do {
-    $answer = Read-Host '1、2、Q のいずれかを入力して Enter を押してください'
+    $answer = Read-Host '1E、1I、1、2、Q のいずれかを入力して Enter を押してください'
     if ($null -eq $answer) { return 'q' }
-  } until ($answer.Trim() -in @('1','2','q'))
+  } until ($answer.Trim() -in @('1','1E','1I','2','q'))
   return $answer.Trim()
 }
 
@@ -784,7 +834,8 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
         if (Get-InputTargetMismatch $Target $verified) { return $verified }
         if ((Get-ActiveTime) -ge $end) { return $verified }
         foreach ($edge in $edges) {
-          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $edge.Details
+          $device = if ($edge.Source) { $edge.Source } else { 'unknown' }
+          Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details "$($edge.Details) device=$device model=$($edge.Model)"
         }
       }
     }
@@ -801,7 +852,9 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
   $rows = [Collections.Generic.List[object]]::new()
   Add-InputSample $rows 'baseline' $target
   try {
-    if (Get-InputTargetMismatch $target $target) {
+    $initialMismatch = Get-InputTargetMismatch $target $target
+    if ($initialMismatch) {
+      Add-InputSample $rows 'target.unavailable' $target -Reason $initialMismatch
       Write-Warning '入力先を確認できません。対象アプリの空の入力欄でやり直してください。'
       return
     }
@@ -814,6 +867,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       Write-Warning "最初と同じ入力先を確認できません ($reason)。比較を中止します。"
       return
     }
+    Write-Information "入力先のレイアウト (HKL) $($target.KeyboardLayout) → $($before.KeyboardLayout)"
     if (-not (Save-InputBoundary $rows 'before' $before -TipSnapshot:$TipSnapshot)) { return }
     if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
 
@@ -828,10 +882,19 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
     [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot)
   } finally {
     $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8
+    $sources = @($rows | Where-Object event -Like 'toggle.*' | ForEach-Object {
+      $_.details -replace '^.* device=', ''
+    } | Sort-Object -Unique)
+    if ($Symptom -eq 'A' -and $rows.event -contains 'after' -and !$sources.Count) {
+      Write-Information 'この操作のキー記録はありません。入力元は不明です。'
+    }
+    if ($sources.Count) { Write-Information "入力元 (採取内番号と機種ID) $($sources -join ', ')" }
+    if ($sources.Count -gt 1) { Write-Information '入力元が複数または不明です。同じキーボードで操作したか確認してください。' }
   }
 }
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe, [string] $Symptom, [switch] $NoLock,
+    [switch] $KeepFiles, [string] $Keyboard = 'Unknown', [string] $HardwareLayout = 'Unknown',
     [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
@@ -840,7 +903,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   $capture = $null
   try {
     $previous = Get-CurrentCapture
-    if ($previous -and -not (Test-Path -LiteralPath (Join-Path $previous.Path 'complete.txt'))) {
+    if ($previous -and -not (Test-CaptureComplete $previous)) {
       Complete-Capture $previous
     }
 
@@ -856,6 +919,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     $name = Split-Path -Leaf $path
     $startedAt = [DateTimeOffset]::UtcNow
     $manifest = [ordered]@{
+      Bundle = -not $KeepFiles
       Session = "Mozkey472-$id"
       RecordingStartUtc = $startedAt.ToString('o')
       RecordingStartJst = Format-JstTimestamp $startedAt
@@ -867,12 +931,14 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     if ($TipSnapshot) { $manifest['TipSnapshotRequested'] = $true }
     if ($Symptom) {
       $manifest['Symptom'] = $Symptom
+      $manifest['KeyboardRequested'] = $Keyboard
+      $manifest['HardwareLayoutRequested'] = $HardwareLayout
+      Write-Information "症状=$Symptom キーボード(申告)=$Keyboard Windows配列(申告)=$HardwareLayout ロック=$(-not $NoLock) 内部状態=$([bool]$TipSnapshot)"
       $manifest['NoLock'] = [bool]$NoLock
     }
     Write-JsonFile (Join-Path $path 'capture.json') $manifest
     Write-TextFileAtomically $currentFile $name
-    $capture = [pscustomobject]@{ Path = $path; Manifest = $manifest }
-    Write-Information "保存先 $path"
+    $capture = [pscustomobject]@{ Path = $path; Manifest = [pscustomobject]$manifest }
 
     if ($SnapshotsOnly) {
       Write-Information '入力先の状態だけを記録します。'
@@ -908,10 +974,13 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
       $lock.Dispose()
     }
   }
-  Write-Information "記録を終了しました。保存先 $path"
+  Write-Information '記録を終了しました。'
   Write-Output $path
 }
 
+if ($Action -ne 'Diagnose' -and ($PSBoundParameters.ContainsKey('Keyboard') -or $PSBoundParameters.ContainsKey('HardwareLayout'))) {
+  throw '-Keyboard と -HardwareLayout は -Action Diagnose で使えます。'
+}
 if ($Action -ne 'Diagnose' -and ($Symptom -or $NoLock)) {
   throw '-Symptom と -NoLock は -Action Diagnose で使えます。'
 }
@@ -936,32 +1005,34 @@ switch ($Action) {
     if (-not $Symptom) {
       switch (Read-DiagnosisChoice) {
         '1' { $Symptom = 'A' }
+        '1E' { $Symptom = 'A'; $Keyboard = 'External' }
+        '1I' { $Symptom = 'A'; $Keyboard = 'Internal' }
         '2' { $Symptom = 'X' }
         'q' { return }
       }
     }
-    Invoke-Recording -Minutes $Minutes -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
+    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -Keyboard $Keyboard -HardwareLayout $HardwareLayout -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
       -TipSnapshot:$TipSnapshot -RequireEtw:($RequireEtw -or $TipSnapshot)
   }
   'Record' {
-    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
+    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
   }
   { $_ -in @('Watch', 'WatchImeX') } {
     $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
-    Invoke-Recording -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
+    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
       -WatchImeX:($Action -eq 'WatchImeX') -RequireEtw:$RequireEtw
   }
   'Guided' {
     if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で記録する場合は -Action Record を使ってください。' }
     if ($ObservedAt) { throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。' }
-    Invoke-Recording -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
+    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
   }
   'Snapshot' {
     Write-CaptureObservation (Initialize-CaptureFolder 'snapshot') $Step $Result $DelaySeconds -Standalone -ObservedAt $ObservedAt
   }
   'Mark' {
     $capture = Get-CurrentCapture
-    if (-not $capture -or (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
+    if (-not $capture -or (Test-CaptureComplete $capture)) {
       throw '記録は実行されていません。-Action Record で開始するか、-Action Snapshot で状態を保存してください。'
     }
     Write-CaptureObservation $capture.Path $Step $Result $DelaySeconds -ObservedAt $ObservedAt
@@ -971,7 +1042,7 @@ switch ($Action) {
     try {
       $capture = Get-CurrentCapture
       if (-not $capture) { throw '停止する記録がありません。' }
-      if (-not (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt'))) {
+      if (-not (Test-CaptureComplete $capture)) {
         if ($null -eq $lock) {
           [IO.File]::WriteAllText((Join-Path $capture.Path 'stop.request'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
           Write-Information '停止を要求しました。最初の PowerShell に "記録を終了しました" と表示されるまで待ってください。'
@@ -987,7 +1058,7 @@ switch ($Action) {
   'Status' {
     $capture = Get-CurrentCapture
     if (-not $capture) { Write-Output '記録はまだ始まっていません。'; break }
-    if (Test-Path -LiteralPath (Join-Path $capture.Path 'complete.txt')) {
+    if (Test-CaptureComplete $capture) {
       Write-Information '記録は終了しています。'
     } else {
       Write-Information '記録の終了を確認できません。中断した場合は -Action Stop を実行してください。'
