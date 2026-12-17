@@ -37,6 +37,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
 IME の表示は自動で記録できないため、保存が終わったら、操作中の表示をメモしてください。
 同じ入力先を確認できなかった場合は、`timeline.csv` の `target.unavailable` 行に理由が残ります。
 
+このパッチを使った診断版 Mozkey では、管理者の PowerShell で `-Symptom A -TipSnapshot` を指定すると、Mozkey が受け取ったキー通知の種類も終了時に表示します。公式版と付属の隔離テスト用 DLL はこの機能に対応していません。
+
 ## 症状が出るまで待つ
 
 発生のタイミングが分からない場合は、展開先の PowerShell で次を実行します。

@@ -437,21 +437,24 @@ function Test-FocusSnapshot([string] $Details) {
 }
 
 function Write-KeyObservation($Details) {
-  if ($Details -cnotmatch '^tested=([01]) down=([01]) preserved=([01]) toggle=([01])$') {
+  if ($Details -eq 'tested=0 down=0 preserved=0 toggle=1' -or
+      $Details -cnotmatch '^tested=([01]) down=([01]) preserved=([01]) toggle=([01])$') {
     Write-Information 'Mozkey のキー通知は判定不能です。診断 DLL の版と操作前後の記録を確認してください。'
     return
   }
   $paths = @(
+    if ($Matches[1] -eq '1') { '事前判定' }
     if ($Matches[2] -eq '1') { '押下処理' }
     if ($Matches[3] -eq '1') { '予約キー' }
   )
-  if (!$paths.Count -and $Matches[1] -eq '0') {
-    Write-Information 'Mozkey で修飾キーを除く押下・予約キーの通知なし。Raw Input の記録と照合してください。'
+  if (!$paths.Count) {
+    Write-Information '操作前後の問い合わせの間に、Mozkey で修飾キーを除く押下・予約キーの通知なし。Raw Input の記録と照合してください。'
     return
   }
-  $route = if ($paths.Count) { $paths -join '・' } else { '事前判定のみ' }
+  $route = $paths -join '・'
+  if ($route -eq '事前判定') { $route += 'のみ' }
   $toggle = if ($Matches[4] -eq '1') { '切り替え候補あり' } else { '切り替え候補なし' }
-  Write-Information "Mozkey のキー通知  $route ($toggle)"
+  Write-Information "Mozkey のキー通知 (操作前後の問い合わせ間)  $route ($toggle)"
 }
 
 function Export-InputTimeline($Path, [switch] $ObserveKeys) {
@@ -771,10 +774,13 @@ function Get-InputTargetMismatch($Target, $State) {
   return $null
 }
 
-function New-ToggleListener {
+function Initialize-ToggleListener {
   if (-not ('Mozkey472Toggle' -as [type])) {
     Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472Toggle.cs')
   }
+}
+
+function New-ToggleListener {
   return [Mozkey472Toggle]::new()
 }
 
@@ -898,6 +904,7 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
 }
 
 function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Delay, [switch] $NoLock, [switch] $TipSnapshot) {
+  if ($Symptom -eq 'A') { Initialize-ToggleListener }
   $prompt = "$Delay 秒以内に対象アプリの空の入力欄にカーソルを置いてください。"
   if ($Symptom -eq 'A') { $prompt += ' IME を「A」にしてください。' }
   if (-not (Wait-GuidedSnapshot $Deadline $StopRequest $Delay $prompt)) { return }
