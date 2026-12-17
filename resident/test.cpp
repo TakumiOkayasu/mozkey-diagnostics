@@ -34,6 +34,13 @@ int main()
 	assert(comparison.Observe(10, 100, 2, 0) == "unknown");
 	assert(comparison.Observe(8, 100, 2, 0x04090409) == "unknown");
 
+	// The path may carry serial numbers. Only exact model tokens may escape.
+	assert(Model(L"HID#VID_0853&PID_0303#secret") == "VID_0853&PID_0303");
+	assert(Model(L"VID_000a&PID_ab12&MI_00") == "VID_000a&PID_ab12");
+	assert(Model(L"VID_1234&PID_12345") == "unknown");
+	assert(Model(L"VID_1234&PID_1Ａ23") == "unknown");
+	assert(Model(L"VID_1234&PID_") == "unknown");
+
 	// Unrelated keys, bare backquote, break-only packets and auto-repeat
 	// must never count as a toggle. Release may follow Alt release.
 	Toggle toggle;

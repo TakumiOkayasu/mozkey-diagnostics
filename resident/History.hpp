@@ -68,6 +68,31 @@ struct Comparison
 	}
 };
 
+inline std::string Model(std::wstring_view path)
+{
+	const auto pos = path.find(L"VID_");
+	if (pos == path.npos) {
+		return "unknown";
+	}
+	const auto token = path.substr(pos);
+	if (token.size() < 17 || token.substr(8, 5) != L"&PID_") {
+		return "unknown";
+	}
+	if (token.size() > 17 && token[17] != L'#' && token[17] != L'&' && token[17] != 0) {
+		return "unknown";
+	}
+	constexpr std::wstring_view hex = L"0123456789abcdefABCDEF";
+	if (token.substr(4, 4).find_first_not_of(hex) != token.npos ||
+		token.substr(13, 4).find_first_not_of(hex) != token.npos) {
+		return "unknown";
+	}
+	std::string model;
+	for (const auto ascii : token.substr(0, 17)) {
+		model.push_back(static_cast<char>(ascii));
+	}
+	return model;
+}
+
 class Toggle
 {
 public:

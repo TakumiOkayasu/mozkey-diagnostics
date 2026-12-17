@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($stage)
 try {
-  $common = @('/nologo','/std:c++23','/utf-8','/EHsc','/MT',"/Fo$stage/")
+  $common = @('/nologo','/std:c++23','/utf-8','/EHsc','/we4244','/MT',"/Fo$stage/")
   & cl.exe @common "/Fe$stage/test.exe" resident/test.cpp
   if ($LASTEXITCODE) { throw 'Monitor test build failed.' }
   & "$stage/test.exe"

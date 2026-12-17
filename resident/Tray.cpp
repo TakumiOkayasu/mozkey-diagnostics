@@ -247,17 +247,7 @@ struct Recorder
 			std::wstring path(1024, L'\0');
 			UINT length = static_cast<UINT>(path.size());
 			const auto used = GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_DEVICENAME, path.data(), &length);
-			std::string model = "unknown";
-			if (used < path.size()) {
-				const auto pos = path.find(L"VID_");
-				if (pos != path.npos && pos + 17 <= used && path.compare(pos + 8, 5, L"&PID_") == 0) {
-					const auto vid = path.substr(pos + 4, 4);
-					const auto pid = path.substr(pos + 13, 4);
-					if ((vid + pid).find_first_not_of(L"0123456789abcdefABCDEF") == path.npos) {
-						model = "VID_" + std::string(vid.begin(), vid.end()) + "&PID_" + std::string(pid.begin(), pid.end());
-					}
-				}
-			}
+			const auto model = used < path.size() ? resident::Model(std::wstring_view(path).substr(0, used)) : "unknown";
 			history.Add(tick, Target::Read().Line(key.Flags ? "toggle.up" : "toggle.down") +
 				std::format("vk=0x{:02X} scan=0x29 flags=0x{:02X} model={}", key.VKey, key.Flags, model));
 		}
