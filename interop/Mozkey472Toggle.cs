@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 [SuppressMessage("Design", "CA1050:Declare types in namespaces", Justification = "Loaded by name from PowerShell.")]
 public sealed class Mozkey472Toggle : IDisposable
@@ -18,6 +19,7 @@ public sealed class Mozkey472Toggle : IDisposable
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf<Header>();
     private static readonly uint PacketSize = (uint)Marshal.SizeOf<Packet>();
     private readonly Operation operation = new Operation();
+    private readonly Dictionary<int, string> models = new Dictionary<int, string>();
     private IntPtr window;
 
     public sealed class Operation
@@ -25,6 +27,7 @@ public sealed class Mozkey472Toggle : IDisposable
         private const int KeyLimit = 2;
         private readonly HashSet<(ushort Key, ushort Scan, ushort Flags)> distinctPresses =
             new HashSet<(ushort, ushort, ushort)>();
+        private readonly Dictionary<IntPtr, int> sources = new Dictionary<IntPtr, int>();
         private int presses;
         private int releases;
 
@@ -35,6 +38,11 @@ public sealed class Mozkey472Toggle : IDisposable
         }
 
         public Transition? Accept(ushort virtualKey, ushort scanCode, ushort flags, DateTime utc)
+        {
+            return Accept(virtualKey, scanCode, flags, utc, IntPtr.Zero);
+        }
+
+        public Transition? Accept(ushort virtualKey, ushort scanCode, ushort flags, DateTime utc, IntPtr device)
         {
             const ushort keyBreak = 0x01;
             if (Complete)
@@ -59,7 +67,13 @@ public sealed class Mozkey472Toggle : IDisposable
                 releases++;
                 Complete = releases >= Math.Min(presses, KeyLimit);
             }
-            return new Transition(down, virtualKey, scanCode, flags, utc);
+            int source = 0;
+            if (device != IntPtr.Zero && !sources.TryGetValue(device, out source))
+            {
+                source = sources.Count + 1;
+                sources.Add(device, source);
+            }
+            return new Transition(down, virtualKey, scanCode, flags, utc, source);
         }
     }
 
@@ -80,11 +94,15 @@ public sealed class Mozkey472Toggle : IDisposable
             get;
         }
 
-        internal Transition(bool down, ushort virtualKey, ushort scanCode, ushort flags, DateTime utc)
+        public int Source { get; }
+        public string Model { get; internal set; } = "unknown";
+
+        internal Transition(bool down, ushort virtualKey, ushort scanCode, ushort flags, DateTime utc, int source)
         {
             Name = down ? "toggle.down" : "toggle.up";
             Details = $"vk=0x{virtualKey:X2} scan=0x{scanCode:X2} flags=0x{flags:X2}";
             Utc = utc;
+            Source = source;
         }
     }
 
@@ -166,9 +184,18 @@ public sealed class Mozkey472Toggle : IDisposable
             }
             // MSG.time is a wrapping boot-relative millisecond counter.
             DateTime received = utc.AddMilliseconds(unchecked((int)(msg.Time - now)));
-            Transition? edge = operation.Accept(packet.Key, packet.Scan, packet.Flags, received);
+            Transition? edge = operation.Accept(packet.Key, packet.Scan, packet.Flags, received, packet.Header.Device);
             if (edge != null)
             {
+                if (edge.Source != 0)
+                {
+                    if (!models.TryGetValue(edge.Source, out var model))
+                    {
+                        model = ReadModel(packet.Header.Device);
+                        models.Add(edge.Source, model);
+                    }
+                    edge.Model = model;
+                }
                 edges.Add(edge);
             }
             if (operation.Complete)
@@ -178,6 +205,27 @@ public sealed class Mozkey472Toggle : IDisposable
             }
         }
         return edges;
+    }
+
+    // An interface path can contain a serial number. Keep only the model IDs.
+    public static string ModelFromPath(string path)
+    {
+        var match = Regex.Match(path, @"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})(?=[&#]|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return match.Success ? match.Value.ToUpperInvariant() : "unknown";
+    }
+
+    private static string ReadModel(IntPtr device)
+    {
+        const uint deviceName = 0x20000007;
+        uint count = 0;
+        if (Native.GetRawInputDeviceInfoW(device, deviceName, null, ref count) != 0 || count == 0 || count > 32768)
+        {
+            return "unknown";
+        }
+        var buffer = new char[count];
+        uint length = Native.GetRawInputDeviceInfoW(device, deviceName, buffer, ref count);
+        return length > buffer.Length ? "unknown" : ModelFromPath(new string(buffer, 0, (int)length).TrimEnd('\0'));
     }
 
     private static Packet ReadKeyboard(IntPtr input)
@@ -261,6 +309,11 @@ public sealed class Mozkey472Toggle : IDisposable
 
     private static class Native
     {
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        internal static extern uint GetRawInputDeviceInfoW(IntPtr device, uint command,
+            [Out, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.U2)] char[]? data, ref uint size);
+
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         internal static extern uint GetRegisteredRawInputDevices([Out] Device[]? devices, ref uint count, uint size);

@@ -2,6 +2,10 @@
 
 基本の記録方法は [README](README.md) を参照してください。
 
+終了後は `diagnostics.zip` を別のフォルダーに展開してから、以下の CSV、JSON、テキストを確認してください。
+`events.etl` は元のフォルダーにだけ残ります。採取時に `-KeepFiles` を付けた場合や ZIP の作成に失敗した場合は、元のファイルを確認してください。
+単発の `-Action Snapshot` は従来どおり JSON を直接保存します。
+
 - [ロック解除前後のログの読み方](#ログの読み方)
 - [手動での記録と停止](#症状が出た瞬間を手動で記録する)
 - [隔離テスト](#隔離テストを実行する)
@@ -89,7 +93,12 @@ ETW が使えなかった場合は Windows 側の記録だけが残ります。
 #### 「A」の場合
 
 症状 `1` または `-Symptom A` を選ぶと、操作の案内を表示してから Windows の `Raw Input` を受信します。
-最初の1操作 (最大2キー) が対象です。別のキーを先に押した場合は、最初からやり直してください。
+最初の1操作 (最大2キー) が対象です。
+`-Keyboard External` (外付け) または `-Keyboard Internal` (内蔵) と、Windows の設定 `-HardwareLayout US` または `JIS` は申告値です。
+指定しない項目は `Unknown` です。`capture.json` の `KeyboardRequested` と `HardwareLayoutRequested` に残ります。
+`device` は同じ採取内でのみ比較できます。`model` はデバイス名から VID/PID だけを取り出した値です。
+機種が同一のキーボードは同じ値になることがあります。デバイスパスやシリアル番号は保存しません。
+別のキーを先に押した場合は、最初からやり直してください。
 「×」ではキーを記録しません。
 
 `win32.csv` と `timeline.csv` の `toggle.down` (押下) と `toggle.up` (解放) の行を見ます。
@@ -200,7 +209,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Col
 F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状態を同じ `captures\capture-*` の `marks-*.json` に保存します。
 どちらの目視結果も `OperatorResult` は `Observed` です。押さなかった側は未観察です。
 `SnapshotStatus` が `Unavailable` の場合も、目視結果は残ります。
-保存先に `complete.txt` ができたら採取は完了です。
+「記録を終了しました」と表示されたら採取は完了です。
 
 左 Alt 単独の前後や、Win+L でロックする前と解除した直後を比べる場合も、同じ欄で表示に合うキーを押します。
 `GuiMenuActive` と `GuiMenuOwnerPresent` で、前景ウィンドウを所有するスレッドの Win32 メニューモードと、メニューを所有するウィンドウの有無を確認できます。

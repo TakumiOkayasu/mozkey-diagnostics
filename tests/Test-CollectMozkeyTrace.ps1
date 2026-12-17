@@ -382,7 +382,7 @@ try {
         $listener | Add-Member ScriptMethod Dispose { $clock.Closed = $true }
         return $listener
       }
-      $messages = (& $invokeCollector 3>&1 6>&1) -join ' '
+      $messages = (& $invokeCollector -KeepFiles 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
       Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Expected one ETW session.'
       Assert-True ($clock.UnlockedAt -eq 5000 -and $clock.Ms - $clock.UnlockedAt -eq 10000) 'Wrong setup or observation duration.'
@@ -453,7 +453,7 @@ try {
     foreach ($reason in $cases.Keys) {
       $changes = $cases[$reason]
       $attempt = @{ Unlocked = $false }
-      $output = (& $invokeCollector -TipSnapshot 3>&1 6>&1) -join ' '
+      $output = (& $invokeCollector -KeepFiles -TipSnapshot 3>&1 6>&1) -join ' '
       $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
       Assert-True ($output -notmatch '左 Alt' -and $output -match $reason) "Expected a reason without a toggle prompt: $reason."
       Assert-True (($rows.event -join ',') -eq 'baseline,unlock,target.retry,target.unavailable') "Unexpected comparison steps: $reason."
@@ -494,7 +494,7 @@ try {
       $listener | Add-Member ScriptMethod Dispose {}
       return $listener
     }
-    $output = (& $invokeCollector -Symptom A -TipSnapshot 3>$null 6>&1) -join ' '
+    $output = (& $invokeCollector -KeepFiles -Symptom A -TipSnapshot 3>$null 6>&1) -join ' '
     $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
     Assert-True (($clock.Requests -join ',') -eq '6250,16250') 'Expected both TIP requests after the original field returned.'
     Assert-True ($output -match 'ロック前の空の入力欄.*左 Alt') 'Missing or misordered recovery and toggle prompts.'
@@ -544,7 +544,7 @@ try {
       if ($fixture.Reads -eq 2) { return New-InputState -Focus 0 }
       return New-InputState
     }
-    [void](& $invokeCollector -Symptom X 3>$null)
+    [void](& $invokeCollector -KeepFiles -Symptom X 3>$null)
     $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
     Assert-True ($rows[1].event -eq 'unlock' -and $rows[1].details -match 'focus=False') 'Lost the first sample.'
     Assert-True ($rows[2].event -eq 'before' -and $rows[2].details -match 'focus=True') 'Missed the return to the same field.'
@@ -581,7 +581,7 @@ try {
         $listener | Add-Member ScriptMethod Dispose { $calls.Add('disposed') }
         return $listener
       }
-      $warnings = @(& $invokeCollector -Symptom A -NoLock -TipSnapshot 3>&1 6>&1 | ForEach-Object {
+      $warnings = @(& $invokeCollector -KeepFiles -Symptom A -NoLock -TipSnapshot 3>&1 6>&1 | ForEach-Object {
         if ($_ -is [Management.Automation.InformationRecord] -and $_.MessageData -match '左 Alt') { $calls.Add('prompt') }
         if ($_ -is [Management.Automation.WarningRecord]) { $_.Message }
       })
@@ -598,6 +598,81 @@ try {
         Assert-True ($matching.Count -eq 1) "Expected one $phase warning for $reason."
       }
     }
+  }
+
+  # Equal scan codes from two devices must stay distinguishable without leaking handles.
+  Invoke-TestCase 'raw input sources are local to the operation' {
+    $op = [Mozkey472Toggle+Operation]::new()
+    $now = [DateTime]::UtcNow
+    $a = $op.Accept(18,56,0,$now,[IntPtr]123456)
+    $b = $op.Accept(18,56,0,$now,[IntPtr]654321)
+    $c = $op.Accept(18,56,1,$now,[IntPtr]123456)
+    Assert-True ($a.Source -eq 1 -and $b.Source -eq 2 -and $c.Source -eq 1) 'Source mismatch.'
+    Assert-True ($a.Details -notmatch '123456') 'Leaked raw device handle.'
+  }
+
+  Invoke-TestCase 'model identifiers never include the instance or serial' {
+    $model = [Mozkey472Toggle]::ModelFromPath('HID#VID_1234&PID_aBCd&MI_01#private-serial')
+    Assert-True ($model -ceq 'VID_1234&PID_ABCD') 'Missing model or leaked device path.'
+    Assert-True ([Mozkey472Toggle]::ModelFromPath('ACPI#private') -eq 'unknown') 'Assumed internal keyboard.'
+  }
+
+  # A single path is both the console result and the pipeline contract.
+  Invoke-TestCase 'print the capture path once' {
+    $out = @(& $invokeCollector -KeepFiles -Action Record -Minutes 1 -SnapshotsOnly 6>&1)
+    $folder = (Get-CurrentCapture).Path
+    Assert-True (@($out | Where-Object { "$_".Contains($folder) }).Count -eq 1 -and $out[-1] -eq $folder) 'Duplicate or missing path.'
+  }
+
+  Invoke-TestCase 'default bundle separates ETL and remains stopped after cleanup' {
+    function Get-InputState { New-InputState }
+    function Wait-GuidedSnapshot { $true }
+    function Test-RecordingActive { $true }
+    function Watch-InputChanges { New-InputState }
+    $out = @(& $invokeCollector -Symptom A -Keyboard External -HardwareLayout US -NoLock 3>$null 6>&1)
+    $folder = $out[-1]
+    Assert-True (($out -join ' ') -match 'External' -and ($out -join ' ') -match '0x04090409') 'Missing capture conditions.'
+    Assert-True (((Get-ChildItem $folder -Name | Sort-Object) -join ',') -eq 'diagnostics.zip,events.etl') 'Unexpected output files.'
+    $dest = Join-Path $captureRoot 'unpacked'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $folder 'diagnostics.zip'), $dest)
+    $info = Get-Content (Join-Path $dest 'capture.json') -Raw | ConvertFrom-Json
+    Assert-True ($info.KeyboardRequested -eq 'External' -and $info.HardwareLayoutRequested -eq 'US' -and !(Test-Path (Join-Path $dest 'events.etl'))) 'Keyboard missing or ETL included.'
+    Assert-True (((Import-Csv (Join-Path $dest 'timeline.csv')).event -join ',') -eq 'baseline,before,after') 'Lost timeline.'
+    [void](& $invokeCollector -KeepFiles -Action Stop)
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Stopped a closed session twice.'
+  }
+
+  Invoke-TestCase 'ETW collision preserves the original status without stopping another trace' {
+    $fakeStartCode = 183
+    $folder = & $invokeCollector -Action Record -Minutes 1 3>$null
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start') 'Tried to stop another trace.'
+    Assert-True (((Get-ChildItem $folder -Name) -join ',') -eq 'diagnostics.zip') 'Invented an ETL.'
+    $dest = Join-Path $captureRoot 'collision'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $folder 'diagnostics.zip'), $dest)
+    Assert-True ((Get-Content (Join-Path $dest 'etw-start.txt')) -eq 'start_status=183') 'Lost the original error.'
+  }
+
+  Invoke-TestCase 'bundle publication failure keeps raw files and the existing destination' {
+    foreach ($name in 'capture.json','complete.txt','diagnostics.zip','marks-one.json') {
+      [IO.File]::WriteAllText((Join-Path $captureRoot $name), $name)
+    }
+    $failed = $false
+    try { Compress-Capture $captureRoot } catch { $failed = $true }
+    Assert-True $failed 'Overwrote an existing archive.'
+    $files = @(Get-ChildItem $captureRoot -File)
+    Assert-True ($files.Count -eq 4) 'Missing originals or leftover temporary file.'
+    foreach ($file in $files) {
+      Assert-True ([IO.File]::ReadAllText($file.FullName) -eq $file.Name) 'Damaged original.'
+    }
+  }
+
+  Invoke-TestCase 'an invalid initial target leaves a reason without registering input' {
+    function Get-InputState { New-InputState -Focus 0 }
+    function Wait-GuidedSnapshot { $true }
+    function New-ToggleListener { throw 'Should not listen.' }
+    $folder = & $invokeCollector -KeepFiles -Symptom A -NoLock 3>$null
+    $rows = @(Import-Csv (Join-Path $folder 'timeline.csv'))
+    Assert-True ($rows[-1].event -eq 'target.unavailable' -and $rows[-1].details -match 'reason=FocusMissing') 'Missing initial reason.'
   }
 
   # The codes are evidence. A right Alt or an unexpected extended key may be
@@ -678,12 +753,12 @@ try {
         $listener | Add-Member ScriptMethod Dispose {}
         return $listener
       }
-      [void](& $invokeCollector -Symptom A -NoLock 3>$null)
+      [void](& $invokeCollector -KeepFiles -Symptom A -NoLock 3>$null)
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
         if ($when -eq 'during') {
           Assert-True (($rows.event -join ',') -eq 'baseline,before,toggle.down,after') "Lost the remapped key in $file."
-          Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00') "Unexpected key metadata in $file."
+          Assert-True ($rows[2].details -ceq 'vk=0x19 scan=0x1A flags=0x00 device=unknown model=unknown') "Unexpected key metadata in $file."
         } else {
           Assert-True (($rows.event -join ',') -eq 'baseline,before,after') "Kept late input or lost a boundary in $file."
         }
@@ -717,7 +792,7 @@ try {
         $listener | Add-Member ScriptMethod Dispose { $state.Closed = $true }
         return $listener
       }
-      $output = (& $invokeCollector -Symptom A -NoLock 3>&1 6>&1) -join ' '
+      $output = (& $invokeCollector -KeepFiles -Symptom A -NoLock 3>&1 6>&1) -join ' '
       Assert-True $state.Closed 'Did not release the listener.'
       foreach ($file in 'win32.csv', 'timeline.csv') {
         $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path $file))
@@ -740,7 +815,7 @@ try {
       [IO.File]::WriteAllText((Join-Path (Get-CurrentCapture).Path 'stop.request'), '')
       return 'Acknowledged'
     }
-    $output = (& $invokeCollector -Symptom A -NoLock -TipSnapshot 3>&1 6>&1) -join ' '
+    $output = (& $invokeCollector -KeepFiles -Symptom A -NoLock -TipSnapshot 3>&1 6>&1) -join ' '
     $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
     Assert-True ($output -notmatch '左 Alt' -and $rows.event -notcontains 'after') 'The operator was prompted after STOP.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'The interrupted trace was not stopped.'
@@ -749,11 +824,11 @@ try {
   Invoke-TestCase 'a diagnosis with no ETW still saves Win32 data but a TIP request requires ETW' {
     $fakeStartCode = 5
     function Get-InputState { New-InputState }
-    [void](& $invokeCollector -Symptom X -NoLock 3>$null)
+    [void](& $invokeCollector -KeepFiles -Symptom X -NoLock 3>$null)
     $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
     Assert-True ($rows[-1].event -eq 'after' -and -not ($rows.source -ne 'win32')) 'Win32-only observations were lost.'
     $failure = $null
-    try { & $invokeCollector -Symptom X -TipSnapshot -NoLock 3>$null } catch { $failure = $_ }
+    try { & $invokeCollector -KeepFiles -Symptom X -TipSnapshot -NoLock 3>$null } catch { $failure = $_ }
     Assert-True ($failure -and $failure.Exception.Message -match 'ETW') 'Diagnostic TIP requests require an active provider.'
   }
 
@@ -764,7 +839,7 @@ try {
   }
 
   Invoke-TestCase 'partial provider enable is visible and keeps the recording' {
-    $output = @(Invoke-Recording -Minutes 1 3>&1)
+    $output = @(Invoke-Recording -KeepFiles -Minutes 1 3>&1)
     Assert-True (($output -join ' ') -match 'windows_tsf_enable') 'The failed provider was not reported to the operator.'
     $capture = Get-CurrentCapture
     Assert-True ($exported.Contains($capture.Path)) 'The partially armed session was not exported.'
@@ -775,7 +850,7 @@ try {
     foreach ($scenario in @(@(5, 0, 'start_status=5', 'start'), @(0, 5, 'mozkey_enable=5', 'start,stop'))) {
       $fakeStartCode, $fakeMozkeyEnableCode, $status, $expectedCalls = $scenario
       $fakeControllerCalls.Clear()
-      $failure = try { Invoke-Recording -Minutes 1 -RequireEtw 3>$null } catch { $_ }
+      $failure = try { Invoke-Recording -KeepFiles -Minutes 1 -RequireEtw 3>$null } catch { $_ }
       Assert-True ($failure.Exception.Message -match 'ETW.*5') 'The ETW failure was not explained.'
       $capture = Get-CurrentCapture
       Assert-True ((Get-Content (Join-Path $capture.Path 'etw-start.txt')) -contains $status) 'The ETW failure details were lost.'
@@ -876,7 +951,7 @@ try {
       return [ordered]@{ FocusPresent = $true }
     }
 
-    [void](Invoke-Recording -Minutes 120 -Guided -SnapshotDelay 0 3>$null)
+    [void](Invoke-Recording -KeepFiles -Minutes 120 -Guided -SnapshotDelay 0 3>$null)
     Assert-True ($keys.Count -eq 0) 'Not all guided answers were processed.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Guided did not start and stop ETW once.'
     $capture = Get-CurrentCapture
@@ -944,7 +1019,7 @@ try {
       }
     }
 
-    [void](Invoke-Recording -Minutes 120 -FocusSafe -RequireEtw 3>$null)
+    [void](Invoke-Recording -KeepFiles -Minutes 120 -FocusSafe -RequireEtw 3>$null)
     Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'Keys were not processed and released.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Focus-safe recording did not finalize ETW.'
     $capture = Get-CurrentCapture
@@ -985,7 +1060,7 @@ try {
       return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
     }
 
-    [void](& $invokeCollector -Action Watch 3>$null)
+    [void](& $invokeCollector -KeepFiles -Action Watch 3>$null)
     $capture = Get-CurrentCapture
     $marks = Get-ObservationIndex $capture.Path
     $symptom = $marks['symptom-observed']
@@ -1010,7 +1085,7 @@ try {
     $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
     function Register-CaptureHotkeyListener { return $keys }
     function Get-ActiveTime { throw 'Watch imposed a deadline without a duration.' }
-    [void](& $invokeCollector -Action Watch -SnapshotsOnly)
+    [void](& $invokeCollector -KeepFiles -Action Watch -SnapshotsOnly)
     $capture = Get-CurrentCapture
     Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Stopping Watch did not finish.'
     Assert-True ((Get-ObservationIndex $capture.Path).Count -eq 0) 'Stopping Watch produced a symptom outcome.'
@@ -1056,7 +1131,7 @@ try {
         return [ordered]@{ SnapshotUtc = '2026-12-04T15:05:01.0000000+00:00'; FocusPresent = $true }
       }
 
-      [void](& $invokeCollector -Action WatchImeX -SnapshotsOnly:$scenario.SnapshotsOnly 3>$null)
+      [void](& $invokeCollector -KeepFiles -Action WatchImeX -SnapshotsOnly:$scenario.SnapshotsOnly 3>$null)
       $capture = Get-CurrentCapture
       Assert-True ($keys.Disposed -and $keys.Queue.Count -eq 0) 'IME X watch did not process F11 and release its listener.'
       Assert-True (($fakeControllerCalls -join ',') -eq $scenario.ControllerCalls) 'IME X watch handled ETW incorrectly.'
@@ -1078,7 +1153,7 @@ try {
   Invoke-TestCase 'a hotkey registration error aborts before opening a recording' {
     function Register-CaptureHotkeyListener { throw 'fake registration failure' }
     $failure = $null
-    try { Invoke-Recording -Minutes 1 -FocusSafe } catch { $failure = $_ }
+    try { Invoke-Recording -KeepFiles -Minutes 1 -FocusSafe } catch { $failure = $_ }
     Assert-True ($failure -and $failure.Exception.Message -eq 'fake registration failure') 'The registration error was hidden.'
     Assert-True ($fakeControllerCalls.Count -eq 0) 'ETW started without hotkeys.'
     Assert-True (-not (Test-Path -LiteralPath $currentFile)) 'A capture was published without hotkeys.'
@@ -1089,7 +1164,7 @@ try {
     $keys | Add-Member -MemberType ScriptMethod -Name Read -Value { throw 'The deadline was ignored.' }
     $keys | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposed = $true }
     function Register-CaptureHotkeyListener { return $keys }
-    [void](Invoke-Recording -Minutes 1 -SnapshotsOnly -FocusSafe 3>$null)
+    [void](Invoke-Recording -KeepFiles -Minutes 1 -SnapshotsOnly -FocusSafe 3>$null)
     $capture = Get-CurrentCapture
     Assert-True ($keys.Disposed -and (Test-Path (Join-Path $capture.Path 'complete.txt'))) 'Timeout did not finish.'
     Assert-True (@(Get-ChildItem -LiteralPath $capture.Path -Filter 'marks-*.json').Count -eq 0) 'An outcome was inferred from timeout.'
@@ -1098,7 +1173,7 @@ try {
   # Real Windows only. Exercise both requests without sending a shortcut or locking the PC.
   if ($NativeTip) {
     Invoke-TestCase 'the installed TIP emits one complete snapshot per passive request' {
-      $paths = @(& $collector -Symptom X -NoLock -TipSnapshot -DelaySeconds 10 -WarningAction Stop)
+      $paths = @(& $collector -KeepFiles -Symptom X -NoLock -TipSnapshot -DelaySeconds 10 -WarningAction Stop)
       Assert-PassiveTipCapture $paths[-1]
     }
   }

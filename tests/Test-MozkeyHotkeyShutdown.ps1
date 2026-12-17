@@ -82,7 +82,7 @@ function Invoke-WatchCase($Case, $Bundle) {
   $output = [Collections.Generic.List[object]]::new()
   $failure = $null
   try {
-    & $collector -Action Watch 3>&1 6>$null | ForEach-Object { $output.Add($_) }
+    & $collector -KeepFiles -Action Watch 3>&1 6>$null | ForEach-Object { $output.Add($_) }
   } catch {
     $failure = $_.Exception
   }
@@ -177,7 +177,7 @@ function Invoke-InputCase($Case, $Bundle) {
   $passive = $Case.Input -eq 'X'
   $failure = $null
   try {
-    $output = @(& $collector -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
+    $output = @(& $collector -KeepFiles -Symptom $Case.Input -NoLock -TipSnapshot:$passive 3>&1 6>$null)
   } catch { $failure = $_ }
 
   Assert-True ([MozkeyShutdownProbe]::RawInputReleased()) 'Leaked a keyboard registration or window.'
@@ -218,7 +218,8 @@ function Invoke-InputCase($Case, $Bundle) {
   $keys = @($rows | Where-Object event -Like 'toggle.*')
   $actual = foreach ($key in $keys) {
     Assert-True ($key.source -eq 'win32' -and $key.pid -eq '12' -and $key.tid -eq '1') 'Wrong input target.'
-    "$($key.event) $($key.details)"
+    Assert-True ($key.details -match ' device=1 model=VID_1234&PID_5678$') 'Missing or unstable Raw Input source.'
+    "$($key.event) $($key.details -replace ' device=1 model=VID_1234&PID_5678$', '')"
   }
   Assert-True (($actual -join ',') -ceq ($expected -join ',')) "Unexpected Raw Input events: $actual"
   # Packet 1 can be in a separate batch with its own clock reference.
