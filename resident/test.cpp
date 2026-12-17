@@ -24,6 +24,16 @@ int main()
 	assert(history.rows.front().second == "ime-x");
 	assert(history.Due(110000));
 
+	// An opposite result on another thread must never be presented as a
+	// layout transition. Match across saves only within this run.
+	Comparison comparison;
+	assert(comparison.Observe(9, 100, 2, 0x04090409) == "unknown");
+	assert(comparison.Observe(10, 100, 3, 0x04110411) == "unknown");
+	assert(comparison.Observe(10, 100, 2, 0x04110411) == "changed");
+	assert(comparison.Observe(9, 100, 2, 0x04110411) == "same");
+	assert(comparison.Observe(10, 100, 2, 0) == "unknown");
+	assert(comparison.Observe(8, 100, 2, 0x04090409) == "unknown");
+
 	// Unrelated keys, bare backquote, break-only packets and auto-repeat
 	// must never count as a toggle. Release may follow Alt release.
 	Toggle toggle;

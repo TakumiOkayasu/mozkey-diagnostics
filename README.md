@@ -4,6 +4,28 @@ Windows のロック解除後に「A」から「あ」に切り替わらない�
 
 ref) [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 
+## 作業中の異常と復旧を記録する (Windows x64)
+
+Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管理者として起動します。PowerShell は不要です。通知領域に待機中と表示されたら、入力欄を離れずに下記の合図を送ります。自動起動の登録はありません。
+
+| Ctrl + Shift と同時に押すキー | 記録する結果 |
+| --- | --- |
+| F8 | IME が「×」になった |
+| F9 | 切り替えを試しても「A」のまま |
+| F10 | 「あ」に切り替わった |
+| F11 | すぐ保存して終了。通知領域の右クリックでも終了できます |
+
+例えば Zed で切り替わらなければ F9 の合図を送り、ロック解除後に切り替わったら F10 の合図を送ります。各合図は利用者の申告です。最後の合図から10秒後 (最初の合図から最大60秒) に保存し、待機を続けます。
+
+保存先は `%LOCALAPPDATA%\MozkeyDiagnostics\<記録ID>` です。`diagnostics.zip` の `timeline.csv` に時系列、`report.json` に件数と欠損情報が入ります。生の `events.etl` は手元に保管してください。保存ごとにフォルダーが増えます。
+
+- この EXE は複数のアプリにまたがって Windows TSF のイベントと前面の PID、TID、HKL、フォーカスの有無を記録します。Raw Input で保存するキーは Alt 押下中のスキャンコード 0x29 (VK 0x19 または 0xC0) と対応する解放に限ります。未検出はキーが届かなかった証拠にはなりません。
+- 合図の前は直近約60秒が目安です。ETW は16 MB で循環し、端末側の記録は最大8192行です。ETW の切り替え中に空白が生じる場合があります。異常終了時は直近の合図を保存できないことがあります。
+- `hklVsOpposite` は同じ起動中に直近の反対の結果と PID・TID が一致した場合の HKL 比較です。`changed` は変化あり、`same` は同じ、`unknown` は比較不能です。これだけで IME の開閉状態は判定できません。
+
+Diagnostic TIP の配布物には v1.4.0 用の診断 DLL を同梱します。同梱版を `--export-tip` 付きで起動すると上記保存先の直下に `mozc_tip64.dll` を書き出します。既存ファイルは上書きしません。どちらの EXE も DLL をインストール・登録しません。内部イベントを取得するには[診断版の導入](DIAGNOSTICS.md#診断版-mozkey-を導入する)が別途必要です。
+
+
 ## 準備
 
 1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)

@@ -49,6 +49,8 @@ jobs:
           & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           .\Build-NativeHelpers.ps1
           .\resident\Build.ps1
+      - name: Verify two real ETW sessions and their exported markers
+        run: .\resident\Test-Bundle.ps1
       - name: Verify build failure and stale-file handling
         run: pwsh -NoProfile -File .\tests\Test-NativeHelpers.ps1
       - name: Test capture behavior with fake inputs

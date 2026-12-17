@@ -14,6 +14,8 @@
 #include <bit>
 #include <format>
 #include <fstream>
+#include <future>
+#include <chrono>
 #include <stdexcept>
 #include <vector>
 
@@ -106,6 +108,9 @@ void Export(const fs::path& dir, const resident::History& history)
 		lines.push_back(row.second);
 	}
 	const auto start = lines.front().substr(0, 24);
+	const auto markers = std::ranges::count_if(lines, [](const auto& row) {
+		return row.contains(",resident,,marker,");
+	});
 	unsigned tsf {}, tip {}, rejected {};
 	const auto summary = ReadTrace(dir / "events.etl", [] {}, [&](const Event& event) {
 		auto line = resident::DecodeRow(event);
@@ -125,8 +130,8 @@ void Export(const fs::path& dir, const resident::History& history)
 	}
 	timeline.close();
 	std::ofstream report(dir / "report.json");
-	report << std::format(R"({{"schema":1,"tsfRows":{},"tipRows":{},"rejected":{},"eventsLost":{},"buffersLost":{},"historyTruncated":{},"tipObserved":{}}})",
-		tsf, tip, rejected, summary->events_lost, summary->buffers_lost, history.truncated, tip > 0);
+	report << std::format(R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},"eventsLost":{},"buffersLost":{},"historyTruncated":{},"tipObserved":{}}})",
+		markers, tsf, tip, rejected, summary->events_lost, summary->buffers_lost, history.truncated, tip > 0);
 	report.close();
 	Check(timeline && report, "CSV/JSON");
 	Zip(dir);
@@ -139,6 +144,8 @@ struct Recorder
 	std::wstring session;
 	resident::History history;
 	resident::Toggle toggle;
+	resident::Comparison comparison;
+	std::future<void> pending;
 	Target last {};
 	ULONGLONG previous {};
 	bool running {}, locked {};
@@ -177,6 +184,20 @@ struct Recorder
 		}
 	}
 
+	void Mark(int key, ULONGLONG tick, const Target& state)
+	{
+		const auto change = comparison.Observe(key, state.pid, state.tid, state.layout);
+		history.Mark(tick, key, state.Line("marker") + std::format("hklVsOpposite={} result=", change));
+	}
+
+	void FinishExport()
+	{
+		if (pending.valid()) {
+			pending.get();
+			Notify(L"保存しました。%LOCALAPPDATA%\\MozkeyDiagnostics");
+		}
+	}
+
 	void Save(bool resume)
 	{
 		Stop();
@@ -191,8 +212,12 @@ struct Recorder
 				throw;
 			}
 		}
-		Export(closed, batch);
-		Notify(L"保存しました。%LOCALAPPDATA%\\MozkeyDiagnostics");
+		// Do not block the window thread on decoding or compression.
+		FinishExport();
+		pending = std::async(std::launch::async, Export, closed, std::move(batch));
+		if (!resume) {
+			FinishExport();
+		}
 	}
 
 	void Sample(ULONGLONG tick)
@@ -217,8 +242,24 @@ struct Recorder
 		const auto& key = raw.data.keyboard;
 		const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 		if (toggle.Accept(key.VKey, key.MakeCode, key.Flags, alt, reinterpret_cast<ULONG_PTR>(raw.header.hDevice))) {
+			// Emit only the two fixed-width hexadecimal model IDs. Never store
+			// device handles, HID paths, serial numbers or keyboard text.
+			std::wstring path(1024, L'\0');
+			UINT length = static_cast<UINT>(path.size());
+			const auto used = GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_DEVICENAME, path.data(), &length);
+			std::string model = "unknown";
+			if (used < path.size()) {
+				const auto pos = path.find(L"VID_");
+				if (pos != path.npos && pos + 17 <= used && path.compare(pos + 8, 5, L"&PID_") == 0) {
+					const auto vid = path.substr(pos + 4, 4);
+					const auto pid = path.substr(pos + 13, 4);
+					if ((vid + pid).find_first_not_of(L"0123456789abcdefABCDEF") == path.npos) {
+						model = "VID_" + std::string(vid.begin(), vid.end()) + "&PID_" + std::string(pid.begin(), pid.end());
+					}
+				}
+			}
 			history.Add(tick, Target::Read().Line(key.Flags ? "toggle.up" : "toggle.down") +
-				std::format("vk=0x{:02X} scan=0x29 flags=0x{:02X}", key.VKey, key.Flags));
+				std::format("vk=0x{:02X} scan=0x29 flags=0x{:02X} model={}", key.VKey, key.Flags, model));
 		}
 	}
 };
@@ -237,12 +278,15 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM key, LPARAM param)
 			if (key == 11) {
 				PostMessageW(window, WM_CLOSE, 0, 0);
 			} else if (!app.locked && key >= 8 && key <= 10) {
-				app.history.Mark(tick, static_cast<int>(key), Target::Read().Line("marker") + "result=");
+				app.Mark(static_cast<int>(key), tick, Target::Read());
 				app.Notify(key == 10 ? L"正常を記録しました" : L"症状を記録しました");
 			}
 			return 0;
 		case WM_TIMER:
 			app.Sample(tick);
+			if (app.pending.valid() && app.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+				app.FinishExport();
+			}
 			if (app.history.Due(tick)) {
 				app.Save(true);
 			}
@@ -342,6 +386,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
 	HWND window {};
 	int result = 0;
 	try {
+		if (std::wstring_view(command) == L"--self-test") {
+			// CI uses the actual ETW start, rotation, reader and ZIP writer.
+			// No global hotkeys, input devices or desktop probes are involved.
+			app.Start();
+			app.Mark(9, 100, {100, 2, 0x04090409, true});
+			app.Save(true);
+			app.Mark(10, 200, {100, 2, 0x04110411, true});
+			app.Save(false);
+			return 0;
+		}
 		if (std::wstring_view(command) == L"--export-tip") {
 			ExtractTip(instance);
 			return 0;
@@ -360,6 +414,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
 			(void)StopTraceSession(app.session);
 		}
 		result = 1;
+		if (*command) {
+			return result;
+		}
 		MessageBoxA(nullptr, error.what(), "Mozkey Diagnostics", MB_ICONERROR);
 	}
 	if (window) {

@@ -52,8 +52,21 @@ jobs:
           & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           $dir = '.upstream-mozkey/src/bazel-bin/win32/tip'
           $dll = @('mozc_tip64.dll','mozc_tip64.dll.dll') | ForEach-Object { Join-Path $dir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$dll) {
+            Push-Location .upstream-mozkey/src
+            try {
+              $bin = & bazelisk info bazel-bin --config=oss_windows --config=release_build --platforms=//:windows-x86_64 --cxxopt=-Werror=nullability-completeness --host_cxxopt=-Werror=nullability-completeness
+              if ($LASTEXITCODE) { throw 'Bazel output lookup failed.' }
+              $dll = Get-ChildItem -LiteralPath (Join-Path $bin 'win32/tip') -File | Where-Object Name -in 'mozc_tip64.dll','mozc_tip64.dll.dll' | Select-Object -First 1 -ExpandProperty FullName
+            } finally { Pop-Location }
+          }
           if (!$dll) { throw 'The tested TIP was not found.' }
           .\resident\Build.ps1 -Tip $dll
+          $process = Start-Process -FilePath ./MozkeyDiagnostics.exe -ArgumentList '--export-tip' -Wait -PassThru
+          $exported = Join-Path $env:LOCALAPPDATA 'MozkeyDiagnostics/mozc_tip64.dll'
+          if ($process.ExitCode -or (Get-FileHash $exported).Hash -ne (Get-FileHash $dll).Hash) {
+            throw 'The embedded TIP differs from the tested build.'
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MozkeyDiagnostics-with-tip

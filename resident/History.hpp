@@ -4,6 +4,7 @@
 #include <deque>
 #include <string>
 #include <utility>
+#include <string_view>
 
 namespace resident {
 
@@ -42,6 +43,29 @@ struct History
 	}
 
 	void Reset() { *this = {}; }
+};
+
+struct Comparison
+{
+	struct Sample
+	{
+		unsigned pid {}, tid {}, layout {};
+	};
+	Sample failure, success;
+
+	std::string_view Observe(int key, unsigned pid, unsigned tid, unsigned layout)
+	{
+		if ((key != 9 && key != 10) || !pid || !tid || !layout) {
+			return "unknown";
+		}
+		auto& current = key == 9 ? failure : success;
+		const auto& other = key == 9 ? success : failure;
+		current = {pid, tid, layout};
+		if (pid != other.pid || tid != other.tid) {
+			return "unknown";
+		}
+		return layout == other.layout ? "same" : "changed";
+	}
 };
 
 class Toggle
