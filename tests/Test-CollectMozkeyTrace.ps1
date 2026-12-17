@@ -369,9 +369,11 @@ try {
     $summary = '2026-12-12T01:00:11.100Z,12,34,mozkey,tip.keyboard.observation,tested=1 down=0 preserved=0 toggle=0'
     $cases = @(
       @{ Rows = @($summary); Expect = '事前判定のみ.*切り替え候補なし' },
+      @{ Rows = @($summary.Replace('down=0','down=1')); Expect = '事前判定・押下処理.*切り替え候補なし' },
       @{ Rows = @($summary.Replace('tested=1','tested=0')); Expect = '通知なし' },
       @{ Rows = @($summary.Replace('tested=1 down=0','tested=0 down=1').Replace('toggle=0','toggle=1')); Expect = '押下処理.*切り替え候補あり' },
       @{ Rows = @($summary.Replace('tested=1','tested=0').Replace('preserved=0','preserved=1')); Expect = '予約キー.*切り替え候補なし' },
+      @{ Rows = @($summary.Replace('tested=1','tested=0').Replace('toggle=0','toggle=1')); Expect = '判定不能' },
       @{ Rows = @(); Expect = '判定不能' },
       @{ Rows = @($summary,$summary); Expect = '判定不能' },
       @{ Rows = @($summary.Replace('11.100Z','10.999Z')); Expect = '判定不能' },

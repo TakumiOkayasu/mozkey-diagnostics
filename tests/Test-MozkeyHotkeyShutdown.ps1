@@ -222,6 +222,7 @@ function Invoke-InputCase($Case, $Bundle) {
 
   $boundaries = $rows.event -notlike 'toggle.*'
   if ($tipSnapshot) {
+    Assert-True (@($screen -match '判定不能').Count -eq 1) 'An old DLL can acknowledge both snapshots without reporting keys.'
     # The native fixture only acknowledges matching start/end requests around the input.
     $replies = @($rows | Where-Object event -eq 'tip.reply')
     Assert-True (($replies.details -join ',') -eq 'Acknowledged,Acknowledged') "Unpaired TIP requests: $($replies.details)"
