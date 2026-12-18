@@ -1,3 +1,7 @@
 #include "Resource.h"
 
+IDR_COLLECTOR RCDATA "collector.json"
+
+#ifdef WITH_TIP
 IDR_DIAGNOSTIC_TIP RCDATA "tip.dll"
+#endif

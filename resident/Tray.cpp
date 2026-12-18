@@ -527,12 +527,13 @@ void ExtractTip(HINSTANCE instance) {
 }
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
+int RunMonitor(std::wstring_view command) {
+	const auto instance = GetModuleHandleW(nullptr);
 	Recorder recorderState {};
 	HWND window {};
 	int result = 0;
 	try {
-		if (std::wstring_view(command) == L"--self-test") {
+		if (command == L"--self-test") {
 			// CI uses the actual ETW start, rotation, reader and ZIP writer.
 			// No global hotkeys, input devices or desktop probes are involved.
 			const Target target {GetCurrentProcessId(), GetCurrentThreadId(), 0x04090409, true};
@@ -543,7 +544,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
 			recorderState.Save(false);
 			return 0;
 		}
-		if (std::wstring_view(command) == L"--export-tip") {
+		if (command == L"--export-tip") {
 			ExtractTip(instance);
 			return 0;
 		}
@@ -572,7 +573,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
 			(void)StopTraceSession(recorderState.session);
 		}
 		result = 1;
-		if (*command) {
+		if (!command.empty()) {
 			return result;
 		}
 		MessageBoxA(nullptr, error.what(), "Mozkey Diagnostics", MB_ICONERROR);

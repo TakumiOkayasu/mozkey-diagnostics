@@ -41,23 +41,37 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
-$captureRoot = Join-Path $PSScriptRoot 'captures'
+if ($PSScriptRoot) {
+  $root = $PSScriptRoot
+  $controller = Join-Path $root 'MozkeyTraceControl.exe'
+  $decoder = Join-Path $root 'Decode-MozkeyTrace.exe'
+  $nativeBuildScript = Join-Path $root 'Build-NativeHelpers.ps1'
+  $interopRoot = Join-Path $root 'interop'
+} else {
+  # The standalone entry point supplies the executable and its in-memory resources.
+  $root = Split-Path -LiteralPath $binary
+  $controller = $decoder = $binary
+  $nativeBuildScript = $interopRoot = $null
+}
+$captureRoot = Join-Path $root 'captures'
 $currentFile = Join-Path $captureRoot 'current.txt'
-$controller = Join-Path $PSScriptRoot 'MozkeyTraceControl.exe'
-$decoder = Join-Path $PSScriptRoot 'Decode-MozkeyTrace.exe'
-$nativeBuildScript = Join-Path $PSScriptRoot 'Build-NativeHelpers.ps1'
-$interopRoot = Join-Path $PSScriptRoot 'interop'
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 
+function Import-InteropType($Name) {
+  if ($Name -as [type]) { return }
+  if ($interopRoot) {
+    Add-Type -LiteralPath (Join-Path $interopRoot "$Name.cs")
+  } else {
+    Add-Type -TypeDefinition $package.$Name
+  }
+}
+
 function Initialize-SnapshotQuery {
-  if ('Mozkey472Snapshot' -as [type]) { return }
-  Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472Snapshot.cs')
+  Import-InteropType 'Mozkey472Snapshot'
 }
 
 function Register-CaptureHotkeyListener([int[]] $Numbers = @(8, 9, 10, 11)) {
-  if (-not ('Mozkey472FocusSafeKeys' -as [type])) {
-    Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472FocusSafeKeys.cs')
-  }
+  Import-InteropType 'Mozkey472FocusSafeKeys'
   return [Mozkey472FocusSafeKeys]::new($Numbers)
 }
 
@@ -351,7 +365,12 @@ function Export-Trace($Path) {
     return
   }
 
-  & $nativeBuildScript -VerifyOnly -Name Decode-MozkeyTrace
+  $decodeArgs = '"{0}"' -f $raw
+  if ($nativeBuildScript) {
+    & $nativeBuildScript -VerifyOnly -Name Decode-MozkeyTrace
+  } else {
+    $decodeArgs = "--decode $decodeArgs"
+  }
 
   $csvPath = Join-Path $Path 'events.csv'
   $decoded = "$csvPath.decoded.tmp"
@@ -359,7 +378,7 @@ function Export-Trace($Path) {
   $reportPath = Join-Path $Path 'decoder.txt'
   try {
     # Use an OS process so stderr does not become PowerShell terminating errors.
-    $process = Start-Process -FilePath $decoder -ArgumentList ('"{0}"' -f $raw) -WindowStyle Hidden `
+    $process = Start-Process -FilePath $decoder -ArgumentList $decodeArgs -WindowStyle Hidden `
       -RedirectStandardOutput $decoded -RedirectStandardError $reportPath -PassThru -Wait
     if ($process.ExitCode -ne 0) {
       Write-Warning "ETL を変換できませんでした（終了コード $($process.ExitCode)）。events.etl は残っています。decoder.txt を確認してください。"
@@ -380,7 +399,9 @@ function Open-EtwSession($Capture, [switch] $Required) {
     return
   }
 
-  & $nativeBuildScript -VerifyOnly -Name MozkeyTraceControl, Decode-MozkeyTrace
+  if ($nativeBuildScript) {
+    & $nativeBuildScript -VerifyOnly -Name MozkeyTraceControl, Decode-MozkeyTrace
+  }
 
   $path = $Capture.Path
   $session = $Capture.Manifest.Session
@@ -815,9 +836,7 @@ function Get-InputTargetMismatch($Target, $State) {
 }
 
 function Initialize-ToggleListener {
-  if (-not ('Mozkey472Toggle' -as [type])) {
-    Add-Type -LiteralPath (Join-Path $interopRoot 'Mozkey472Toggle.cs')
-  }
+  Import-InteropType 'Mozkey472Toggle'
 }
 
 function New-ToggleListener {

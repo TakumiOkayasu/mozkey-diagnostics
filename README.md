@@ -4,6 +4,22 @@ Windows のロック解除後に「A」から「あ」に切り替わらない�
 
 ref) [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 
+## EXE 1本で診断する (Windows x64)
+
+[Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) の成果物 `MozkeyDiagnostics-x64` を展開します。書き込み可能なフォルダーに `MozkeyDiagnostics.exe` だけを置いてください。
+
+- 引数なしで起動すると通知領域に常駐します。管理者権限が必要です。
+- 手動診断では、通常のインストール先 `%ProgramFiles%\PowerShell\7` にある x64 版 PowerShell 7.5 以降を使います。PS1 ファイルや別の診断 EXE は不要です。
+- 手動診断の記録は EXE と同じフォルダーの `captures` に保存します。共有する場合は中の `diagnostics.zip` だけを選び、`events.etl` は手元に残してください。
+
+```powershell
+.\MozkeyDiagnostics.exe --help
+.\MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US
+```
+
+2行目は症状が出たときの状態を Ctrl+Shift+F9 で保存します。3行目はロック解除前後を比較する別の診断です。ETW も記録する場合は管理者として起動します。以降の手順で `Collect-MozkeyTrace.ps1` に渡す引数は EXE でも使えます。`-Action Status` と `-Action Stop` は手動診断用です。
+
 ## 作業中の異常と復旧を記録する (Windows x64)
 
 Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管理者として起動します。PowerShell は不要です。通知領域に待機中と表示されたら、入力欄を離れずに下記の合図を送ります。自動起動の登録はありません。
@@ -36,7 +52,7 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 
 Diagnostic TIP の配布物には v1.4.0 用の診断 DLL を同梱します。同梱版を `--export-tip` 付きで起動すると`%LOCALAPPDATA%\MozkeyDiagnostics\mozc_tip64.dll` を書き出します。既存ファイルは上書きしません。どちらの EXE も DLL をインストール・登録しません。内部イベントを取得するには[診断版の導入](DIAGNOSTICS.md#診断版-mozkey-を導入する)が別途必要です。
 
-## 準備
+## スクリプトで実行する場合の準備
 
 1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
   で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードして、新しいフォルダーにすべて展開します。

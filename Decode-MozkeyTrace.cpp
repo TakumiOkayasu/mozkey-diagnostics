@@ -682,6 +682,11 @@ std::optional<std::string> resident::DecodeRow(const mozkey::trace::Event& event
 	line.pop_back();
 	return line;
 }
+
+int RunDecoder(const wchar_t* path)
+{
+	return DecodeFile(path);
+}
 #else
 int wmain(int argc, wchar_t** argv)
 {

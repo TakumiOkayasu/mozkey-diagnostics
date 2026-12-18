@@ -1,0 +1,112 @@
+#include "Resource.h"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shlobj.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+int RunMonitor(std::wstring_view command);
+int RunTraceControl(int argc, wchar_t **argv);
+int RunDecoder(const wchar_t *path);
+
+namespace {
+int WritePackage() {
+	const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_COLLECTOR), RT_RCDATA);
+	const auto size = SizeofResource(nullptr, resource);
+	const auto data = LockResource(LoadResource(nullptr, resource));
+	if (!data || !size) {
+		return 1;
+	}
+	return std::fwrite(data, 1, size, stdout) == size ? 0 : 1;
+}
+
+int RunCollector(int argc, wchar_t **argv) {
+	// Do not search the working directory or PATH for an elevated interpreter.
+	PWSTR programs {};
+	if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs))) {
+		return 1;
+	}
+	const auto pwsh = std::filesystem::path(programs) / LR"(PowerShell\7\pwsh.exe)";
+	CoTaskMemFree(programs);
+
+	std::wstring exe(32768, L'\0');
+	const auto length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+	if (!length || length >= exe.size()) {
+		return 1;
+	}
+	exe.resize(length);
+
+	// Only the built-in resource is parsed as code. The collector binds the
+	// original arguments as data, including names containing spaces.
+	std::wstring command =
+		L"pwsh.exe -NoLogo -NoProfile -CommandWithArgs \"$ErrorActionPreference='Stop'; "
+		L"$binary=$args[0]; $options=$args[1..($args.Length-1)]; "
+		L"$package=& $binary --package | ConvertFrom-Json; "
+		L"& ([scriptblock]::Create($package.Collector)) @options\" \"";
+	command += exe + L"\"";
+	for (int index = 1; index < argc; ++index) {
+		const std::wstring_view arg {argv[index]};
+		if (arg.contains(L'"') || arg.ends_with(L'\\')) {
+			std::fputs("Invalid diagnostic argument. See --help.\n", stderr);
+			return 2;
+		}
+		command += L" \"";
+		command += arg;
+		command += L'"';
+	}
+
+	STARTUPINFOW startup {sizeof(STARTUPINFOW)};
+	PROCESS_INFORMATION child {};
+	if (!CreateProcessW(pwsh.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child)) {
+		std::fputs("Cannot launch PowerShell 7.5+ (x64) from Program Files.\n", stderr);
+		return 1;
+	}
+	CloseHandle(child.hThread);
+	DWORD code = 1;
+	if (WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0) {
+		GetExitCodeProcess(child.hProcess, &code);
+	}
+	CloseHandle(child.hProcess);
+	return static_cast<int>(code);
+}
+} // namespace
+
+int wmain(int argc, wchar_t **argv) {
+	if (argc == 1) {
+		FreeConsole();
+		return RunMonitor({});
+	}
+	const std::wstring_view command {argv[1]};
+	if (argc == 2 && (command == L"--help" || command == L"-h")) {
+		std::puts(
+			"MozkeyDiagnostics.exe                 Tray monitor (administrator)\n"
+			"MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly\n"
+			"MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US\n"
+			"Actions: Diagnose, Watch, WatchImeX, Guided, Snapshot, Record, Mark, Status, Stop\n"
+			"Manual diagnostics require PowerShell 7.5+ (x64)."
+		);
+		return 0;
+	}
+	if (argc == 2 && (command == L"--self-test" || command == L"--export-tip")) {
+		return RunMonitor(command);
+	}
+	if (argc == 2 && command == L"--package") {
+		return WritePackage();
+	}
+	if (argc == 3 && command == L"--decode") {
+		return RunDecoder(argv[2]);
+	}
+	if (command == L"start" || command == L"stop" || command == L"query") {
+		return RunTraceControl(argc, argv);
+	}
+	if (!command.starts_with(L'-') || command.starts_with(L"--")) {
+		std::fputs("Unknown command. See --help.\n", stderr);
+		return 2;
+	}
+	return RunCollector(argc, argv);
+}
