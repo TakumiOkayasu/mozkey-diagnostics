@@ -25,7 +25,7 @@ bool ValidSessionName(std::wstring_view name)
 
 } // namespace
 
-int wmain(int argc, wchar_t** argv)
+int RunTraceControl(int argc, wchar_t** argv)
 {
 	const std::span args {argv, static_cast<std::size_t>(argc)};
 	const bool has_valid_session = args.size() >= 3 && ValidSessionName(args[2]);
@@ -63,3 +63,10 @@ int wmain(int argc, wchar_t** argv)
 
 	return mozkey::trace::kInvalidTraceCommandExitStatus;
 }
+
+#ifndef MOZKEY_RESIDENT
+int wmain(int argc, wchar_t** argv)
+{
+	return RunTraceControl(argc, argv);
+}
+#endif

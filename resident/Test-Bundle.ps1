@@ -72,3 +72,48 @@ try {
 } finally {
   Remove-Item -LiteralPath $bin -Force -Recurse
 }
+
+# Only the EXE is distributed. Exercise the real collector and ETW helpers
+# across separate invocations without registering hotkeys or recording keys.
+$folder = Join-Path ([IO.Path]::GetTempPath()) ("診断 CLI " + [guid]::NewGuid())
+$null = New-Item -ItemType Directory -Path $folder
+$exe = Join-Path $folder 'MozkeyDiagnostics.exe'
+Copy-Item ./MozkeyDiagnostics.exe $exe
+Push-Location $folder
+try {
+  $help = & $exe --help
+  if ($LASTEXITCODE -or "$help" -notmatch '-Action') { throw 'Missing standalone usage.' }
+  $PSNativeCommandUseErrorActionPreference = $false
+  & $exe -Action Unknown 2>$null
+  if (!$LASTEXITCODE -or (Test-Path ./captures)) { throw 'Invalid action started a capture.' }
+
+  $record = Start-Process -FilePath $exe -ArgumentList '-Action Record -RequireEtw -Minutes 1' -PassThru
+  try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (!(Test-Path './captures/capture-*/etw-start.txt')) {
+      if ($record.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'Standalone recording failed.' }
+      Start-Sleep -Milliseconds 100
+    }
+    $status = & $exe -Action Status
+    if ($LASTEXITCODE -or "$status" -notmatch 'capture-\d{8}-') { throw 'Status lost the active capture.' }
+  } finally {
+    if (!$record.HasExited) {
+      & $exe -Action Stop
+      if (!$record.WaitForExit(30000)) { throw 'Recording did not stop.' }
+    }
+  }
+  if ($record.ExitCode) { throw 'Recording returned an error.' }
+  $zip = Get-Item './captures/capture-*/diagnostics.zip' -ErrorAction Stop
+  $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+  try {
+    if (!$archive.GetEntry('events.csv') -or !$archive.GetEntry('etw-stop.txt') -or $archive.GetEntry('events.etl')) {
+      throw 'Standalone export is incomplete or contains raw ETW data.'
+    }
+  } finally { $archive.Dispose() }
+  if (Get-ChildItem . -Recurse -File -Include *.ps1,*.cs,*.dll,*.exe | Where-Object FullName -ne $exe) {
+    throw 'Standalone mode left additional program files.'
+  }
+} finally {
+  Pop-Location
+  Remove-Item -LiteralPath $folder -Recurse -Force
+}
