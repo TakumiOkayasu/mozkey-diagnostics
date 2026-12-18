@@ -107,6 +107,43 @@ function Assert-PassiveTipCapture($Path) {
 }
 
 try {
+  Invoke-TestCase 'a transient replacement failure keeps the old pointer readable until commit' {
+    Write-TextFileAtomically $currentFile 'previous'
+    $attempts = [Collections.Generic.List[string]]::new()
+    function Publish-TextFile($Pending, $Path) {
+      $attempts.Add([IO.File]::ReadAllText($Path))
+      if ($attempts.Count -eq 1) { throw [IO.IOException]::new('busy', 0x80070497) }
+      [IO.File]::Replace($Pending, $Path, [NullString]::Value)
+    }
+
+    Write-TextFileAtomically $currentFile 'next'
+    Assert-True (($attempts -join ',') -eq 'previous,previous') 'The old pointer disappeared before commit.'
+    Assert-True ([IO.File]::ReadAllText($currentFile) -eq 'next') 'The next capture was not published.'
+  }
+
+  Invoke-TestCase 'a persistent replacement failure preserves the pointer and reports the original error' {
+    Write-TextFileAtomically $currentFile 'previous'
+    foreach ($code in 0x80070497, 0x80070070, 0x80070498) {
+      $attempts = [Collections.Generic.List[string]]::new()
+      function Publish-TextFile($Pending, $Path) {
+        $attempts.Add($Pending)
+        throw [IO.IOException]::new('failed', $code)
+      }
+      $errorCode = $null
+      try { Write-TextFileAtomically $currentFile 'next' }
+      catch { $errorCode = $_.Exception.GetBaseException().HResult }
+      Assert-True ($errorCode -eq $code) 'The original failure was lost.'
+      $expected = if ($code -eq 0x80070497) { 4 } else { 1 }
+      Assert-True ($attempts.Count -eq $expected) 'Wrong retry policy for removal failure or disk full.'
+      Assert-True ([IO.File]::ReadAllText($currentFile) -eq 'previous') 'Lost the previous capture.'
+      if ($code -eq 0x80070498) {
+        Assert-True ([IO.File]::ReadAllText($attempts[0]) -eq 'next') 'Lost the recovery copy.'
+      } else {
+        Assert-True (!(Test-Path -LiteralPath $attempts[0])) 'Left an unpublished temporary file.'
+      }
+    }
+  }
+
   Invoke-TestCase 'each interop source compiles independently with Add-Type' {
     foreach ($typeName in @('Mozkey472Snapshot', 'Mozkey472FocusSafeKeys', 'Mozkey472Toggle')) {
       Add-Type -LiteralPath (Join-Path $interopSourceRoot "$typeName.cs")

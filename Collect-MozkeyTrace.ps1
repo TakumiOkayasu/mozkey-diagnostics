@@ -75,13 +75,35 @@ function Register-CaptureHotkeyListener([int[]] $Numbers = @(8, 9, 10, 11)) {
   return [Mozkey472FocusSafeKeys]::new($Numbers)
 }
 
-function Write-TextFileAtomically($Path, $Content) {
-  $pending = "$Path.tmp"
-  [IO.File]::WriteAllText($pending, $Content, $utf8)
+function Publish-TextFile($Pending, $Path) {
   if ([IO.File]::Exists($Path)) {
-    [IO.File]::Replace($pending, $Path, [NullString]::Value)
+    [IO.File]::Replace($Pending, $Path, [NullString]::Value)
   } else {
-    [IO.File]::Move($pending, $Path)
+    [IO.File]::Move($Pending, $Path)
+  }
+}
+
+function Write-TextFileAtomically($Path, $Content) {
+  $pending = "$Path.$([IO.Path]::GetRandomFileName())"
+  # ReplaceFile keeps both names on removal (1175), sharing (32) or lock (33) failures.
+  $retryable = 0x80070497, 0x80070020, 0x80070021
+  try {
+    [IO.File]::WriteAllText($pending, $Content, $utf8)
+    for ($attempt = 1; ; $attempt++) {
+      try {
+        Publish-TextFile $pending $Path
+        return
+      } catch [IO.IOException] {
+        if ($attempt -ge 4 -or $_.Exception.GetBaseException().HResult -notin $retryable) { throw }
+        Start-Sleep -Milliseconds (50 * $attempt)
+      }
+    }
+  } catch {
+    # On 1176/1177 the pending file may be the only recoverable copy.
+    if ($_.Exception.GetBaseException().HResult -notin 0x80070498, 0x80070499) {
+      Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
+    }
+    throw
   }
 }
 
