@@ -368,6 +368,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 				);
 			}
 			return 0;
+		case WM_INPUT_DEVICE_CHANGE:
+			if (wParam == GIDC_REMOVAL) {
+				recorderState.toggle.RemoveDevice(static_cast<ULONG_PTR>(lParam));
+			}
+			return 0;
 		case WM_INPUT:
 			recorderState.Input(lParam, tickMs);
 			break;
@@ -417,7 +422,8 @@ void Monitor(HWND window, Recorder &recorderState) {
 			"Ctrl+Shift+F8..F11 unavailable"
 		);
 	}
-	const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage, RIDEV_INPUTSINK, window};
+	constexpr DWORD flags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
+	const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage, flags, window};
 	Check(RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard)), "Raw Input");
 	Check(WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION), "WTS");
 	recorderState.icon.hWnd = window;

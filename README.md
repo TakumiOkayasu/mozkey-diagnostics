@@ -19,14 +19,16 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 
 保存先は `%LOCALAPPDATA%\MozkeyDiagnostics\<記録ID>` です。`diagnostics.zip` の `timeline.csv` に時系列、`report.json` に件数と欠損情報が入ります。生の `events.etl` は手元に保管してください。保存ごとにフォルダーが増えます。
 
-- この EXE は複数のアプリにまたがって Windows TSF のイベントと前面の PID、TID、HKL、フォーカスの有無を記録します。Raw Input で保存するキーは Alt 押下中のスキャンコード 0x29 (VK 0x19 または 0xC0) と対応する解放に限ります。未検出はキーが届かなかった証拠にはなりません。
+- この EXE は複数のアプリにまたがって Windows TSF のイベントと前面の PID、TID、HKL、フォーカスの有無を記録します。
+- Raw Input で記録するのは、最初の押下を処理した時点で Alt が押されていた切り替え候補と、その解放だけです。スキャンコード `0x29` では VK `0xC0`、`0x19`、`0xF3`、`0xF4` を、`0x1A` では VK `0x19` だけを対象にします。長押しの繰り返しは記録しません。
+- `raw` が空でも、キーが届かなかったとは限りません。上記の組み合わせに該当しない場合や、JIS 配列で半角/全角キーを単独で押した場合も記録されません。実際のコードは[ロック解除の前後を比べる](#ロック解除の前後を比べる)の症状 `1` で、個人情報を含まない空の入力欄を使って確認してください。
 - 合図の前は直近約60秒が目安です。ETW は16 MB で循環し、端末側の記録は最大8192行です。ETW の切り替え中に空白が生じる場合があります。異常終了時は直近の合図を保存できないことがあります。
 - `hklVsOpposite` は同じ起動中に直近の反対の結果と PID・TID が一致した場合の HKL 比較です。`changed` は変化あり、`same` は同じ、`unknown` は比較不能です。これだけで IME の開閉状態は判定できません。
 
 ### 切り替えが失敗した箇所を絞る
 
 1. 切り替わらなかった直後、ロックする前に Ctrl+Shift+F9 を押します。復旧後も同じ入力欄で試し、切り替わったら Ctrl+Shift+F10 を押してください。
-2. `report.json` の `evidence` には、合図ごとに `timeline.csv` の行番号が入っています。ヘッダーが1行目です。`markerLine` は合図、`raw` は切り替えキー押下、`profile` は Windows の入力プロファイル変更、`service` は Mozc 互換サービスの有効化・無効化に関する行です。
+2. `report.json` の `evidence` には、合図ごとに `timeline.csv` の行番号が入っています。ヘッダーが1行目です。`markerLine` は合図、`raw` は切り替え候補の押下、`profile` は Windows の入力プロファイル変更、`service` は Mozc 互換サービスの有効化・無効化に関する行です。
 3. 合図の行の `provider` を確認します。`registered` は対象プロセスで診断用 ETW プロバイダーの登録を確認できた場合、`notObserved` は確認できなかった場合、`unknown` は照会できなかった場合です。登録だけではその入力欄で Mozkey が選択されていたかは分かりません。
 4. `keyboard` で Mozkey のキー処理 (`key`、`eaten` など)、`openChange` で開閉通知 (`open`) を比較します。例えば `raw` に押下があっても `keyboard` が空なら、Mozkey への到達は未確認です。
 

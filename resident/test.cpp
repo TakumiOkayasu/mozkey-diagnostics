@@ -77,7 +77,57 @@ void TestEvidenceJson() {
 	assert(EvidenceJson(records) == expected);
 }
 
+// The remapped Kanji example from #26 and the TIP's width keys are candidates
+// only with Alt. A matching scan alone must never admit another shortcut.
+void TestToggleCandidates() {
+	constexpr std::pair<unsigned, unsigned> candidates[] {
+		{0x19, 0x1a}, {0xf3, 0x29}, {0xf4, 0x29}
+	};
+	for (const auto &[vk, scan] : candidates) {
+		Toggle toggle {};
+		assert(!toggle.Accept(vk, scan, 0, false, 1));
+		assert(!toggle.Accept(vk, scan, 1, false, 1));
+		assert(!toggle.Accept(0x41, scan, 0, true, 1));
+		assert(toggle.Accept(vk, scan, 0, true, 1));
+		assert(toggle.Accept(vk, scan, 1, false, 1));
+	}
+}
+
+// Pressing Alt after a bare backquote must not turn its repeat into a toggle.
+void TestAltAfterKeyDown() {
+	Toggle toggle {};
+	assert(!toggle.Accept(0xc0, 0x29, 0, false, 1));
+	assert(!toggle.Accept(0xc0, 0x29, 0, true, 1));
+	assert(!toggle.Accept(0xc0, 0x29, 1, true, 1));
+	assert(toggle.Accept(0xc0, 0x29, 0, true, 1));
+}
+
+// A second keyboard must not overwrite the first keyboard's pending release.
+void TestOverlappingKeyboards() {
+	Toggle toggle {};
+	assert(toggle.Accept(0xc0, 0x29, 0, true, 1));
+	assert(toggle.Accept(0xc0, 0x29, 0, true, 2));
+	assert(!toggle.Accept(0xc0, 0x29, 0, true, 1));
+	assert(toggle.Accept(0xc0, 0x29, 1, false, 2));
+	assert(toggle.Accept(0xc0, 0x29, 1, false, 1));
+}
+
+// Unplugging a held key loses its break. A reused handle starts clean.
+void TestDeviceRemoval() {
+	Toggle toggle {};
+	assert(toggle.Accept(0x19, 0x29, 0, true, 1));
+	assert(toggle.Accept(0xc0, 0x29, 0, true, 2));
+	toggle.RemoveDevice(1);
+	assert(!toggle.Accept(0x19, 0x29, 1, false, 1));
+	assert(toggle.Accept(0xc0, 0x29, 1, false, 2));
+	assert(toggle.Accept(0x19, 0x29, 0, true, 1));
+}
+
 int main() {
+	TestToggleCandidates();
+	TestDeviceRemoval();
+	TestOverlappingKeyboards();
+	TestAltAfterKeyDown();
 	TestEvidenceJson();
 	TestDiscontinuity();
 	TestEvidence();
@@ -141,6 +191,10 @@ int main() {
 	// must never count as a toggle. Release may follow Alt release.
 	Toggle toggle {};
 	assert(!toggle.Accept(0x19, 0x29, 2, true, 1));
+	assert(!toggle.Accept(0xc0, 0x29, 4, true, 1));
+	assert(!toggle.Accept(0xc0, 0x1a, 0, true, 1));
+	assert(!toggle.Accept(0xf3, 0x1a, 0, true, 1));
+	assert(!toggle.Accept(0xf4, 0x1a, 0, true, 1));
 	assert(!toggle.Accept(0x19, 0x28, 0, true, 1));
 	assert(!toggle.Accept(0x41, 0x29, 0, true, 1));
 	assert(!toggle.Accept(0x41, 0x1e, 0, true, 1));
@@ -148,6 +202,8 @@ int main() {
 	assert(!toggle.Accept(0x19, 0x29, 1, true, 1));
 	assert(toggle.Accept(0x19, 0x29, 0, true, 1));
 	assert(!toggle.Accept(0x19, 0x29, 0, true, 1));
+	assert(!toggle.Accept(0x19, 0x29, 3, false, 1));
+	assert(!toggle.Accept(0x19, 0x1a, 1, false, 1));
 	assert(!toggle.Accept(0x19, 0x29, 1, false, 2));
 	assert(toggle.Accept(0x19, 0x29, 1, false, 1));
 	assert(toggle.Accept(0xc0, 0x29, 0, true, 2));
