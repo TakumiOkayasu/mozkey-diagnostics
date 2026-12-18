@@ -369,7 +369,7 @@ int RegisterRawInputDevices(Device* device, unsigned count, unsigned size) {
 }
 
 unsigned GetRawInputDeviceInfoW(std::uintptr_t device, unsigned command, char16_t* buffer, unsigned* count) {
-	constexpr char16_t path[] {u"HID#VID_1234&PID_5678#private-instance"};
+	static constexpr char16_t path[] {u"HID#VID_1234&PID_5678#private-instance"};
 	if (device != 42 || command != 0x20000007) {
 		return ~0u;
 	}

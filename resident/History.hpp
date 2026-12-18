@@ -1,10 +1,7 @@
 #pragma once
 
-#include <algorithm>
-#include <compare>
 #include <cstdint>
 #include <deque>
-#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -135,55 +132,5 @@ inline std::string Model(std::wstring_view devicePath) {
 	}
 	return model;
 }
-
-// Keep VK and scan paired. The guided capture in #26 can inspect arbitrary
-// remappings, but the resident recorder must not retain other Alt shortcuts.
-inline constexpr std::pair<unsigned, unsigned> kToggleKeys[] {
-	{0xc0, 0x29}, // VK_OEM_3
-	{0x19, 0x29}, // VK_KANJI
-	{0x19, 0x1a}, // Remapped VK_KANJI example in #26
-	{0xf3, 0x29}, // VK_DBE_SBCSCHAR
-	{0xf4, 0x29}, // VK_DBE_DBCSCHAR
-};
-inline constexpr unsigned kKeyBreak = 1;
-
-class Toggle {
-public:
-	void RemoveDevice(std::uintptr_t deviceHandle) {
-		std::erase_if(held_, [deviceHandle](const auto &entry) {
-			return entry.first.device == deviceHandle;
-		});
-	}
-
-	bool Accept(
-		unsigned virtualKey,
-		unsigned scanCode,
-		unsigned rawFlags,
-		bool altPressed,
-		std::uintptr_t deviceHandle
-	) {
-		const bool toggleKey = std::ranges::contains(kToggleKeys, std::pair {virtualKey, scanCode});
-		if (!toggleKey || rawFlags > kKeyBreak) {
-			return false;
-		}
-		const Key key {deviceHandle, virtualKey, scanCode};
-		if (rawFlags == kKeyBreak) {
-			const auto press = held_.extract(key);
-			return !press.empty() && press.mapped();
-		}
-		// Only the first make decides whether to emit either edge.
-		const bool first = held_.try_emplace(key, altPressed).second;
-		return first && altPressed;
-	}
-
-private:
-	struct Key {
-		std::uintptr_t device {};
-		unsigned vk {};
-		unsigned scan {};
-		auto operator<=>(const Key &) const = default;
-	};
-	std::map<Key, bool> held_ {};
-};
 
 } // namespace resident
