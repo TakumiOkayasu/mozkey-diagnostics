@@ -182,7 +182,7 @@ bool IsMozkeyField(std::string_view event, std::string_view field)
 		constexpr int kBacktickKey {0xC0};
 		constexpr int kDoubleByteKey {0xF4};
 		constexpr int kSingleByteKey {0xF3};
-		constexpr std::array kToggleKeys {kKanjiKey, kBacktickKey, kDoubleByteKey, kSingleByteKey};
+		static constexpr std::array kToggleKeys {kKanjiKey, kBacktickKey, kDoubleByteKey, kSingleByteKey};
 		const bool is_unmapped = name == "mapped_key" && value == 0;
 
 		return is_unmapped || std::ranges::contains(kToggleKeys, value);
@@ -421,7 +421,7 @@ int SelfTest()
 
 	// Only four ordered flags may cross this boundary. Even a key permitted
 	// in legacy toggle events must not be exported as part of an observation.
-	constexpr auto invalid_observations = std::to_array<std::u16string_view>({
+	static constexpr auto invalid_observations = std::to_array<std::u16string_view>({
 		u"tip.keyboard.observation",
 		u"tip.keyboard.observation tested=0 down=0 preserved=0",
 		u"tip.keyboard.observation tested=0 down=0 preserved=0 toggle=1",

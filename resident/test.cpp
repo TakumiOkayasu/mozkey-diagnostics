@@ -88,7 +88,7 @@ constexpr ToggleKey kRemappedKanji {0x19, 0x1a, 1};
 
 // Exercise every allowed pair independently of the production allowlist.
 void TestToggleCandidates() {
-	constexpr ToggleKey candidates[] {
+	static constexpr ToggleKey candidates[] {
 		kBackquote, kKanji, kRemappedKanji, {0xf3, 0x29, 1}, {0xf4, 0x29, 1}
 	};
 	for (const auto key : candidates) {
@@ -105,7 +105,7 @@ void TestToggleCandidates() {
 
 // Unrelated keys and extended packets must not even query the Alt state.
 void TestRejectedInput() {
-	constexpr ToggleKey rejected[] {
+	static constexpr ToggleKey rejected[] {
 		{0x41, 0x1e, 1}, {0x41, 0x29, 1}, {0x41, 0x1a, 1}, {0x19, 0x28, 1},
 		{0xc0, 0x1a, 1}, {0xf3, 0x1a, 1}, {0xf4, 0x1a, 1}
 	};
@@ -132,7 +132,7 @@ void TestRejectedInput() {
 // A break must match the device, VK and scan of the original press.
 void TestMatchingRelease() {
 	ToggleFilter filter {};
-	constexpr ToggleKey otherKeyboard {0x19, 0x29, 2};
+	static constexpr ToggleKey otherKeyboard {0x19, 0x29, 2};
 	assert(filter.Observe(kKanji, kDown, kAltDown) == "toggle.down");
 	assert(filter.Observe(kRemappedKanji, kUp, kAltUp).empty());
 	assert(filter.Observe(kBackquote, kUp, kAltUp).empty());
@@ -146,7 +146,7 @@ void TestMatchingRelease() {
 // Unplugging a held key loses its break. A reused handle starts clean.
 void TestDeviceRemoval() {
 	ToggleFilter filter {};
-	constexpr ToggleKey otherKeyboard {0xc0, 0x29, 2};
+	static constexpr ToggleKey otherKeyboard {0xc0, 0x29, 2};
 	assert(filter.Observe(kKanji, kDown, kAltDown) == "toggle.down");
 	assert(filter.Observe(otherKeyboard, kDown, kAltDown) == "toggle.down");
 	filter.RemoveDevice(kKanji.device);

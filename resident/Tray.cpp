@@ -467,8 +467,8 @@ void Monitor(HWND window, Recorder &recorderState) {
 // Exercise the real ETW transport with a synthetic callback from another
 // thread, then with a callback and an open transition on the target thread.
 void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
-	constexpr resident::ToggleKey backquote {VK_OEM_3, 0x29, 1};
-	constexpr resident::ToggleKey remapped {VK_KANJI, 0x1a, 1};
+	static constexpr resident::ToggleKey backquote {VK_OEM_3, 0x29, 1};
+	static constexpr resident::ToggleKey remapped {VK_KANJI, 0x1a, 1};
 	const auto key = marker == Marker::Works ? remapped : backquote;
 	for (const auto flags : {RI_KEY_MAKE, RI_KEY_MAKE, RI_KEY_BREAK}) {
 		const auto event = recorder.toggle.Observe(key, flags, [] { return true; });
