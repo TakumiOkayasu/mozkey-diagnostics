@@ -20,7 +20,15 @@ $results = foreach ($dir in $created) {
   if ($evidence.raw.Count -ne 1 -or $rows[$evidence.raw[0] - 2].event -ne 'toggle.down') {
     throw 'Wrong Raw Input reference.'
   }
-  if ($marks[0].details.EndsWith('result=stuck')) {
+  $stuck = $marks[0].details.EndsWith('result=stuck')
+  $key = if ($stuck) { 'vk=0xC0 scan=0x29' } else { 'vk=0x19 scan=0x1A' }
+  $edges = @($rows | Where-Object { $_.source -eq 'resident' -and $_.event -like 'toggle.*' })
+  if ($edges.Count -ne 2 -or $edges[0].event -ne 'toggle.down' -or $edges[1].event -ne 'toggle.up' -or
+      !$edges[0].details.EndsWith("$key flags=0x00 model=unknown") -or
+      !$edges[1].details.EndsWith("$key flags=0x01 model=unknown")) {
+    throw 'Expected exactly one press and matching release despite auto-repeat.'
+  }
+  if ($stuck) {
     if (!$report.tipObserved -or $evidence.keyboard.Count -or $evidence.openChange.Count) {
       throw 'A background TIP event was attributed to the foreground application.'
     }
@@ -42,28 +50,6 @@ if ('hkl=0x04090409 focus=true hklVsOpposite=unknown result=stuck' -notin $resul
 }
 Write-Host 'PASS: ETW rotation and exported failure/recovery comparison'
 
-# The final target may live in a transitioned configuration with spaces in its path.
-$bin = Join-Path ([IO.Path]::GetTempPath()) ("TIP build " + [guid]::NewGuid())
-try {
-  $null = New-Item -Type Directory -Path "$bin/win32/tip" -Force
-  $dll = Join-Path $bin 'win32/tip/mozc_tip64.dll'
-  $events = Join-Path $bin 'events.json'
-  $file = @{ name = 'win32/tip/mozc_tip64.dll.dll'; uri = [uri]::new("$dll.dll").AbsoluteUri }
-  $event = @{ namedSetOfFiles = @{ files = @($file) } }
-  [IO.File]::WriteAllText("$dll.dll", 'intermediate')
-  $event | ConvertTo-Json -Depth 5 -Compress | Set-Content $events
-  $rejected = $false
-  try { & "$PSScriptRoot/Find-Tip.ps1" -Events $events } catch { $rejected = $true }
-  if (!$rejected) { throw 'Accepted the intermediate DLL.' }
-  [IO.File]::WriteAllText($dll, 'final')
-  $file.name = 'win32/tip/mozc_tip64.dll'
-  $file.uri = [uri]::new($dll).AbsoluteUri
-  $event | ConvertTo-Json -Depth 5 -Compress | Add-Content $events
-  $actual = & "$PSScriptRoot/Find-Tip.ps1" -Events $events
-  if ($actual -ne [IO.Path]::GetFullPath($dll)) { throw 'Wrong final DLL.' }
-} finally {
-  Remove-Item -LiteralPath $bin -Force -Recurse
-}
 # The final target may live in a transitioned configuration with spaces in its path.
 $bin = Join-Path ([IO.Path]::GetTempPath()) ("TIP build " + [guid]::NewGuid())
 try {

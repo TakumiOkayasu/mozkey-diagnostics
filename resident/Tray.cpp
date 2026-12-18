@@ -3,6 +3,7 @@
 #include "Evidence.hpp"
 #include "History.hpp"
 #include "Resource.h"
+#include "Toggle.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -195,12 +196,32 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	Zip(captureDir);
 }
 
+bool AltDown() {
+	return (GetAsyncKeyState(VK_MENU) & kKeyDownMask) != 0;
+}
+
+std::string DeviceModel(HANDLE device) {
+	// Never store the device path, serial number or handle in the timeline.
+	std::wstring path(kDevicePathCapacity, L'\0');
+	UINT length = static_cast<UINT>(path.size());
+	const auto used = GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path.data(), &length);
+	if (used >= path.size()) {
+		return "unknown";
+	}
+	return resident::Model(std::wstring_view(path).substr(0, used));
+}
+
+std::string ToggleDetails(const resident::ToggleKey &key, unsigned flags, std::string_view model) {
+	constexpr auto pattern = "vk=0x{:02X} scan=0x{:02X} flags=0x{:02X} model={}";
+	return std::format(pattern, key.vk, key.scan, flags, model);
+}
+
 struct Recorder {
 	NOTIFYICONDATAW icon {sizeof(NOTIFYICONDATAW)};
 	fs::path captureDir {};
 	std::wstring session {};
 	resident::History history {};
-	resident::Toggle toggle {};
+	resident::ToggleFilter toggle {};
 	resident::Comparison comparison {};
 	std::future<void> pending {};
 	Target last {};
@@ -306,27 +327,16 @@ struct Recorder {
 		if (locked || incomplete || raw.header.dwType != RIM_TYPEKEYBOARD) {
 			return;
 		}
-		const auto &key = raw.data.keyboard;
-		const bool altPressed = (GetAsyncKeyState(VK_MENU) & kKeyDownMask) != 0;
-		const auto device = reinterpret_cast<ULONG_PTR>(raw.header.hDevice);
-		if (!toggle.Accept(key.VKey, key.MakeCode, key.Flags, altPressed, device)) {
+		const auto &packet = raw.data.keyboard;
+		const resident::ToggleKey key {
+			packet.VKey, packet.MakeCode, reinterpret_cast<ULONG_PTR>(raw.header.hDevice)
+		};
+		const auto event = toggle.Observe(key, packet.Flags, AltDown);
+		if (event.empty()) {
 			return;
 		}
-		// Emit only the two fixed-width hexadecimal model IDs. Never store
-		// device handles, HID paths, serial numbers or keyboard text.
-		std::wstring path(kDevicePathCapacity, L'\0');
-		UINT length = static_cast<UINT>(path.size());
-		const auto used =
-			GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_DEVICENAME, path.data(), &length);
-		std::string model = "unknown";
-		if (used < path.size()) {
-			model = resident::Model(std::wstring_view(path).substr(0, used));
-		}
-		const auto event = key.Flags ? "toggle.up" : "toggle.down";
-		auto row = Target::Read().Line(event);
-		constexpr auto pattern = "vk=0x{:02X} scan=0x{:02X} flags=0x{:02X} model={}";
-		row += std::format(pattern, key.VKey, key.MakeCode, key.Flags, model);
-		history.Add(tickMs, std::move(row));
+		const auto model = DeviceModel(raw.header.hDevice);
+		history.Add(tickMs, Target::Read().Line(event) + ToggleDetails(key, packet.Flags, model));
 	}
 };
 
@@ -457,10 +467,16 @@ void Monitor(HWND window, Recorder &recorderState) {
 // Exercise the real ETW transport with a synthetic callback from another
 // thread, then with a callback and an open transition on the target thread.
 void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
-	recorder.history.Add(
-		GetTickCount64(),
-		target.Line("toggle.down") + (marker == Marker::Works ? "vk=0x19" : "vk=0xC0")
-	);
+	constexpr resident::ToggleKey backquote {VK_OEM_3, 0x29, 1};
+	constexpr resident::ToggleKey remapped {VK_KANJI, 0x1a, 1};
+	const auto key = marker == Marker::Works ? remapped : backquote;
+	for (const auto flags : {RI_KEY_MAKE, RI_KEY_MAKE, RI_KEY_BREAK}) {
+		const auto event = recorder.toggle.Observe(key, flags, [] { return true; });
+		if (!event.empty()) {
+			const auto details = ToggleDetails(key, flags, "unknown");
+			recorder.history.Add(GetTickCount64(), target.Line(event) + details);
+		}
+	}
 	Sleep(20); // ETW uses the system clock, with coarser precision than Now().
 	const auto emit = [] {
 		REGHANDLE provider {};

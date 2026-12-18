@@ -1,5 +1,6 @@
 #include "Evidence.hpp"
 #include "History.hpp"
+#include "Toggle.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -77,57 +78,88 @@ void TestEvidenceJson() {
 	assert(EvidenceJson(records) == expected);
 }
 
-// The remapped Kanji example from #26 and the TIP's width keys are candidates
-// only with Alt. A matching scan alone must never admit another shortcut.
+constexpr unsigned kDown = 0;
+constexpr unsigned kUp = 1;
+constexpr auto kAltDown = [] { return true; };
+constexpr auto kAltUp = [] { return false; };
+constexpr ToggleKey kBackquote {0xc0, 0x29, 1};
+constexpr ToggleKey kKanji {0x19, 0x29, 1};
+constexpr ToggleKey kRemappedKanji {0x19, 0x1a, 1};
+
+// Exercise every allowed pair independently of the production allowlist.
 void TestToggleCandidates() {
-	constexpr std::pair<unsigned, unsigned> candidates[] {
-		{0x19, 0x1a}, {0xf3, 0x29}, {0xf4, 0x29}
+	constexpr ToggleKey candidates[] {
+		kBackquote, kKanji, kRemappedKanji, {0xf3, 0x29, 1}, {0xf4, 0x29, 1}
 	};
-	for (const auto &[vk, scan] : candidates) {
-		Toggle toggle {};
-		assert(!toggle.Accept(vk, scan, 0, false, 1));
-		assert(!toggle.Accept(vk, scan, 1, false, 1));
-		assert(!toggle.Accept(0x41, scan, 0, true, 1));
-		assert(toggle.Accept(vk, scan, 0, true, 1));
-		assert(toggle.Accept(vk, scan, 1, false, 1));
+	for (const auto key : candidates) {
+		ToggleFilter filter {};
+		assert(filter.Observe(key, kDown, kAltUp).empty());
+		assert(filter.Observe(key, kDown, kAltDown).empty());
+		assert(filter.Observe(key, kUp, kAltDown).empty());
+		assert(filter.Observe(key, kDown, kAltDown) == "toggle.down");
+		assert(filter.Observe(key, kDown, kAltDown).empty());
+		assert(filter.Observe(key, kUp, kAltUp) == "toggle.up");
+		assert(filter.Observe(key, kUp, kAltUp).empty());
 	}
 }
 
-// Pressing Alt after a bare backquote must not turn its repeat into a toggle.
-void TestAltAfterKeyDown() {
-	Toggle toggle {};
-	assert(!toggle.Accept(0xc0, 0x29, 0, false, 1));
-	assert(!toggle.Accept(0xc0, 0x29, 0, true, 1));
-	assert(!toggle.Accept(0xc0, 0x29, 1, true, 1));
-	assert(toggle.Accept(0xc0, 0x29, 0, true, 1));
+// Unrelated keys and extended packets must not even query the Alt state.
+void TestRejectedInput() {
+	constexpr ToggleKey rejected[] {
+		{0x41, 0x1e, 1}, {0x41, 0x29, 1}, {0x41, 0x1a, 1}, {0x19, 0x28, 1},
+		{0xc0, 0x1a, 1}, {0xf3, 0x1a, 1}, {0xf4, 0x1a, 1}
+	};
+	ToggleFilter filter {};
+	unsigned queries {};
+	const auto altDown = [&] {
+		++queries;
+		return true;
+	};
+	for (const auto key : rejected) {
+		assert(filter.Observe(key, kDown, altDown).empty());
+	}
+	for (const auto flags : {2u, 4u}) {
+		assert(filter.Observe(kKanji, flags, altDown).empty());
+	}
+	assert(queries == 0);
+	assert(filter.Observe(kKanji, kDown, altDown) == "toggle.down");
+	assert(filter.Observe(kKanji, kDown, altDown).empty());
+	assert(filter.Observe(kKanji, 3, altDown).empty());
+	assert(filter.Observe(kKanji, kUp, altDown) == "toggle.up");
+	assert(queries == 1);
 }
 
-// A second keyboard must not overwrite the first keyboard's pending release.
-void TestOverlappingKeyboards() {
-	Toggle toggle {};
-	assert(toggle.Accept(0xc0, 0x29, 0, true, 1));
-	assert(toggle.Accept(0xc0, 0x29, 0, true, 2));
-	assert(!toggle.Accept(0xc0, 0x29, 0, true, 1));
-	assert(toggle.Accept(0xc0, 0x29, 1, false, 2));
-	assert(toggle.Accept(0xc0, 0x29, 1, false, 1));
+// A break must match the device, VK and scan of the original press.
+void TestMatchingRelease() {
+	ToggleFilter filter {};
+	constexpr ToggleKey otherKeyboard {0x19, 0x29, 2};
+	assert(filter.Observe(kKanji, kDown, kAltDown) == "toggle.down");
+	assert(filter.Observe(kRemappedKanji, kUp, kAltUp).empty());
+	assert(filter.Observe(kBackquote, kUp, kAltUp).empty());
+	assert(filter.Observe(otherKeyboard, kUp, kAltUp).empty());
+	assert(filter.Observe(otherKeyboard, kDown, kAltDown) == "toggle.down");
+	assert(filter.Observe(kKanji, kDown, kAltDown).empty());
+	assert(filter.Observe(otherKeyboard, kUp, kAltUp) == "toggle.up");
+	assert(filter.Observe(kKanji, kUp, kAltUp) == "toggle.up");
 }
 
 // Unplugging a held key loses its break. A reused handle starts clean.
 void TestDeviceRemoval() {
-	Toggle toggle {};
-	assert(toggle.Accept(0x19, 0x29, 0, true, 1));
-	assert(toggle.Accept(0xc0, 0x29, 0, true, 2));
-	toggle.RemoveDevice(1);
-	assert(!toggle.Accept(0x19, 0x29, 1, false, 1));
-	assert(toggle.Accept(0xc0, 0x29, 1, false, 2));
-	assert(toggle.Accept(0x19, 0x29, 0, true, 1));
+	ToggleFilter filter {};
+	constexpr ToggleKey otherKeyboard {0xc0, 0x29, 2};
+	assert(filter.Observe(kKanji, kDown, kAltDown) == "toggle.down");
+	assert(filter.Observe(otherKeyboard, kDown, kAltDown) == "toggle.down");
+	filter.RemoveDevice(kKanji.device);
+	assert(filter.Observe(kKanji, kUp, kAltUp).empty());
+	assert(filter.Observe(otherKeyboard, kUp, kAltUp) == "toggle.up");
+	assert(filter.Observe(kKanji, kDown, kAltDown) == "toggle.down");
 }
 
 int main() {
 	TestToggleCandidates();
 	TestDeviceRemoval();
-	TestOverlappingKeyboards();
-	TestAltAfterKeyDown();
+	TestMatchingRelease();
+	TestRejectedInput();
 	TestEvidenceJson();
 	TestDiscontinuity();
 	TestEvidence();
@@ -187,27 +219,6 @@ int main() {
 	assert(Model(L"VID_1234&PID_1Ａ23") == "unknown");
 	assert(Model(L"VID_1234&PID_") == "unknown");
 
-	// Unrelated keys, bare backquote, break-only packets and auto-repeat
-	// must never count as a toggle. Release may follow Alt release.
-	Toggle toggle {};
-	assert(!toggle.Accept(0x19, 0x29, 2, true, 1));
-	assert(!toggle.Accept(0xc0, 0x29, 4, true, 1));
-	assert(!toggle.Accept(0xc0, 0x1a, 0, true, 1));
-	assert(!toggle.Accept(0xf3, 0x1a, 0, true, 1));
-	assert(!toggle.Accept(0xf4, 0x1a, 0, true, 1));
-	assert(!toggle.Accept(0x19, 0x28, 0, true, 1));
-	assert(!toggle.Accept(0x41, 0x29, 0, true, 1));
-	assert(!toggle.Accept(0x41, 0x1e, 0, true, 1));
-	assert(!toggle.Accept(0xc0, 0x29, 0, false, 1));
-	assert(!toggle.Accept(0x19, 0x29, 1, true, 1));
-	assert(toggle.Accept(0x19, 0x29, 0, true, 1));
-	assert(!toggle.Accept(0x19, 0x29, 0, true, 1));
-	assert(!toggle.Accept(0x19, 0x29, 3, false, 1));
-	assert(!toggle.Accept(0x19, 0x1a, 1, false, 1));
-	assert(!toggle.Accept(0x19, 0x29, 1, false, 2));
-	assert(toggle.Accept(0x19, 0x29, 1, false, 1));
-	assert(toggle.Accept(0xc0, 0x29, 0, true, 2));
-	assert(toggle.Accept(0xc0, 0x29, 1, false, 2));
 	std::cout << "PASS: context window, repeated markers, reset and restricted "
 				 "toggles\n";
 }
