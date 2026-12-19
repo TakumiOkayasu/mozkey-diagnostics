@@ -19,6 +19,6 @@ case "$1" in
   *)
     test "$(cat "$1")" = 'fixture ETL'
     test "$(head -n 1 "$(dirname "$1")/etw-stop.txt" | tr -d '\r')" = 'control_status=0'
-    printf '%s\n' 'utc,event' '2026-12-05T12:00:00.000Z,fixture'
+    printf '%s\n' 'utc,pid,tid,source,event_id,event,details' '2026-12-05T12:00:00.000Z,99999,99999,mozkey,0,fixture,'
     ;;
 esac

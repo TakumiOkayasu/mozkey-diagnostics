@@ -35,7 +35,7 @@ function Invoke-TestCase([string] $Name, [scriptblock] $Test) {
   $patch = Join-Path $fixture 'Mozkey-v1.4.0-diagnostics.patch'
   [IO.File]::WriteAllText($patch, "diff --git a/src/input.cc b/src/input.cc`n--- a/src/input.cc`n+++ b/src/input.cc`n@@ -1 +1 @@`n-original`n+diagnostic`n")
   $calls = [Collections.Generic.List[object]]::new()
-  $state = @{ Revision = $expectedRevision; Fail = '' }
+  $state = @{ Revision = $expectedRevision; Fail = ''; Expected = 'diagnostic' }
   $originalLocation = (Get-Location).Path
   $originalEnvironment = @{}
   foreach ($variable in 'PYTHONUTF8', 'PYTHONIOENCODING', 'ANDROID_NDK_HOME') {
@@ -53,13 +53,26 @@ function Invoke-TestCase([string] $Name, [scriptblock] $Test) {
   }
   function python {
     $calls.Add([pscustomobject]@{ Command = 'python'; Arguments = @($args); Directory = (Get-Location).Path })
-    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "diagnostic`n") 'Dependencies ran before applying the patch.'
+    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "$($state.Expected)`n") 'Dependencies ran before applying the patch.'
     Assert-True ($env:PYTHONUTF8 -ceq '1' -and $env:PYTHONIOENCODING -ceq 'utf-8' -and [string]::IsNullOrEmpty($env:ANDROID_NDK_HOME)) 'The upstream Python/NDK environment was not set.'
-    $global:LASTEXITCODE = if ($state.Fail -eq 'dependencies') { 23 } else { 0 }
+    $global:LASTEXITCODE = if ($state.Fail -eq 'dependencies' -or $state.Fail -eq $args[0]) { 23 } else { 0 }
   }
+  function dotnet {
+    $calls.Add([pscustomobject]@{ Command = 'dotnet'; Arguments = @($args); Directory = (Get-Location).Path })
+    $global:LASTEXITCODE = if ($state.Fail -eq 'wix') { 2 } else { 0 }
+  }
+  function pwsh {
+    $calls.Add([pscustomobject]@{ Command = 'pwsh'; Arguments = @($args); Directory = (Get-Location).Path })
+    $global:LASTEXITCODE = if ($state.Fail -eq 'dictionary') { 3 } else { 0 }
+  }
+  $msi = Join-Path $checkout 'src/bazel-bin/win32/installer/Mozc64.msi'
   function bazelisk {
+    if ($args[0] -eq 'build' -and !$state.Fail) {
+      [void][IO.Directory]::CreateDirectory((Split-Path $msi))
+      [IO.File]::WriteAllText($msi, 'new')
+    }
     $calls.Add([pscustomobject]@{ Command = 'bazelisk'; Arguments = @($args); Directory = (Get-Location).Path })
-    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "diagnostic`n") 'Bazel received unpatched sources.'
+    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "$($state.Expected)`n") 'Bazel received unpatched sources.'
     $global:LASTEXITCODE = if ($state.Fail -eq 'bazel') { 17 } else { 0 }
   }
 
@@ -86,7 +99,7 @@ try {
   #>
   Invoke-TestCase 'the patched DLL and regression test share one Bazel invocation' {
     & $buildScript -MozkeyRoot $checkout
-    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "diagnostic`n") 'The patch was only checked, not applied.'
+    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "$($state.Expected)`n") 'The patch was only checked, not applied.'
     $dependencies = @($calls | Where-Object Command -eq 'python')
     Assert-True ($dependencies.Count -eq 1) 'Dependency preparation was skipped or repeated.'
     foreach ($argument in 'build_tools/update_deps.py', '--noqt', '--noninja', '--nowix', '--nondk') {
@@ -109,6 +122,66 @@ try {
     foreach ($call in @($dependencies[0], $builds[0])) {
       Assert-True ($call.Directory -ceq (Join-Path $checkout 'src')) 'The upstream Bazel configuration was not used.'
     }
+  }
+
+  # Local builds keep the interactive license prompt. Only an explicit package build can confirm it.
+  Invoke-TestCase 'CI may confirm Qt only for an explicitly requested installer' {
+    & $buildScript -MozkeyRoot $checkout -Installer -ConfirmQtLicense
+    $qt = @($calls | Where-Object { $_.Arguments[0] -eq 'build_tools/build_qt.py' })
+    Assert-True ($qt.Count -eq 1 -and '--confirm_license' -in $qt[0].Arguments) 'Missing Qt confirmation.'
+  }
+
+  Invoke-TestCase 'a license flag alone cannot start a build' {
+    Assert-Rejected { & $buildScript -MozkeyRoot $checkout -ConfirmQtLicense } '-Installer'
+    Assert-True ($calls.Count -eq 0) 'Mutated the checkout before validating options.'
+  }
+
+  # Compare on identical sources. Recovery must be applied after instrumentation.
+  Invoke-TestCase 'optional recovery overlay runs before the package build' {
+    $overlay = Join-Path $fixture 'Mozkey-545-focus.patch'
+    $change = [IO.File]::ReadAllText($patch).Replace('-original', '-diagnostic').Replace('+diagnostic', '+recovery')
+    [IO.File]::WriteAllText($overlay, $change)
+    $state.Expected = 'recovery'
+    & $buildScript -MozkeyRoot $checkout -Installer -FocusRecovery
+    Assert-True ([IO.File]::ReadAllText($inputFile).Trim() -ceq 'recovery') 'Missing input recovery.'
+  }
+  Invoke-TestCase 'missing recovery overlay stops before dependency preparation' {
+    Assert-Rejected { & $buildScript -MozkeyRoot $checkout -Installer -FocusRecovery } 'Mozkey-545-focus.patch'
+    Assert-True ('python' -notin $calls.Command) 'Built a mislabeled installer.'
+  }
+
+  # Package builds need the full dependency chain. The DLL-only shortcut omits WiX and Qt.
+  Invoke-TestCase 'the installer uses the upstream x64 package prerequisites in order' {
+    & $buildScript -MozkeyRoot $checkout -Installer
+    $steps = @($calls | Where-Object Command -ne 'git')
+    Assert-True (($steps.Command -join ',') -eq 'python,dotnet,pwsh,python,python,bazelisk') 'Unexpected packaging steps.'
+    Assert-True (($steps[0].Arguments -join ' ') -eq 'build_tools/update_deps.py') 'Skipped installer dependencies.'
+    Assert-True (($steps[1].Arguments -join ' ') -eq 'tool run wix --version') 'Missing WiX.'
+    Assert-True ($steps[2].Directory -eq $checkout -and $steps[2].Arguments[-1] -eq 'tools/dictionary/prepare_daily_dictionary.ps1') 'Wrong dictionary location.'
+    Assert-True ($steps[3].Directory -eq $checkout -and ($steps[3].Arguments -join ' ') -eq 'tools/zenz_runtime/runtime_lock.py check') 'Runtime lock was not checked.'
+    Assert-True (($steps[4].Arguments -join ' ') -eq 'build_tools/build_qt.py --release --target_arch=x64') 'Wrong Qt build.'
+    Assert-True ($steps[5].Directory -eq (Join-Path $checkout 'src') -and
+      ($steps[5].Arguments -join ' ') -eq 'build package --config=oss_windows --config=release_build --platforms=//:windows-x86_64') 'Wrong package configuration.'
+    Assert-True (Test-Path -LiteralPath $msi) 'Missing installer.'
+  }
+
+  foreach ($mode in 'dependencies','wix','dictionary','tools/zenz_runtime/runtime_lock.py','build_tools/build_qt.py','bazel','missing') {
+    Invoke-TestCase "the installer stops on $mode failure" {
+      $state.Fail = $mode
+      $reason = if ($mode -eq 'missing') { 'Mozc64.msi' } else { 'failed (exit' }
+      Assert-Rejected { & $buildScript -MozkeyRoot $checkout -Installer } $reason
+      if ($mode -notin 'bazel','missing') {
+        Assert-True ('bazelisk' -notin $calls.Command) 'Packaging continued after failure.'
+      }
+    }
+  }
+
+  Invoke-TestCase 'an ignored stale installer prevents patching' {
+    Add-Content -LiteralPath (Join-Path $checkout '.git/info/exclude') -Value 'bazel-bin/'
+    [void][IO.Directory]::CreateDirectory((Split-Path $msi))
+    [IO.File]::WriteAllText($msi, 'old')
+    Assert-Rejected { & $buildScript -MozkeyRoot $checkout -Installer } 'Mozc64.msi'
+    Assert-True ([IO.File]::ReadAllText($msi) -eq 'old' -and $calls.Count -eq 2) 'Stale package was overwritten.'
   }
 
   <#

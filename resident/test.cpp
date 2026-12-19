@@ -9,6 +9,19 @@ using namespace resident;
 // A different app can emit diagnostic events while the target only sees
 // Raw Input. Evidence must never cross a marker, thread switch or lock.
 void TestEvidence() {
+	std::vector<std::string> shared {
+		"t,11,20,resident,,state,hkl=0x04110411 focus=true ",
+		"t,11,20,resident,,toggle.down,private",
+		"t,10,20,resident,,state,focus=true",
+		"t,10,21,mozkey,0,tip.keyboard.down,key=25",
+		"t,10,20,mozkey,0,tip.keyboard.down,key=25",
+		"t,10,20,resident,,marker,result=stuck",
+	};
+	LimitToMarkedTargets(shared);
+	assert(shared.size() == 4);
+	assert(shared[0] == "t,0,0,resident,,state,focus=false");
+	assert(CollectEvidence(shared)[0].keyboard == LineNumbers {4});
+
 	const auto results = CollectEvidence(
 		{
 			"t,10,20,resident,,state,hkl=0x04090409 focus=true ",

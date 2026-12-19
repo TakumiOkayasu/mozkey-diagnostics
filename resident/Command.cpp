@@ -84,12 +84,19 @@ int wmain(int argc, wchar_t **argv) {
 	const std::wstring_view command {argv[1]};
 	if (argc == 2 && (command == L"--help" || command == L"-h")) {
 		std::puts(
+			"MozkeyDiagnostics.exe -Action Compare -FailureZip FILE -RecoveryZip FILE\n"
 			"MozkeyDiagnostics.exe                 Tray monitor (administrator)\n"
 			"MozkeyDiagnostics.exe -ProtectZip PATH   Encrypt a saved diagnostics.zip\n"
 			"Add -Encrypt to a manual capture to prompt for a ZIP password on save.\n"
 			"MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly\n"
 			"MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US\n"
 			"Actions: Diagnose, Watch, WatchImeX, Guided, Snapshot, Record, Mark, Status, Stop\n"
+			"Recording: -Minutes 1..240 -SnapshotsOnly | -RequireEtw -KeepFiles\n"
+			"Diagnose: -Symptom A|X -TargetProcess NAME -NoLock -TipSnapshot\n"
+			"          -Keyboard External|Internal|Unknown -HardwareLayout US|JIS|Unknown\n"
+			"Record: -FocusSafe (add -RequireEtw for -TipSnapshot)\n"
+			"Mark/Snapshot: -Step LABEL -Result Works|Fails|MenuOpens|NoMenu|Observed\n"
+			"               -ObservedAt ISO8601 -DelaySeconds 0..30 (Diagnose: 1..30)\n"
 			"Manual diagnostics require PowerShell 7.5+ (x64)."
 		);
 		return 0;

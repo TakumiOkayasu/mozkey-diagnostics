@@ -1,0 +1,66 @@
+name: Diagnostic MSI
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/diagnostic-msi.yml
+      - .github/scripts/Stage-DiagnosticInstaller.ps1
+      - Build-DiagnosticTip.ps1
+      - Mozkey-v1.4.0-diagnostics.patch
+      - Mozkey-545-focus.patch
+  workflow_dispatch:
+    inputs:
+      focus_recovery:
+        description: 'Include the focus recovery changes from Mozkey PR 545'
+        type: boolean
+        default: false
+      confirm_qt_license:
+        description: 'Accept the Qt OSS license for this diagnostic build'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-msi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.confirm_qt_license) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == github.repository_owner)
+    runs-on: windows-2025
+    env:
+      FOCUS_RECOVERY: ${{ github.event_name == 'pull_request' || inputs.focus_recovery }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check package prerequisites and failure handling
+        run: pwsh -NoProfile -File ./tests/Test-DiagnosticTipBuild.ps1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: koyasi777/mozkey
+          ref: 1e1e7e4d25a30110789b045b2261482610417873 # v1.4.0
+          path: m
+          persist-credentials: false
+      - name: Build the pinned x64 diagnostic MSI with the Qt OSS license
+        run: ./Build-DiagnosticTip.ps1 -MozkeyRoot ./m -Installer -ConfirmQtLicense -FocusRecovery:($env:FOCUS_RECOVERY -eq 'true')
+      - name: Check the packaged TIP and stage only the MSI and checksum
+        run: |
+          ./.github/scripts/Stage-DiagnosticInstaller.ps1 `
+            -FocusRecovery:($env:FOCUS_RECOVERY -eq 'true') -Installer ./m/src/bazel-bin/win32/installer/Mozc64.msi -Destination "$env:RUNNER_TEMP/diagnostic-msi"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Mozkey-diagnostic-v1.4.0${{ env.FOCUS_RECOVERY == 'true' && '-545' || '' }}-x64
+          path: ${{ runner.temp }}/diagnostic-msi/
+          if-no-files-found: error
+          retention-days: 7
