@@ -1188,6 +1188,25 @@ try {
     Assert-True ($json -match '"OperationJst"\s*:\s*"2026-12-02T13:44:30\.0000000\+09:00"') 'The operation time was not written in JST.'
     Assert-True ($null -eq $record.SnapshotUtc -and $record.SnapshotStatus -eq 'Unavailable') 'Sampling failure is not distinguishable.'
   }
+  # A standalone export must not change the current recording or collect adjacent files.
+  Invoke-TestCase 'Snapshot publishes one JSON file and respects KeepFiles' {
+    function Get-ForegroundSnapshot { return [ordered]@{ FocusPresent = $true } }
+    [IO.File]::WriteAllText($currentFile, 'active')
+    $zip = & $invokeCollector -Action Snapshot -Step sample -DelaySeconds 0
+    Assert-True ((Split-Path $zip -Leaf) -eq 'diagnostics.zip') 'No standalone ZIP.'
+    Assert-True (@(Get-ChildItem (Split-Path $zip) -File).Count -eq 1) 'Loose snapshot remained.'
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+      Assert-True ($archive.Entries.Count -eq 1 -and $archive.Entries[0].Name -like 'snapshot-*-sample-*.json') 'Wrong archive contents.'
+      $reader = [IO.StreamReader]::new($archive.Entries[0].Open())
+      try { $mark = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+      Assert-True ($mark.FocusPresent -and $mark.Step -eq 'sample') 'Lost snapshot fields.'
+    } finally { $archive.Dispose() }
+    $raw = & $invokeCollector -Action Snapshot -KeepFiles -DelaySeconds 0
+    Assert-True ((Split-Path $raw -Leaf) -like 'snapshot-*.json' -and (Test-Path $raw)) 'KeepFiles ignored.'
+    Assert-True ([IO.File]::ReadAllText($currentFile) -eq 'active' -and !$fakeControllerCalls.Count) 'Changed session state.'
+  }
+
   Invoke-TestCase 'successful snapshot augments the saved marker' {
     function Get-ForegroundSnapshot {
       return [ordered]@{ SnapshotUtc = '2026-12-02T04:45:00.0000000+00:00'; FocusPresent = $true }
