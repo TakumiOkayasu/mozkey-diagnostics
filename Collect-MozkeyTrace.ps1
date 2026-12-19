@@ -608,6 +608,18 @@ function Compress-Capture($Path) {
         if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
       }
     } finally { $check.Dispose() }
+    # Publish only after the raw trace has a separate, non-overwriting destination.
+    $raw = Join-Path $Path 'events.etl'
+    if (Test-Path -LiteralPath $raw) {
+      $private = Join-Path $captureRoot 'private'
+      $destination = Join-Path $private (Split-Path $Path -Leaf)
+      [void][IO.Directory]::CreateDirectory($private)
+      if ((Get-Item -LiteralPath $private -Force).LinkType -or (Get-Item -LiteralPath $raw -Force).LinkType) {
+        throw 'Refusing a linked trace or private directory.'
+      }
+      $null = New-Item -Path $destination -ItemType Directory -ErrorAction Stop
+      [IO.File]::Move($raw, (Join-Path $destination 'events.etl'))
+    }
     [IO.File]::Move($temp, $zip)
     Write-TextFileAtomically $currentFile ('done:' + (Split-Path -Leaf $Path))
     # Keep the completion marker until the manifest has been removed.

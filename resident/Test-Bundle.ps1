@@ -3,11 +3,19 @@ $root = Join-Path $env:LOCALAPPDATA 'MozkeyDiagnostics'
 $before = @(Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
 $process = Start-Process -FilePath ./MozkeyDiagnostics.exe -ArgumentList '--self-test' -Wait -PassThru
 if ($process.ExitCode) { throw "ETW rotation failed ($($process.ExitCode))." }
-$created = @(Get-ChildItem $root -Directory | Where-Object { $_.FullName -notin $before })
+$created = @(Get-ChildItem $root -Directory | Where-Object { $_.Name -ne 'private' -and $_.FullName -notin $before })
 if ($created.Count -ne 2) { throw 'Expected a failure and a recovery capture.' }
 $results = foreach ($dir in $created) {
   $path = $dir.FullName
-  if (!(Test-Path "$path/events.etl") -or @(Get-ChildItem $path -File).Count -ne 2) { throw 'Incomplete bundle.' }
+  $private = Join-Path $root 'private' $dir.Name
+  if (@(Get-ChildItem -LiteralPath $private -File).Count -ne 1) { throw 'Incomplete private trace cleanup.' }
+  if (!(Test-Path "$private/events.etl") -or @(Get-ChildItem $path -File).Count -ne 1) { throw 'Incomplete bundle.' }
+  $archive = [IO.Compression.ZipFile]::OpenRead("$path/diagnostics.zip")
+  try {
+    if ((($archive.Entries.FullName | Sort-Object) -join ',') -cne 'report.json,timeline.csv') {
+      throw 'Unexpected files in the shareable archive.'
+    }
+  } finally { $archive.Dispose() }
   Expand-Archive -LiteralPath "$path/diagnostics.zip" -DestinationPath "$path/check"
   $report = Get-Content "$path/check/report.json" -Raw | ConvertFrom-Json
   $rows = @(Import-Csv "$path/check/timeline.csv")
@@ -104,6 +112,9 @@ try {
   }
   if ($record.ExitCode) { throw 'Recording returned an error.' }
   $zip = Get-Item './captures/capture-*/diagnostics.zip' -ErrorAction Stop
+  if ((Test-Path "$($zip.DirectoryName)/events.etl") -or !(Test-Path "./captures/private/$($zip.Directory.Name)/events.etl")) {
+    throw 'Standalone raw trace was not separated.'
+  }
   $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
   try {
     if (!$archive.GetEntry('events.csv') -or !$archive.GetEntry('etw-stop.txt') -or $archive.GetEntry('events.etl')) {
