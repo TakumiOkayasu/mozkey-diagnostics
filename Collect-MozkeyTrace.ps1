@@ -896,16 +896,20 @@ function Complete-Capture($Capture) {
     }
   }
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
-  if ($Capture.Manifest -and $Capture.Manifest.PSObject.Properties['Bundle'] -and $Capture.Manifest.Bundle) {
-    if ($Capture.Manifest.PSObject.Properties['Encrypt'] -and $Capture.Manifest.Encrypt) {
-      Compress-Capture $Capture.Path -Encrypt
-      return
-    }
-    try { Compress-Capture $Capture.Path }
-    catch {
-      Write-Warning '記録は停止しましたが、ZIP の保存または後片付けに失敗しました。記録先と private を確認してください。' -WarningAction Continue
-      throw
-    }
+  Save-CaptureBundle $Capture
+}
+
+function Test-BundleRequested($Manifest) {
+  return $Manifest -and $Manifest.PSObject.Properties['Bundle'] -and $Manifest.Bundle
+}
+
+function Save-CaptureBundle($Capture) {
+  if (!(Test-BundleRequested $Capture.Manifest)) { return }
+  $encrypt = $Capture.Manifest.PSObject.Properties['Encrypt'] -and $Capture.Manifest.Encrypt
+  try { Compress-Capture $Capture.Path -Encrypt:$encrypt }
+  catch {
+    Write-Warning '記録は停止しました。ZIP がない場合は次の記録を始める前に -Action Stop で再保存してください。ZIP がある場合は記録先と private を確認してください。' -WarningAction Continue
+    throw
   }
 }
 
@@ -1555,6 +1559,9 @@ switch ($Action) {
         } else {
           Complete-Capture $capture
         }
+      } elseif ($lock -and ![IO.File]::Exists((Join-Path $capture.Path 'diagnostics.zip'))) {
+        # ETW has stopped. Never run the controller or decoder twice.
+        Save-CaptureBundle $capture
       }
     } finally {
       if ($null -ne $lock) { $lock.Dispose() }
@@ -1565,7 +1572,11 @@ switch ($Action) {
     $capture = Get-CurrentCapture
     if (-not $capture) { Write-Output '記録はまだ始まっていません。'; break }
     if (Test-CaptureComplete $capture) {
-      Write-Information '記録は終了しています。'
+      if ((Test-BundleRequested $capture.Manifest) -and ![IO.File]::Exists((Join-Path $capture.Path 'diagnostics.zip'))) {
+        Write-Information '記録は停止しました。ZIP の保存中か、保存に失敗しています。失敗した場合は -Action Stop で再保存してください。'
+      } else {
+        Write-Information '記録は終了しています。'
+      }
     } else {
       Write-Information '記録の終了を確認できません。中断した場合は -Action Stop を実行してください。'
     }

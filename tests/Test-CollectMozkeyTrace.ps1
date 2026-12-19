@@ -999,17 +999,45 @@ try {
 
   # ETW has already stopped. A packaging error must reach the EXE without stopping it again.
   Invoke-TestCase 'failed ZIP export reports failure and preserves stopped state' {
-    function Compress-Capture($Path) { throw [IO.IOException]::new('Disk full', 0x80070070) }
     $errorRecord = $null
     $output = [Collections.Generic.List[string]]::new()
-    try { & $invokeCollector -Action Record -Minutes 1 6>&1 3>$null | ForEach-Object { $output.Add("$_") } }
+    try {
+      & {
+        function Compress-Capture($Path) { throw [IO.IOException]::new('Disk full', 0x80070070) }
+        & $invokeCollector -Action Record -Minutes 1 6>&1 3>$null | ForEach-Object { $output.Add("$_") }
+      }
+    }
     catch { $errorRecord = $_ }
     Assert-True ($errorRecord -and $errorRecord.Exception.GetBaseException().HResult -eq 0x80070070) 'Swallowed the export error.'
     $capture = Get-CurrentCapture
     Assert-True ((Test-CaptureComplete $capture) -and (Test-Path (Join-Path $capture.Path 'events.etl'))) 'Lost the stopped trace.'
     Assert-True (!$output.Contains($capture.Path)) 'Advertised an incomplete bundle.'
     [void](& $invokeCollector -Action Stop)
-    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Stopped ETW twice.'
+    $zip = Join-Path $capture.Path 'diagnostics.zip'
+    Assert-True (Test-Path -LiteralPath $zip) 'Stopped capture could not be saved again.'
+    $digest = (Get-FileHash $zip).Hash
+    [void](& $invokeCollector -Action Stop)
+    Assert-True ((Get-FileHash $zip).Hash -eq $digest) 'Replaced a completed archive.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop' -and $exported.Count -eq 1) 'Repeated ETW stop or decode.'
+  }
+
+  # A retry must follow the original encryption choice even in a new process.
+  Invoke-TestCase 'only the lock owner retries an unfinished encrypted bundle' {
+    $attempts = [Collections.Generic.List[bool]]::new()
+    function Compress-Capture($Path, [switch] $Encrypt) {
+      $attempts.Add($Encrypt.IsPresent)
+      throw 'password mismatch'
+    }
+    try { & $invokeCollector -Action Record -SnapshotsOnly -Minutes 1 -Encrypt 3>$null }
+    catch { Assert-True ("$_" -match 'password mismatch') 'Unexpected failure during recording.' }
+    $lockHandle = Get-CaptureLock
+    try { [void](& $invokeCollector -Action Stop) } finally { $lockHandle.Dispose() }
+    Assert-True ($attempts.Count -eq 1) 'Raced the original writer.'
+    $status = & $invokeCollector -Action Status 6>&1
+    Assert-True ("$status" -match 'ZIP.*-Action Stop') 'No recovery instruction.'
+    $failure = $null
+    try { & $invokeCollector -Action Stop 3>$null } catch { $failure = $_ }
+    Assert-True ("$failure" -match 'password mismatch' -and ($attempts -join ',') -eq 'True,True') 'Lost encryption or hid the retry failure.'
   }
 
   Invoke-TestCase 'bundle publication failure keeps raw files and the existing destination' {
