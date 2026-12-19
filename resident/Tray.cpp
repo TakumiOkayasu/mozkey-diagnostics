@@ -154,8 +154,6 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 		lines.push_back(row.second);
 	}
 	const auto start = lines.front().substr(0, kTimestampLength);
-	unsigned tsf {};
-	unsigned tip {};
 	unsigned rejected {};
 	const auto staging = PrivateDirectory(captureDir);
 	const auto summary = ReadTrace(
@@ -166,7 +164,6 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 			if (!line) {
 				++rejected;
 			} else if (line->compare(0, kTimestampLength, start) >= 0) {
-				(event.provider == Provider::kMozkey ? tip : tsf)++;
 				lines.push_back(std::move(*line));
 			}
 		}
@@ -175,6 +172,7 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	std::ranges::stable_sort(lines, {}, [](const std::string &line) {
 		return std::string_view(line).substr(0, kTimestampLength);
 	});
+	const auto [tip, tsf] = resident::LimitToMarkedTargets(lines);
 	std::ofstream timeline(staging / "timeline.csv");
 	timeline << "utc,pid,tid,source,event_id,event,details\n";
 	for (const auto &line : lines) {

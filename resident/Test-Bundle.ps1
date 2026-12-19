@@ -37,7 +37,7 @@ $results = foreach ($dir in $created) {
     throw 'Expected exactly one press and matching release despite auto-repeat.'
   }
   if ($stuck) {
-    if (!$report.tipObserved -or $evidence.keyboard.Count -or $evidence.openChange.Count) {
+    if ($report.tipObserved -or ($rows.source -contains 'mozkey') -or $evidence.keyboard.Count -or $evidence.openChange.Count) {
       throw 'A background TIP event was attributed to the foreground application.'
     }
   } else {

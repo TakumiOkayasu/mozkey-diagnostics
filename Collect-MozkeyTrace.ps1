@@ -152,6 +152,61 @@ function Get-CurrentCapture {
   return [pscustomobject]@{ Path = $path; Manifest = [pscustomobject]$manifest }
 }
 
+# Only stable observations authorize ETW rows in a shared archive.
+function Get-SharedFiles($Files, $Stage) {
+  $targets = @{}
+  foreach ($file in $Files) {
+    if ($file.Name -eq 'win32.csv') {
+      $first = Import-Csv -LiteralPath $file.FullName | Select-Object -First 1
+      if ($first -and $first.event -eq 'baseline' -and $first.details -match '(^| )stable=True( |$)' -and $first.pid -match '^[1-9]\d*$' -and $first.tid -match '^[1-9]\d*$') {
+        $targets["$($first.pid),$($first.tid)"] = $true
+      }
+    }
+    if ($file.Extension -ne '.json') { continue }
+    $data = [IO.File]::ReadAllText($file.FullName)
+    $mark = $data | ConvertFrom-Json -AsHashtable
+    if ($file.Name -like 'marks-*' -and $mark['ForegroundStableDuringRead'] -is [bool] -and $mark['ForegroundStableDuringRead'] -and
+        $mark['ForegroundProcessId'] -match '^[1-9]\d*$' -and $mark['FocusThreadId'] -match '^[1-9]\d*$') {
+      $targets["$($mark['ForegroundProcessId']),$($mark['FocusThreadId'])"] = $true
+    }
+    # Preserve offsets and timestamp precision even on older PowerShell versions.
+    $document = [Text.Json.JsonDocument]::Parse($data)
+    try {
+      $fields = foreach ($property in $document.RootElement.EnumerateObject()) {
+        if ($property.Name -notin 'ForegroundApplication','InputServices','PowerEvents','PowerLogStatus','WindowsSessionId','TargetProcess') {
+          $property.ToString()
+        }
+      }
+      [IO.File]::WriteAllText((Join-Path $Stage $file.Name), ('{' + ($fields -join ',') + '}'), $utf8)
+    } finally { $document.Dispose() }
+  }
+  foreach ($file in $Files) {
+    $out = Join-Path $Stage $file.Name
+    if ($file.Extension -eq '.csv') {
+      # Both writers produce a fixed first four columns, with optional CSV quotes.
+      $reader = [IO.File]::OpenText($file.FullName)
+      try {
+        $header = $reader.ReadLine()
+        if (!$header -or !$header.Replace('"','').StartsWith('utc,pid,tid,source,')) { throw 'Unexpected CSV columns.' }
+        $writer = [IO.StreamWriter]::new($out, $false, $utf8)
+        try {
+          $writer.WriteLine($header)
+          while ($null -ne ($row = $reader.ReadLine())) {
+            $parts = $row.Split(',', 5)
+            if ($parts.Length -ne 5) { throw 'Incomplete diagnostic row.' }
+            $key = $parts[1].Trim('"') + ',' + $parts[2].Trim('"')
+            if ($targets.ContainsKey($key)) { $writer.WriteLine($row) }
+            elseif ($parts[3].Trim('"') -eq 'win32') {
+              $writer.WriteLine("$($parts[0]),,,win32,$($parts[4])")
+            }
+          }
+        } finally { $writer.Dispose() }
+      } finally { $reader.Dispose() }
+    }
+    if ([IO.File]::Exists($out)) { Get-Item -LiteralPath $out } else { $file }
+  }
+}
+
 function Get-ActiveTime {
   [uint64] $ticks = 0
   if (-not [Mozkey472Snapshot]::QueryUnbiasedInterruptTime([ref] $ticks)) {
@@ -683,6 +738,14 @@ function Compress-Capture($Path, [string] $Snapshot) {
     })
   }
   $zip = Join-Path $Path 'diagnostics.zip'
+  $originals = $files
+  $stage = New-Item -ItemType Directory -Path (Join-Path $Path ([IO.Path]::GetRandomFileName()))
+  try {
+    $files = @(Get-SharedFiles $originals $stage.FullName)
+  } catch {
+    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
+    throw
+  }
   $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
   try {
     $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
@@ -722,8 +785,11 @@ function Compress-Capture($Path, [string] $Snapshot) {
     [IO.File]::Move($temp, $zip)
     Write-TextFileAtomically $currentFile ('done:' + (Split-Path -Leaf $Path))
     # Keep the completion marker until the manifest has been removed.
-    foreach ($file in $files | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
-  } finally { [IO.File]::Delete($temp) }
+    foreach ($file in $originals | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
+  } finally {
+    [IO.File]::Delete($temp)
+    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
+  }
 }
 
 function Complete-Capture($Capture) {
