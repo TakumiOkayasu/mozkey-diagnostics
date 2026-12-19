@@ -88,6 +88,26 @@ IME の表示は自動で記録できないため、保存が終わったら、�
 
 このパッチを使った診断版 Mozkey では、管理者の PowerShell で `-Symptom A -TipSnapshot` を指定すると、Mozkey が受け取ったキー通知の種類も終了時に表示します。公式版と付属の隔離テスト用 DLL はこの機能に対応していません。
 
+## 共有用 ZIP にパスワードを設定する
+
+単一 EXE の手動診断には `-Encrypt` を追加できます。記録終了時に 12 文字以上のパスワードを 2 回入力します。引数には書きません。
+
+```powershell
+.\MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly -Encrypt
+```
+
+AES-256 対応の ZIP として `diagnostics.zip` に保存します。ファイル名は暗号化されません。
+`-KeepFiles` とは併用できません。失敗時は平文 ZIP へ切り替えません。作業中のログは平文で端末に残る場合があります。
+
+常駐で保存した ZIP は次のコマンドで丸ごと暗号化できます。元の ZIP は残ります。共有するのは `diagnostics.encrypted.zip` だけです。
+
+```powershell
+.\MozkeyDiagnostics.exe -ProtectZip .\diagnostics.zip
+```
+
+パスワードはファイルと別の経路で渡してください。展開には AES 対応の ZIP ソフトを使います。
+書き出しには EXE に同梱した [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2) を使います。ビルド時に NuGet から取得し、固定した SHA-256 と照合します。
+
 ## 症状が出るまで待つ
 
 発生のタイミングが分からない場合は、展開先の PowerShell で次を実行します。

@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
+& "$PSScriptRoot/../tests/Test-EncryptedArchive.ps1"
 $root = Join-Path $env:LOCALAPPDATA 'MozkeyDiagnostics'
 $before = @(Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
 $process = Start-Process -FilePath ./MozkeyDiagnostics.exe -ArgumentList '--self-test' -Wait -PassThru

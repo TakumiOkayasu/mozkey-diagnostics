@@ -85,6 +85,8 @@ int wmain(int argc, wchar_t **argv) {
 	if (argc == 2 && (command == L"--help" || command == L"-h")) {
 		std::puts(
 			"MozkeyDiagnostics.exe                 Tray monitor (administrator)\n"
+			"MozkeyDiagnostics.exe -ProtectZip PATH   Encrypt a saved diagnostics.zip\n"
+			"Add -Encrypt to a manual capture to prompt for a ZIP password on save.\n"
 			"MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly\n"
 			"MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US\n"
 			"Actions: Diagnose, Watch, WatchImeX, Guided, Snapshot, Record, Mark, Status, Stop\n"

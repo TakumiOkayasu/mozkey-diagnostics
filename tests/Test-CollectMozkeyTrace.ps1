@@ -1189,6 +1189,23 @@ try {
     Assert-True ($null -eq $record.SnapshotUtc -and $record.SnapshotStatus -eq 'Unavailable') 'Sampling failure is not distinguishable.'
   }
   # A standalone export must not change the current recording or collect adjacent files.
+  Invoke-TestCase 'encryption rejects incompatible options before starting collection' {
+    foreach ($options in @(@{ Action = 'Record'; KeepFiles = $true }, @{ Action = 'Mark' }, @{ Action = 'Status' })) {
+      $caught = $null
+      try { & $invokeCollector @options -Encrypt } catch { $caught = $_ }
+      Assert-True ($caught -and "$caught" -match '\-Encrypt' -and !$fakeControllerCalls.Count) 'Invalid encryption options reached the collector.'
+    }
+  }
+
+  Invoke-TestCase 'an unavailable encryption provider cannot leave a plaintext ZIP' {
+    $package = @{ ArchiveLibrary = 'invalid' }
+    function Get-ArchivePassword { throw 'cancelled' }
+    $caught = $null
+    try { & $invokeCollector -Action Record -SnapshotsOnly -Minutes 1 -Encrypt 3>$null } catch { $caught = $_ }
+    Assert-True ($caught -and !(Get-ChildItem $captureRoot -Recurse -Filter '*.zip')) 'Published plaintext after failure.'
+    Assert-True ((Get-CurrentCapture).Manifest.Encrypt) 'Interrupted recording lost its encryption policy.'
+  }
+
   Invoke-TestCase 'Snapshot publishes one JSON file and respects KeepFiles' {
     function Get-ForegroundSnapshot { return [ordered]@{ FocusPresent = $true } }
     [IO.File]::WriteAllText($currentFile, 'active')
