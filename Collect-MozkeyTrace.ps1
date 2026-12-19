@@ -1008,6 +1008,26 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
   }
 }
 
+# Report only completed comparisons. Read back the same timestamps as win32.csv.
+function Write-LayoutSummary($Rows) {
+  if (!$Rows.Count -or 'after' -notin $Rows.event) { return }
+  $start = $null
+  $previous = $null
+  foreach ($row in $Rows) {
+    if ($row.event -notin 'before','change','after') { continue }
+    $layout = if ($row.details -match '(?:^| )layout=(0x[0-9A-F]{8})(?: |$)') { $Matches[1] } else { '不明' }
+    if ($row.event -eq 'before') {
+      $start = [DateTimeOffset]::Parse($row.utc)
+    } elseif ($row.event -eq 'after') {
+      Write-Information "観測終了時の HKL  $layout"
+    } elseif ($start -and $layout -ne $previous) {
+      $elapsed = [DateTimeOffset]::Parse($row.utc) - $start
+      Write-Information "操作前の観測から $($elapsed.TotalMilliseconds) ms 後の HKL  $layout"
+    }
+    $previous = $layout
+  }
+}
+
 function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Delay, [switch] $NoLock, [switch] $TipSnapshot) {
   if ($Symptom -eq 'A') { Initialize-ToggleListener }
   $prompt = "$Delay 秒以内に対象アプリの空の入力欄にカーソルを置いてください。"
@@ -1038,7 +1058,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       Write-Warning "最初と同じ入力先を確認できません ($reason)。比較を中止します。"
       return
     }
-    Write-Information "入力先のレイアウト (HKL) $($target.KeyboardLayout) → $($before.KeyboardLayout)"
+    Write-Information "比較開始時 → 操作前の HKL $($target.KeyboardLayout) → $($before.KeyboardLayout)"
     $token = if ($TipSnapshot -and $Symptom -eq 'A') { Get-Random -Minimum 1 -Maximum ([int]::MaxValue) } else { 0 }
     if (-not (Save-InputBoundary $rows 'before' $before -TipSnapshot:$TipSnapshot -Token $token)) { return }
     if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
@@ -1052,6 +1072,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       return
     }
     [void](Save-InputBoundary $rows 'after' $after -TipSnapshot:$TipSnapshot -Token $token)
+    Write-LayoutSummary $rows
   } finally {
     if ($rows.Count) { $rows | Export-Csv -LiteralPath (Join-Path $Capture.Path 'win32.csv') -Encoding utf8 }
     $sources = @($rows | Where-Object event -Like 'toggle.*' | ForEach-Object {

@@ -457,6 +457,23 @@ try {
     Assert-True ((Export-InputTimeline $captureRoot -ObserveKeys 6>&1) -match '判定不能') 'Trusted a failed reply.'
   }
 
+  # A delayed HKL switch and a menu-only sample must not look like two switches.
+  Invoke-TestCase 'layout summary follows the first stable sample through the last change' {
+    $rows = [Collections.Generic.List[object]]::new()
+    $state = New-InputState
+    $start = [DateTime]::Parse('2026-12-18T08:06:40.269Z').ToUniversalTime()
+    Add-InputSample $rows 'before' $state -Time $start
+    $state.KeyboardLayout = '0x04110411'
+    Add-InputSample $rows 'change' $state -Time $start.AddMilliseconds(33)
+    Add-InputSample $rows 'change' $state -Time $start.AddMilliseconds(70)
+    Add-InputSample $rows 'after' $state -Time $start.AddSeconds(10)
+    $summary = @(Write-LayoutSummary $rows 6>&1)
+    Assert-True ($summary.Count -eq 2 -and $summary[0] -match '33 ms.*0x04110411' -and
+      $summary[1] -match '終了時.*0x04110411') 'Lost the delayed switch or reported a non-layout change.'
+    $rows[-1].event = 'target.unavailable'
+    Assert-True (@(Write-LayoutSummary $rows 6>&1).Count -eq 0) 'Compared a different target.'
+  }
+
   # Only sleep advances virtual time. The menu opens and closes during the
   # observation, so neither boundary alone can satisfy the change assertions.
   foreach ($choice in '1', '2') {
@@ -499,6 +516,7 @@ try {
       Assert-True (($rows.event -join ',') -eq 'baseline,unlock,before,change,change,after') 'Missing or spurious menu transition.'
       Assert-True ($rows[0].details -match 'layout=0x04090409' -and $rows[1].details -match 'layout=0x04110411') 'Mixed up the lock boundaries.'
       Assert-True ($rows[3].details -match 'menu=True' -and $rows[4].details -match 'menu=False') 'Wrong menu state or order.'
+      Assert-True ($messages -match '終了時.*0x04110411') 'The console omitted the final HKL.'
       if ($choice -eq '1') {
         Assert-True ($clock.Closed -and $messages -match '左 Alt') 'Missing toggle instruction or cleanup.'
         Assert-True ($messages -notmatch '検出できませんでした') 'An empty input queue is not a failed operation.'
