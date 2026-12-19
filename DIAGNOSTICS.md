@@ -464,6 +464,13 @@ git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../m
 
 ## ETW ログを照合する
 
+### 応答した診断版を見分ける
+
+`-TipSnapshot` で記録した `timeline.csv` のうち、同じ PID・TID で操作前後それぞれの問い合わせ中に出た
+`tip.diagnostic.build` を確認します。`version=10400` は v1.4.0 ベース、`recovery=0` は従来版、
+`recovery=1` は #545 のコンテキスト復元処理を含む版です。識別時に入力コンテキストを作り直す処理は呼びません。
+行がない場合や前後で値が異なる場合は版を確定できません。識別にはこのイベントに対応したデコーダーが必要です。
+
 ### 時刻を合わせる
 
 `events.csv` の `jst` 列と、`marks-*.json` または `snapshot-*.json` の以下の時刻を照合します。
