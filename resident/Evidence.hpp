@@ -48,7 +48,7 @@ inline SharedCounts LimitToMarkedTargets(std::vector<std::string> &lines) {
 		const auto pid = NextField(row);
 		const auto tid = NextField(row);
 		if (NextField(row) == "resident" && NextField(row).empty() && NextField(row) == "marker" &&
-			!pid.empty() && !tid.empty() && pid != "0" && tid != "0") {
+			row.contains("focus=true") && !pid.empty() && !tid.empty() && pid != "0" && tid != "0") {
 			marked.emplace(pid, tid);
 		}
 	}
@@ -63,10 +63,15 @@ inline SharedCounts LimitToMarkedTargets(std::vector<std::string> &lines) {
 		const auto event = NextField(row);
 		if (source == "resident") {
 			const bool boundary = event == "lock" || event == "unlock";
-			const bool known = marked.contains(target);
-			active = !boundary && known && !row.contains("focus=false") ? target : Target {};
-			if (!known && event != "marker") {
-				if (event.starts_with("toggle.")) {
+			const bool share = !boundary && row.contains("focus=true") && marked.contains(target);
+			active = share ? target : Target {};
+			if (!share) {
+				if (event == "marker") {
+					// Keep the reported symptom without attributing it to a window.
+					const auto offset = row.rfind("result=");
+					const auto result = offset == row.npos ? "result=unknown" : row.substr(offset);
+					line = std::format("{},0,0,resident,,marker,focus=false {}", utc, result);
+				} else if (event.starts_with("toggle.")) {
 					line.clear();
 				} else {
 					line = std::format("{},0,0,resident,,{},focus=false", utc, boundary ? event : "state");
