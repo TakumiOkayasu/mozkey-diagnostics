@@ -99,8 +99,11 @@ function Write-TextFileAtomically($Path, $Content) {
       }
     }
   } catch {
+    $hr = $_.Exception.GetBaseException().HResult
+    $file = [IO.Path]::GetFileName($Path)
+    Write-Warning ('保存に失敗しました。対象 {0} / HRESULT 0x{1:X8}' -f $file, $hr) -WarningAction Continue
     # On 1176/1177 the pending file may be the only recoverable copy.
-    if ($_.Exception.GetBaseException().HResult -notin 0x80070498, 0x80070499) {
+    if ($hr -notin 0x80070498, 0x80070499) {
       Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
     }
     throw
