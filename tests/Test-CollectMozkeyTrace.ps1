@@ -116,7 +116,8 @@ try {
       [IO.File]::Replace($Pending, $Path, [NullString]::Value)
     }
 
-    Write-TextFileAtomically $currentFile 'next'
+    $warnings = @(Write-TextFileAtomically $currentFile 'next' 3>&1)
+    Assert-True (!$warnings.Count) 'A recovered write raised a warning.'
     Assert-True (($attempts -join ',') -eq 'previous,previous') 'The old pointer disappeared before commit.'
     Assert-True ([IO.File]::ReadAllText($currentFile) -eq 'next') 'The next capture was not published.'
   }
@@ -130,8 +131,14 @@ try {
         throw [IO.IOException]::new('failed', $code)
       }
       $errorCode = $null
+      $warnings = [Collections.Generic.List[string]]::new()
+      function Write-Warning($Message) { $warnings.Add($Message) }
       try { Write-TextFileAtomically $currentFile 'next' }
       catch { $errorCode = $_.Exception.GetBaseException().HResult }
+      $hex = '0x{0:X8}' -f $code
+      Assert-True ($warnings.Count -eq 1 -and $warnings[0].Contains($hex) -and
+        $warnings[0].Contains('current.txt')) 'Missing destination or HRESULT.'
+      Assert-True (!$warnings[0].Contains($captureRoot) -and !$warnings[0].Contains('next')) 'Exposed a path or payload.'
       Assert-True ($errorCode -eq $code) 'The original failure was lost.'
       $expected = if ($code -eq 0x80070497) { 4 } else { 1 }
       Assert-True ($attempts.Count -eq $expected) 'Wrong retry policy for removal failure or disk full.'
