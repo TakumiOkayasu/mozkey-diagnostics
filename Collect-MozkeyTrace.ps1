@@ -38,7 +38,9 @@ param(
   [string] $Keyboard = 'Unknown',
   [ValidateSet('US','JIS','Unknown')]
   [string] $HardwareLayout = 'Unknown',
-  [switch] $KeepFiles
+  [switch] $KeepFiles,
+  [switch] $Encrypt,
+  [string] $ProtectZip
 )
 
 Set-StrictMode -Version Latest
@@ -725,7 +727,82 @@ function Test-CaptureComplete($Capture) {
   return $null -eq $Capture.Manifest -or [IO.File]::Exists((Join-Path $Capture.Path 'complete.txt'))
 }
 
-function Compress-Capture($Path, [string] $Snapshot) {
+# The packaged dependency is pinned at build time and loaded only for opt-in exports.
+function Import-ArchiveLibrary {
+  $bytes = [Convert]::FromBase64String($package.ArchiveLibrary)
+  $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+  if ($hash -ne '32ea2d0ce3512e74f1c7ad82591fe67e6b8939d76a8a4ff9c93ead030131e71c') {
+    throw 'Invalid embedded archive library.'
+  }
+  if (!('ICSharpCode.SharpZipLib.Zip.ZipFile' -as [type])) { [void][Reflection.Assembly]::Load($bytes) }
+}
+
+function Get-ArchivePassword {
+  $first = Read-Host 'ZIP のパスワード (12 文字以上)' -AsSecureString
+  try {
+    if (!$first -or $first.Length -lt 12) { throw 'ZIP のパスワードが短すぎます。' }
+    $second = Read-Host '確認のため再入力' -AsSecureString
+    try {
+      # The ZIP library requires a string. Convert only for this export.
+      $value = [Net.NetworkCredential]::new('', $first).Password
+      if (![string]::Equals($value, [Net.NetworkCredential]::new('', $second).Password, [StringComparison]::Ordinal)) {
+        throw 'ZIP のパスワードが一致しません。'
+      }
+      return $value
+    } finally { if ($second) { $second.Dispose() } }
+  } finally { if ($first) { $first.Dispose() } }
+}
+
+function Write-EncryptedZip($Files, $Temporary) {
+  Import-ArchiveLibrary
+  $password = Get-ArchivePassword
+  $output = [IO.File]::Open($Temporary, 'CreateNew')
+  try {
+    $writer = [ICSharpCode.SharpZipLib.Zip.ZipOutputStream]::new($output)
+    try {
+      $writer.Password = $password
+      foreach ($file in $Files) {
+        $entry = [ICSharpCode.SharpZipLib.Zip.ZipEntry]::new($file.Name)
+        $entry.AESKeySize = 256
+        $writer.PutNextEntry($entry)
+        $inputFile = $file.OpenRead()
+        try { $inputFile.CopyTo($writer) } finally { $inputFile.Dispose() }
+        $writer.CloseEntry()
+      }
+      $writer.Finish()
+    } finally { $writer.Dispose() }
+  } finally { $output.Dispose() }
+
+  $zip = [ICSharpCode.SharpZipLib.Zip.ZipFile]::new($Temporary)
+  try {
+    $zip.Password = $password
+    if ($zip.Count -ne $Files.Count) { throw 'Incomplete encrypted archive.' }
+    foreach ($file in $Files) {
+      $entry = $zip.GetEntry($file.Name)
+      if (!$entry -or $entry.AESKeySize -ne 256) { throw 'Missing encrypted entry.' }
+      $stream = $zip.GetInputStream($entry)
+      try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+      if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw 'Archive verification failed.' }
+    }
+  } finally { $zip.Close() }
+}
+
+function Protect-DiagnosticZip([string] $Path) {
+  $source = Get-Item -LiteralPath $Path -ErrorAction Stop
+  if ($source.PSIsContainer -or $source.LinkType -or $source.Name -ne 'diagnostics.zip') {
+    throw '指定できるのは diagnostics.zip だけです。'
+  }
+  $target = Join-Path $source.DirectoryName 'diagnostics.encrypted.zip'
+  if (Test-Path -LiteralPath $target) { throw '暗号化した ZIP が既にあります。' }
+  $temp = Join-Path $source.DirectoryName ([IO.Path]::GetRandomFileName())
+  try {
+    Write-EncryptedZip @($source) $temp
+    [IO.File]::Move($temp, $target)
+    return $target
+  } finally { [IO.File]::Delete($temp) }
+}
+
+function Compress-Capture($Path, [string] $Snapshot, [switch] $Encrypt) {
   if ($Snapshot) {
     $files = @(Get-Item -LiteralPath $Snapshot)
     if ($files[0].LinkType -or $files[0].DirectoryName -ne $Path) { throw 'Invalid snapshot source.' }
@@ -748,23 +825,27 @@ function Compress-Capture($Path, [string] $Snapshot) {
   }
   $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
   try {
-    $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
-    try {
-      foreach ($file in $files) {
-        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name)
-      }
-    } finally { $archive.Dispose() }
-    $check = [IO.Compression.ZipFile]::OpenRead($temp)
-    try {
-      foreach ($name in $required) {
-        if (!$check.GetEntry($name)) { throw "Missing $name" }
-      }
-      foreach ($file in $files) {
-        $stream = $check.GetEntry($file.Name).Open()
-        try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
-        if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
-      }
-    } finally { $check.Dispose() }
+    foreach ($name in $required) {
+      if ($name -notin $files.Name) { throw "Missing $name" }
+    }
+    if ($Encrypt) {
+      Write-EncryptedZip $files $temp
+    } else {
+      $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
+      try {
+        foreach ($file in $files) {
+          [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name)
+        }
+      } finally { $archive.Dispose() }
+      $check = [IO.Compression.ZipFile]::OpenRead($temp)
+      try {
+        foreach ($file in $files) {
+          $stream = $check.GetEntry($file.Name).Open()
+          try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+          if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
+        }
+      } finally { $check.Dispose() }
+    }
     if ($Snapshot) {
       [IO.File]::Move($temp, $zip)
       [IO.File]::Delete($Snapshot)
@@ -816,6 +897,10 @@ function Complete-Capture($Capture) {
   }
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
   if ($Capture.Manifest -and $Capture.Manifest.PSObject.Properties['Bundle'] -and $Capture.Manifest.Bundle) {
+    if ($Capture.Manifest.PSObject.Properties['Encrypt'] -and $Capture.Manifest.Encrypt) {
+      Compress-Capture $Capture.Path -Encrypt
+      return
+    }
     try { Compress-Capture $Capture.Path }
     catch {
       Write-Warning '記録は停止しましたが、ZIP の保存または後片付けに失敗しました。記録先と private を確認してください。' -WarningAction Continue
@@ -1285,7 +1370,7 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
 }
 
 function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Guided, [switch] $FocusSafe, [string] $Symptom, [switch] $NoLock,
-    [switch] $KeepFiles, [string] $TargetProcess, [string] $Keyboard = 'Unknown', [string] $HardwareLayout = 'Unknown',
+    [switch] $KeepFiles, [switch] $Encrypt, [string] $TargetProcess, [string] $Keyboard = 'Unknown', [string] $HardwareLayout = 'Unknown',
     [int] $SnapshotDelay = 5, [switch] $Watch, [switch] $WatchImeX, [switch] $RequireEtw, [switch] $TipSnapshot) {
   Initialize-SnapshotQuery
   $lock = Get-CaptureLock
@@ -1311,6 +1396,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     $startedAt = [DateTimeOffset]::UtcNow
     $manifest = [ordered]@{
       Bundle = -not $KeepFiles
+      Encrypt = [bool] $Encrypt
       Session = "Mozkey472-$id"
       RecordingStartUtc = $startedAt.ToString('o')
       RecordingStartJst = Format-JstTimestamp $startedAt
@@ -1387,6 +1473,14 @@ if ($PSBoundParameters.ContainsKey('TargetProcess')) {
     throw '-TargetProcess には診断対象のプロセス名だけを指定してください。-Action Diagnose 専用です。'
   }
 }
+if ($PSBoundParameters.ContainsKey('ProtectZip')) {
+  if ($PSBoundParameters.Count -ne 1) { throw '-ProtectZip は単独で指定してください。' }
+  Protect-DiagnosticZip $ProtectZip
+  return
+}
+if ($Encrypt -and ($KeepFiles -or $Action -notin 'Diagnose','Watch','WatchImeX','Record','Guided','Snapshot')) {
+  throw '-Encrypt は記録時に指定してください。-KeepFiles とは併用できません。'
+}
 if ($Action -ne 'Diagnose' -and ($PSBoundParameters.ContainsKey('Keyboard') -or $PSBoundParameters.ContainsKey('HardwareLayout'))) {
   throw '-Keyboard と -HardwareLayout は -Action Diagnose で使えます。'
 }
@@ -1420,27 +1514,27 @@ switch ($Action) {
         'q' { return }
       }
     }
-    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -TargetProcess $TargetProcess -Keyboard $Keyboard -HardwareLayout $HardwareLayout -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
+    Invoke-Recording -Encrypt:$Encrypt -KeepFiles:$KeepFiles -Minutes $Minutes -TargetProcess $TargetProcess -Keyboard $Keyboard -HardwareLayout $HardwareLayout -Symptom $Symptom -SnapshotDelay $DelaySeconds -NoLock:$NoLock `
       -TipSnapshot:$TipSnapshot -RequireEtw:($RequireEtw -or $TipSnapshot)
   }
   'Record' {
-    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
+    Invoke-Recording -Encrypt:$Encrypt -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -FocusSafe:$FocusSafe -RequireEtw:$RequireEtw -TipSnapshot:$TipSnapshot
   }
   { $_ -in @('Watch', 'WatchImeX') } {
     $limit = if ($PSBoundParameters.ContainsKey('Minutes')) { $Minutes } else { 0 }
-    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
+    Invoke-Recording -Encrypt:$Encrypt -KeepFiles:$KeepFiles -Minutes $limit -SnapshotsOnly:$SnapshotsOnly -Watch:($Action -eq 'Watch') `
       -WatchImeX:($Action -eq 'WatchImeX') -RequireEtw:$RequireEtw
   }
   'Guided' {
     if ([Console]::IsInputRedirected) { throw 'Guided はキー入力できる PowerShell で実行してください。無人で記録する場合は -Action Record を使ってください。' }
     if ($ObservedAt) { throw '操作時刻を指定するには、-Action Mark と -ObservedAt を使ってください。' }
-    Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
+    Invoke-Recording -Encrypt:$Encrypt -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
   }
   'Snapshot' {
     $path = Initialize-CaptureFolder 'snapshot'
     $file = Write-CaptureObservation $path $Step $Result $DelaySeconds -Standalone -ObservedAt $ObservedAt
     if ($KeepFiles) { return $file }
-    Compress-Capture $path -Snapshot $file
+    Compress-Capture $path -Snapshot $file -Encrypt:$Encrypt
   }
   'Mark' {
     $capture = Get-CurrentCapture

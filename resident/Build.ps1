@@ -10,6 +10,22 @@ try {
   if ($LASTEXITCODE) { throw 'Monitor test failed.' }
   # Ship the same script and interop sources used by the standalone script tests.
   $package = @{ Collector = Get-Content -LiteralPath ./Collect-MozkeyTrace.ps1 -Raw }
+  # Pin the NuGet package before reading any assembly. End users only need the EXE.
+  $nupkg = Join-Path $stage 'sharpziplib.nupkg'
+  Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/sharpziplib/1.4.2/sharpziplib.1.4.2.nupkg' -OutFile $nupkg
+  if ((Get-FileHash -LiteralPath $nupkg).Hash -ne 'fe0895aa2930a2b1b65caa9f37db8bca35125ebdf9cc1b99d855f6afc5ff5946') {
+    throw 'SharpZipLib package digest mismatch.'
+  }
+  $dependency = [IO.Compression.ZipFile]::OpenRead($nupkg)
+  try {
+    $library = $dependency.GetEntry('lib/net6.0/ICSharpCode.SharpZipLib.dll').Open()
+    $buffer = [IO.MemoryStream]::new()
+    try {
+      $library.CopyTo($buffer)
+      $package.ArchiveLibrary = [Convert]::ToBase64String($buffer.ToArray())
+    } finally { $library.Dispose(); $buffer.Dispose() }
+  } finally { $dependency.Dispose() }
+  $package.ArchiveLicense = Get-Content -LiteralPath "$PSScriptRoot/SharpZipLib-LICENSE.txt" -Raw
   foreach ($type in 'Mozkey472Snapshot', 'Mozkey472FocusSafeKeys', 'Mozkey472Toggle') {
     $package[$type] = Get-Content -LiteralPath "./interop/$type.cs" -Raw
   }
