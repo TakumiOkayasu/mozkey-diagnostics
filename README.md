@@ -137,3 +137,12 @@ pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -TargetProcess notepad -Symptom 
 `events.etl` は端末内に保管し、**共有しないでください。**
 
 [ログの読み方・その他の記録方法・診断版のビルド手順](https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md)
+
+## 配布用の下書きを作る
+
+管理者は Actions の `Native helpers` で `Run workflow` を選び、`main` と未使用のタグ名 (例 `v1.2.3`) を指定します。
+タグ名を空にすればビルドとテストだけを実行します。マージ時には実行しません。
+
+Windows のテストに成功すると、同じ実行の `MozkeyDiagnostics.exe` を検証し、`SHA256SUMS` と一緒に Releases の下書きに添付します。
+公開前に対象コミットと添付ファイル、`Get-FileHash .\MozkeyDiagnostics.exe` の結果を確認してください。
+処理が途中で止まった場合は、再実行前に下書きが残っていないか確認してください。既存のタグやリリースは上書きしません。
