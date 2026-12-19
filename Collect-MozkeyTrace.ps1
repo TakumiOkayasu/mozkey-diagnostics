@@ -599,7 +599,7 @@ function Compress-Capture($Path, [string] $Snapshot) {
     } finally { $check.Dispose() }
     if ($Snapshot) {
       [IO.File]::Move($temp, $zip)
-      $files[0].Delete()
+      [IO.File]::Delete($Snapshot)
       return $zip
     }
     # Publish only after the raw trace has a separate, non-overwriting destination.
