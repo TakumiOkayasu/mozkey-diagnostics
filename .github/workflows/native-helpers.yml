@@ -3,6 +3,11 @@ name: Native helpers
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: 'Optional new draft tag on main (v1.2.3). Leave empty for build only.'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -15,6 +20,8 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.checksum.outputs.digest }}
     defaults:
       run:
         shell: pwsh
@@ -47,6 +54,12 @@ jobs:
         run: pwsh -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1
       - name: Test isolated-result interpretation
         run: pwsh -NoProfile -File .\tests\Test-Mozkey472Emulation.ps1
+      - name: Test draft release guards without credentials
+        run: pwsh -NoProfile -File ./tests/Test-DraftRelease.ps1
+      - name: Record the tested executable digest
+        id: checksum
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.draft_tag != ''
+        run: '"digest=$((Get-FileHash ./MozkeyDiagnostics.exe -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT'
       - name: Prepare and verify the distribution
         run: .\.github\scripts\Publish-Native.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,3 +74,27 @@ jobs:
           path: MozkeyDiagnostics.exe
           if-no-files-found: error
           retention-days: 7
+
+  draft:
+    needs: windows
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.draft_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Stage the tested EXE and checksum for manual review
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft_tag }}
+          DIGEST: ${{ needs.windows.outputs.digest }}
+        run: |
+          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/release"
+          ./.github/scripts/New-DraftRelease.ps1 -Tag $env:DRAFT_TAG -Target $env:GITHUB_SHA `
+            -Run $env:GITHUB_RUN_ID -Repository $env:GITHUB_REPOSITORY -Digest $env:DIGEST -Destination $stage.FullName
