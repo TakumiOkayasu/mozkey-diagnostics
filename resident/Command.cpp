@@ -84,6 +84,7 @@ int wmain(int argc, wchar_t **argv) {
 	const std::wstring_view command {argv[1]};
 	if (argc == 2 && (command == L"--help" || command == L"-h")) {
 		std::puts(
+			"MozkeyDiagnostics.exe -Action Compare -FailureZip FILE -RecoveryZip FILE\n"
 			"MozkeyDiagnostics.exe                 Tray monitor (administrator)\n"
 			"MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly\n"
 			"MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US\n"

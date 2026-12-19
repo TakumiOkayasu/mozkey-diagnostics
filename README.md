@@ -41,6 +41,17 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 - 合図の前は直近約60秒が目安です。ETW は16 MB で循環し、端末側の記録は最大8192行です。ETW の切り替え中に空白が生じる場合があります。異常終了時は直近の合図を保存できないことがあります。
 - `hklVsOpposite` は同じ起動中に直近の反対の結果と PID・TID が一致した場合の HKL 比較です。`changed` は変化あり、`same` は同じ、`unknown` は比較不能です。これだけで IME の開閉状態は判定できません。
 
+### 障害時と復旧時の記録を比較する
+
+常駐で保存した ZIP を指定します。比較の上限は ZIP 64 MiB、展開後の CSV 32 MiB、JSON 2 MiB です。同じ ZIP に両方の合図があれば、両方に同じパスを指定してください。管理者権限は不要です。
+
+```powershell
+.\MozkeyDiagnostics.exe -Action Compare -FailureZip .\failure\diagnostics.zip -RecoveryZip .\recovery\diagnostics.zip
+```
+
+入力欄にフォーカスがある最後の F8 または F9 と、その後の同じ PID・TID の最初の F10 について、合図の行番号、HKL、プロバイダーの登録状況、各イベントの件数を表示します。PID・TID は再利用されるため、同じアプリを起動したまま採った記録を使ってください。
+0 件はその通知を確認できなかったことを示します。欠落の表示がある場合や時刻が重なる場合は、CSV も確認してください。
+
 ### 切り替えが失敗した箇所を絞る
 
 1. 切り替わらなかった直後、ロックする前に Ctrl+Shift+F9 を押します。復旧後も同じ入力欄で試し、切り替わったら Ctrl+Shift+F10 を押してください。

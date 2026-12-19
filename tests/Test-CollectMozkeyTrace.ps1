@@ -107,6 +107,61 @@ function Assert-PassiveTipCapture($Path) {
 }
 
 try {
+  # Use the same CSV line numbers as the resident writer. Never extract a ZIP or echo details.
+  Invoke-TestCase 'compare a stuck marker with recovery in one ZIP or two' {
+    function New-Report($Name, $Rows, [int] $Lost = 0) {
+      $dir = Join-Path $captureRoot $Name
+      [void][IO.Directory]::CreateDirectory($dir)
+      $evidence = @()
+      $lines = @('utc,pid,tid,source,event_id,event,details')
+      foreach ($row in $Rows) {
+        $lines += "$($row.Time),12,34,resident,,toggle.down,private-value"
+        $lines += "$($row.Time),12,$($row.Thread),resident,,marker,hkl=$($row.Layout) focus=true provider=unknown hklVsOpposite=unknown result=$($row.Result)"
+        $evidence += @{ markerLine = $lines.Count; raw = @($lines.Count - 1); profile = @(); service = @(); keyboard = @(); openChange = @() }
+      }
+      [IO.File]::WriteAllLines("$dir/timeline.csv", [string[]]$lines)
+      @{ schema = 1; markers = $evidence.Count; evidence = $evidence; eventsLost = $Lost; buffersLost = 0
+         historyTruncated = $false; rejected = 0 } | ConvertTo-Json -Depth 5 | Set-Content "$dir/report.json"
+      [IO.Compression.ZipFile]::CreateFromDirectory($dir,"$dir.zip")
+      return "$dir.zip"
+    }
+    $a = @{ Time = '2026-12-18T01:00:00.000Z'; Thread = 34; Layout = '0x04090409'; Result = 'stuck' }
+    $b = @{ Time = '2026-12-18T01:00:01.000Z'; Thread = 34; Layout = '0x04110411'; Result = 'works' }
+    $one = New-Report 'both' @($a,$b)
+    $first = New-Report '障害 記録' @($a) 1
+    $next = New-Report 'recovered' @($b)
+    $same = & $invokeCollector -Action Compare -FailureZip $one -RecoveryZip $one
+    Assert-True ("$same" -match 'HKL.*0x04090409.*0x04110411' -and "$same" -match 'raw.*1 → 1' -and
+      "$same" -notmatch 'private-value|欠落あり') 'Wrong same-file comparison.'
+    $pair = & $invokeCollector -Action Compare -FailureZip $first -RecoveryZip $next
+    Assert-True ("$pair" -match '欠落あり' -and "$pair" -match 'keyboard.*0 → 0') 'Ignored lost events or invented a key.'
+    Assert-True (!$fakeControllerCalls.Count -and !(Test-Path $currentFile)) 'Offline comparison started a session.'
+    $a.Result = 'ime-x'
+    $ime = New-Report 'ime' @($a)
+    $x = & $invokeCollector -Action Compare -FailureZip $ime -RecoveryZip $next
+    Assert-True ("$x" -match 'ime-x') 'Ignored the IME X marker.'
+    $dir = Join-Path $captureRoot 'ime'
+    $csv = Join-Path $dir 'timeline.csv'
+    [IO.File]::WriteAllText($csv, [IO.File]::ReadAllText($csv).Replace('toggle.down','toggle.up'))
+    $misplaced = Join-Path $captureRoot 'wrong-event.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($dir, $misplaced)
+    $caught = $false
+    try { & $invokeCollector -Action Compare -FailureZip $misplaced -RecoveryZip $next } catch { $caught = $true }
+    Assert-True $caught 'Counted an unrelated event as a press.'
+    $b.Thread = 35
+    $other = New-Report 'other' @($b)
+    $b.Thread = 34
+    $b.Time = $a.Time
+    $early = New-Report 'early' @($b)
+    $bad = Join-Path $captureRoot 'bad.zip'
+    [IO.File]::WriteAllText($bad, 'private-value')
+    foreach ($wrong in $other,$early,$first,$bad) {
+      $errorRecord = $null
+      try { & $invokeCollector -Action Compare -FailureZip $first -RecoveryZip $wrong } catch { $errorRecord = $_ }
+      Assert-True ($errorRecord -and "$errorRecord" -notmatch 'private-value') 'Accepted unrelated evidence or exposed contents.'
+    }
+  }
+
   Invoke-TestCase 'a transient replacement failure keeps the old pointer readable until commit' {
     Write-TextFileAtomically $currentFile 'previous'
     $attempts = [Collections.Generic.List[string]]::new()

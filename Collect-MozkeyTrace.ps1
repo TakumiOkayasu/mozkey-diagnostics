@@ -2,11 +2,14 @@
 
 [CmdletBinding()]
 param(
-  [ValidateSet('Diagnose', 'Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status')]
+  [ValidateSet('Diagnose', 'Record', 'Watch', 'WatchImeX', 'Guided', 'Mark', 'Snapshot', 'Stop', 'Status', 'Compare')]
   [string] $Action = 'Diagnose',
 
   [ValidateRange(1, 240)]
   [int] $Minutes = 20,
+
+  [string] $FailureZip,
+  [string] $RecoveryZip,
 
   [switch] $SnapshotsOnly,
 
@@ -457,6 +460,90 @@ function Close-EtwSession($Capture) {
     }
   } elseif ($stopCode -ne 0) {
     throw "ETW を停止できませんでした（状態コード $stopCode）。記録を始めたユーザーで管理者 PowerShell を開き、-Action Stop を実行してください。"
+  }
+}
+
+function Read-ReportEntry($Archive, $Name, $Limit) {
+  $entries = @($Archive.Entries | Where-Object FullName -eq $Name)
+  if ($entries.Count -ne 1 -or $entries[0].Length -gt $Limit) { throw "Invalid $Name" }
+  $reader = [IO.StreamReader]::new($entries[0].Open())
+  try {
+    $buffer = [char[]]::new(8192)
+    $text = [Text.StringBuilder]::new()
+    while (($count = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
+      if ($text.Length + $count -gt $Limit) { throw "Invalid $Name" }
+      [void]$text.Append($buffer, 0, $count)
+    }
+    return $text.ToString()
+  } finally { $reader.Dispose() }
+}
+
+# Follow the resident writer's 1-based evidence references, including the CSV header.
+function Read-ResidentMarkers($Path) {
+  if ([IO.FileInfo]::new($Path).Length -gt 64MB) { throw 'Archive too large' }
+  $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+  try {
+    $report = Read-ReportEntry $archive 'report.json' 2MB | ConvertFrom-Json -Depth 8
+    $lines = (Read-ReportEntry $archive 'timeline.csv' 32MB) -split '\r?\n'
+    if ($report.schema -ne 1 -or $report.markers -ne $report.evidence.Count -or
+        $lines[0] -cne 'utc,pid,tid,source,event_id,event,details') { throw 'Invalid report' }
+    $loss = $report.historyTruncated -or $report.rejected -or $report.eventsLost -or $report.buffersLost
+    $previous = 1
+    foreach ($item in $report.evidence) {
+      $line = [int]$item.markerLine
+      if ($line -le $previous -or $line -gt $lines.Count) { throw 'Invalid marker reference' }
+      $fields = $lines[$line - 1].Split(',')
+      if ($fields.Count -ne 7 -or $fields[3] -cne 'resident' -or $fields[5] -cne 'marker') { throw 'Invalid marker' }
+      $counts = @{}
+      foreach ($name in 'raw','keyboard','openChange','profile','service') {
+        if ($item.$name -isnot [array]) { throw 'Invalid evidence' }
+        $last = $previous
+        foreach ($index in $item.$name) {
+          if ($index -isnot [long] -or $index -le $last -or $index -ge $line) { throw 'Invalid evidence reference' }
+          $origin = $lines[$index - 1].Split(',')
+          if ($origin[1] -ne $fields[1] -or $origin[2] -ne $fields[2]) { throw 'Unrelated evidence' }
+          $valid = switch ($name) {
+            'raw' { $origin[3] -eq 'resident' -and $origin[5] -eq 'toggle.down' }
+            'keyboard' { $origin[3] -eq 'mozkey' -and $origin[5] -like 'tip.keyboard.*' -and $origin[5] -ne 'tip.keyboard.observation' }
+            'openChange' { $origin[3] -eq 'mozkey' -and $origin[5] -eq 'tip.mode.open_change' }
+            'profile' { $origin[3] -eq 'windows-tsf-msctf' -and $origin[5] -like 'input_profile.*' }
+            'service' { $origin[3] -eq 'windows-tsf-msctf' -and $origin[6] -eq 'service=MozcCompatible' }
+          }
+          if (!$valid) { throw 'Invalid evidence category' }
+          $last = $index
+        }
+        $counts[$name] = $item.$name.Count
+      }
+      $previous = $line
+      if ($fields[1] -notmatch '^[1-9]\d*$' -or $fields[2] -notmatch '^[1-9]\d*$' -or
+          $fields[6] -cnotmatch '^hkl=(0x[0-9A-F]{8}) focus=true provider=(registered|notObserved|unknown) hklVsOpposite=(changed|same|unknown) result=(stuck|works|ime-x)$') { continue }
+      [pscustomobject]@{
+        Time = [DateTimeOffset]::Parse($fields[0]); Target = "$($fields[1])/$($fields[2])"
+        Layout = $Matches[1]; Provider = $Matches[2]; Result = $Matches[4]; Line = $line
+        Counts = $counts; Loss = $loss
+      }
+    }
+  } finally { $archive.Dispose() }
+}
+
+function Compare-ResidentReports($Failure, $Recovery) {
+  try {
+    $Failure = (Get-Item -LiteralPath $Failure -ErrorAction Stop).FullName
+    $Recovery = (Get-Item -LiteralPath $Recovery -ErrorAction Stop).FullName
+    $markers = @(Read-ResidentMarkers $Failure)
+    $before = $markers | Where-Object Result -in 'stuck','ime-x' | Select-Object -Last 1
+    if ($Failure -cne $Recovery) { $markers = @(Read-ResidentMarkers $Recovery) }
+    $after = $markers | Where-Object {
+      $before -and $_.Result -eq 'works' -and $_.Target -eq $before.Target -and $_.Time -gt $before.Time
+    } | Select-Object -First 1
+  } catch { throw '常駐診断の ZIP を読み取れません。report.json と timeline.csv を確認してください。' }
+  if (!$after) { throw '同じ PID・TID で障害の後に復旧した記録がありません。' }
+  "障害 ($($before.Result)) → 復旧 (works) / timeline.csv $($before.Line) → $($after.Line) 行目"
+  if ($before.Loss -or $after.Loss) { '欠落あり。記録件数だけでは判断できません。' }
+  "HKL  $($before.Layout) → $($after.Layout)"
+  "provider  $($before.Provider) → $($after.Provider)"
+  foreach ($name in $before.Counts.Keys | Sort-Object) {
+    "$name  $($before.Counts[$name]) → $($after.Counts[$name])"
   }
 }
 
@@ -1151,6 +1238,16 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   Write-Output $path
 }
 
+if ($Action -eq 'Compare') {
+  if (!$FailureZip -or !$RecoveryZip -or $PSBoundParameters.Count -ne 3) {
+    throw 'Compare には -FailureZip と -RecoveryZip だけを指定してください。'
+  }
+  Compare-ResidentReports $FailureZip $RecoveryZip
+  return
+}
+if ($PSBoundParameters.ContainsKey('FailureZip') -or $PSBoundParameters.ContainsKey('RecoveryZip')) {
+  throw 'ZIP の指定には -Action Compare が必要です。'
+}
 if ($PSBoundParameters.ContainsKey('TargetProcess')) {
   $TargetProcess = $TargetProcess.Trim() -replace '\.exe$', ''
   if ($Action -ne 'Diagnose' -or !$TargetProcess -or $TargetProcess -match '[\\/:*?"<>|\x00-\x1F]') {
