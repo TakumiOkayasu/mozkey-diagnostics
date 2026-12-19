@@ -372,6 +372,15 @@ try {
     [IO.File]::WriteAllLines($events, @($header,$first,$last))
     Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Rejected a pair on the inclusive time boundaries.'
     Assert-PassiveTipCapture $captureRoot
+    Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '入力欄を確認') 'Valid TIP pair not reported.'
+    $win = Join-Path $captureRoot 'win32.csv'
+    $original = [IO.File]::ReadAllText($win)
+    foreach ($invalid in $original.Replace('34,win32,tip.reply','35,win32,tip.reply'),
+      $original.Replace('win32,after','win32,before'), $original.Replace('Acknowledged','Timeout')) {
+      [IO.File]::WriteAllText($win, $invalid)
+      Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '稼働は未確認') 'Trusted unrelated or repeated replies.'
+    }
+    [IO.File]::WriteAllText($win, $original)
     $timeline = Join-Path $captureRoot 'timeline.csv'
     $pair = @(Import-Csv $timeline | Where-Object event -eq 'tip.focus.snapshot')
     Assert-True ($pair.Count -eq 2 -and $pair[0].details -eq $before -and $pair[1].details -eq $after) 'Changed the evidence.'
@@ -391,6 +400,8 @@ try {
     }
     foreach ($case in $cases.GetEnumerator()) {
       [IO.File]::WriteAllLines($events, [string[]](@($header,$first) + $case.Value))
+      $status = Export-InputTimeline $captureRoot -CheckTip 3>$null 6>&1
+      Assert-True ($status -match '稼働は未確認') "Certified $($case.Key)."
       $warning = @(Export-InputTimeline $captureRoot 3>&1)
       Assert-True ($warning.Count -eq 1 -and $warning[0] -match 'after') "Invalid comparison for $($case.Key)."
       if ($case.Key -like '*failed') {
@@ -398,6 +409,17 @@ try {
         Assert-True ($raw.Count -eq 2 -and $raw[-1].details -match 'hr=-') 'Lost the HRESULT needed for diagnosis.'
       }
     }
+
+    # A failed decode must not certify a previous run's CSV.
+    $capture = @{ Path = $captureRoot; Manifest = [pscustomobject]@{ TipSnapshotRequested = $true; Symptom = 'X' } }
+    $result = @(Complete-Capture $capture 3>$null 6>&1)
+    Assert-True ($result -match '稼働は未確認') 'Used old events after failed decode.'
+
+    # A single snapshot on the common edge cannot satisfy two requests.
+    [IO.File]::WriteAllText($win, $original.Replace('11.000Z','01.100Z'))
+    [IO.File]::WriteAllLines($events, @($header,$first.Replace('01.000Z','01.100Z')))
+    Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '稼働は未確認') 'Reused one event.'
+    [IO.File]::WriteAllText($win, $original)
 
     # Two events for one request must not satisfy the real Windows test.
     [IO.File]::WriteAllLines($events, @($header,$first,$last.Replace('11.100Z','01.050Z')))
@@ -409,6 +431,7 @@ try {
     $absent = $last.Replace($after,'hr=0 document=0 top_hr=1 context=0 managed=0')
     [IO.File]::WriteAllLines($events, @($header,$first,$absent))
     Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Discarded a confirmed absence.'
+    Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '応答あり.*入力欄は未確認') 'Confused absent document with absent TIP.'
   }
 
   # The same Raw Input and snapshot rows can correspond to different TIP paths.

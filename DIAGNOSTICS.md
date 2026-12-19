@@ -481,6 +481,17 @@ bazelisk build package --config oss_windows --config release_build --platforms=/
 
 4. 秒数が表示されたら10秒以内にメモ帳に戻り、操作せずに待ってください。テストは「×」の手順で2回問い合わせ、応答と ETW の記録を確認します。「×」が出なくても検証できます。
 
+### 単一 EXE で診断 TIP の応答を確認する
+
+管理者の PowerShell で次を実行し、メモ帳の空欄に戻って操作せずに待ちます。
+
+```powershell
+.\MozkeyDiagnostics.exe -Symptom X -NoLock -TargetProcess notepad -TipSnapshot
+```
+
+同じ入力先で操作前後の応答と ETW の記録がそろうと、入力欄の取得結果を表示します。
+「稼働は未確認」には ETW の欠落も含みます。この表示だけで未導入とは判断できません。
+
 ## ETW ログを照合する
 
 ### 時刻を合わせる
