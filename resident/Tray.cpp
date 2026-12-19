@@ -72,12 +72,16 @@ fs::path Root() {
 	return captureDir;
 }
 
-void Zip(const fs::path &captureDir) {
+fs::path PrivateDirectory(const fs::path &captureDir) {
+	return captureDir.parent_path() / "private" / captureDir.filename();
+}
+
+void Zip(const fs::path &staging, const fs::path &destination) {
 	wchar_t system[MAX_PATH] {};
 	const auto length = GetSystemDirectoryW(system, MAX_PATH);
 	Check(length && length < MAX_PATH, "System32");
 	const auto tar = fs::path(system) / L"tar.exe";
-	wchar_t args[] = L"tar.exe -a -cf diagnostics.zip report.json timeline.csv";
+	wchar_t args[] = L"tar.exe -a -cf pending.zip report.json timeline.csv";
 	STARTUPINFOW startup {sizeof(STARTUPINFOW)};
 	PROCESS_INFORMATION process {};
 	const auto launched = CreateProcessW(
@@ -88,7 +92,7 @@ void Zip(const fs::path &captureDir) {
 		FALSE,
 		CREATE_NO_WINDOW,
 		nullptr,
-		captureDir.c_str(),
+		staging.c_str(),
 		&startup,
 		&process
 	);
@@ -99,9 +103,12 @@ void Zip(const fs::path &captureDir) {
 	const bool finished =
 		waitStatus == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
 	CloseHandle(process.hProcess);
-	Check(finished && code == 0 && fs::file_size(captureDir / "diagnostics.zip") > 0, "ZIP");
-	fs::remove(captureDir / "timeline.csv");
-	fs::remove(captureDir / "report.json");
+	// A timed-out tar process can still be writing. Publish only after successful exit.
+	const auto archive = staging / "pending.zip";
+	Check(finished && code == 0 && fs::file_size(archive) > 0, "ZIP");
+	Check(MoveFileW(archive.c_str(), destination.c_str()) != FALSE, "publish ZIP");
+	fs::remove(staging / "timeline.csv");
+	fs::remove(staging / "report.json");
 }
 
 struct Target {
@@ -150,8 +157,9 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	unsigned tsf {};
 	unsigned tip {};
 	unsigned rejected {};
+	const auto staging = PrivateDirectory(captureDir);
 	const auto summary = ReadTrace(
-		captureDir / "events.etl",
+		staging / "events.etl",
 		[] {},
 		[&](const Event &event) {
 			auto line = resident::DecodeRow(event);
@@ -167,14 +175,14 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	std::ranges::stable_sort(lines, {}, [](const std::string &line) {
 		return std::string_view(line).substr(0, kTimestampLength);
 	});
-	std::ofstream timeline(captureDir / "timeline.csv");
+	std::ofstream timeline(staging / "timeline.csv");
 	timeline << "utc,pid,tid,source,event_id,event,details\n";
 	for (const auto &line : lines) {
 		timeline << line << '\n';
 	}
 	timeline.close();
 	const auto evidence = resident::CollectEvidence(lines);
-	std::ofstream report(captureDir / "report.json");
+	std::ofstream report(staging / "report.json");
 	constexpr auto reportPattern =
 		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
 		R"("eventsLost":{},"buffersLost":{},"historyTruncated":{},)"
@@ -193,7 +201,7 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	);
 	report.close();
 	Check(timeline && report, "CSV/JSON");
-	Zip(captureDir);
+	Zip(staging, captureDir / "diagnostics.zip");
 }
 
 bool AltDown() {
@@ -247,7 +255,12 @@ struct Recorder {
 		session = L"Mozkey472-" + suffix;
 		captureDir = Root() / suffix;
 		Check(fs::create_directory(captureDir), "capture directory");
-		const int status = StartTraceSession(session, captureDir / "events.etl", true);
+		const auto staging = PrivateDirectory(captureDir);
+		const auto storage = staging.parent_path();
+		fs::create_directory(storage);
+		Check((GetFileAttributesW(storage.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0, "private directory");
+		Check(fs::create_directory(staging), "trace directory");
+		const int status = StartTraceSession(session, staging / "events.etl", true);
 		Check(status == 0, "ETW start/provider (run as administrator)");
 		running = true;
 		lastSampleMs = 0;

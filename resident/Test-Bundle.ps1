@@ -3,11 +3,19 @@ $root = Join-Path $env:LOCALAPPDATA 'MozkeyDiagnostics'
 $before = @(Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
 $process = Start-Process -FilePath ./MozkeyDiagnostics.exe -ArgumentList '--self-test' -Wait -PassThru
 if ($process.ExitCode) { throw "ETW rotation failed ($($process.ExitCode))." }
-$created = @(Get-ChildItem $root -Directory | Where-Object { $_.FullName -notin $before })
+$created = @(Get-ChildItem $root -Directory | Where-Object { $_.Name -ne 'private' -and $_.FullName -notin $before })
 if ($created.Count -ne 2) { throw 'Expected a failure and a recovery capture.' }
 $results = foreach ($dir in $created) {
   $path = $dir.FullName
-  if (!(Test-Path "$path/events.etl") -or @(Get-ChildItem $path -File).Count -ne 2) { throw 'Incomplete bundle.' }
+  $private = Join-Path $root 'private' $dir.Name
+  if (@(Get-ChildItem -LiteralPath $private -File).Count -ne 1) { throw 'Incomplete private trace cleanup.' }
+  if (!(Test-Path "$private/events.etl") -or @(Get-ChildItem $path -File).Count -ne 1) { throw 'Incomplete bundle.' }
+  $archive = [IO.Compression.ZipFile]::OpenRead("$path/diagnostics.zip")
+  try {
+    if ((($archive.Entries.FullName | Sort-Object) -join ',') -cne 'report.json,timeline.csv') {
+      throw 'Unexpected files in the shareable archive.'
+    }
+  } finally { $archive.Dispose() }
   Expand-Archive -LiteralPath "$path/diagnostics.zip" -DestinationPath "$path/check"
   $report = Get-Content "$path/check/report.json" -Raw | ConvertFrom-Json
   $rows = @(Import-Csv "$path/check/timeline.csv")
@@ -90,10 +98,41 @@ try {
   }
 
   $help = & $exe --help
-  if ($LASTEXITCODE -or "$help" -notmatch '-Action') { throw 'Missing standalone usage.' }
+  if ($LASTEXITCODE -or !$help) { throw 'Missing standalone usage.' }
+  $short = & $exe -h
+  if ($LASTEXITCODE -or "$short" -cne "$help") { throw 'Help aliases differ.' }
+
+  # Check the embedded collector so the test covers future options too.
+  $package = & $exe --package | ConvertFrom-Json
+  $parameters = [scriptblock]::Create($package.Collector).Ast.ParamBlock.Parameters
+  foreach ($parameter in $parameters) {
+    $name = $parameter.Name.VariablePath.UserPath
+    if ("$help" -cnotmatch "-$name\b") { throw "Missing option: -$name" }
+    if ($name -eq 'Action') {
+      $choices = $parameter.Attributes | Where-Object { $_.TypeName.Name -eq 'ValidateSet' }
+      foreach ($choice in $choices.PositionalArguments.Value) {
+        if ("$help" -cnotmatch "\b$choice\b") { throw "Missing action: $choice" }
+      }
+    }
+  }
+
+  # Reject invalid invocations before creating a capture or starting the tray.
   $PSNativeCommandUseErrorActionPreference = $false
-  & $exe -Action Unknown 2>$null
-  if (!$LASTEXITCODE -or (Test-Path ./captures)) { throw 'Invalid action started a capture.' }
+  $invalid = @(
+    @('Unknown'), @('--help','extra'), @('--decode'), @('-Unknown'),
+    @('-Action','Unknown'), @('-Action','Status','-Minutes'), @('-Minutes','0'), @('-Minutes','241'),
+    @('-Action','Diagnose','-DelaySeconds','0'), @('-DelaySeconds','31'), @('-Symptom','Z'),
+    @('-Keyboard','USB'), @('-HardwareLayout','UK'), @('-TargetProcess','C:\Program Files\editor.exe'),
+    @('-TargetProcess','editor"'), @('-TargetProcess','editor\'),
+    @('-Action','Watch','-SnapshotsOnly','-RequireEtw'), @('-Action','WatchImeX','-TipSnapshot'),
+    @('-Action','Guided','-FocusSafe'), @('-Action','Record','-NoLock'),
+    @('-Action','Snapshot','-Step','bad label'), @('-Action','Mark','-Result','bad'),
+    @('-Action','Mark','-ObservedAt','12:00'), @('-Action','Status','-KeepFiles','-Keyboard','Internal')
+  )
+  foreach ($options in $invalid) {
+    & $exe @options 2>$null
+    if (!$LASTEXITCODE -or (Test-Path ./captures)) { throw "Accepted invalid arguments: $options" }
+  }
 
   $record = Start-Process -FilePath $exe -ArgumentList '-Action Record -RequireEtw -Minutes 1' -PassThru
   try {
@@ -101,6 +140,13 @@ try {
     while (!(Test-Path './captures/capture-*/etw-start.txt')) {
       if ($record.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'Standalone recording failed.' }
       Start-Sleep -Milliseconds 100
+    }
+    & $exe -Action Mark -Step smoke-1 -Result Works -ObservedAt 2026-12-19T09:00:00+09:00 -DelaySeconds 0
+    if ($LASTEXITCODE) { throw 'Standalone marker failed.' }
+    $mark = Get-Content './captures/capture-*/marks-*.json' -Raw | ConvertFrom-Json
+    if ($mark.Step -ne 'smoke-1' -or $mark.OperatorResult -ne 'Works' -or
+        [DateTimeOffset]$mark.OperationUtc -ne [DateTimeOffset]'2026-12-19T00:00:00Z') {
+      throw 'Marker parameters did not survive argument binding.'
     }
     $status = & $exe -Action Status
     if ($LASTEXITCODE -or "$status" -notmatch 'capture-\d{8}-') { throw 'Status lost the active capture.' }
@@ -112,6 +158,9 @@ try {
   }
   if ($record.ExitCode) { throw 'Recording returned an error.' }
   $zip = Get-Item './captures/capture-*/diagnostics.zip' -ErrorAction Stop
+  if ((Test-Path "$($zip.DirectoryName)/events.etl") -or !(Test-Path "./captures/private/$($zip.Directory.Name)/events.etl")) {
+    throw 'Standalone raw trace was not separated.'
+  }
   $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
   try {
     if (!$archive.GetEntry('events.csv') -or !$archive.GetEntry('etw-stop.txt') -or $archive.GetEntry('events.etl')) {

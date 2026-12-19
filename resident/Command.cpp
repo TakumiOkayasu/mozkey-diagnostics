@@ -89,6 +89,12 @@ int wmain(int argc, wchar_t **argv) {
 			"MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly\n"
 			"MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US\n"
 			"Actions: Diagnose, Watch, WatchImeX, Guided, Snapshot, Record, Mark, Status, Stop\n"
+			"Recording: -Minutes 1..240 -SnapshotsOnly | -RequireEtw -KeepFiles\n"
+			"Diagnose: -Symptom A|X -TargetProcess NAME -NoLock -TipSnapshot\n"
+			"          -Keyboard External|Internal|Unknown -HardwareLayout US|JIS|Unknown\n"
+			"Record: -FocusSafe (add -RequireEtw for -TipSnapshot)\n"
+			"Mark/Snapshot: -Step LABEL -Result Works|Fails|MenuOpens|NoMenu|Observed\n"
+			"               -ObservedAt ISO8601 -DelaySeconds 0..30 (Diagnose: 1..30)\n"
 			"Manual diagnostics require PowerShell 7.5+ (x64)."
 		);
 		return 0;
