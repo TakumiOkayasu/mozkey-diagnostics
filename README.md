@@ -18,7 +18,7 @@ ref) [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 .\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US
 ```
 
-2行目は症状が出たときの状態を Ctrl+Shift+F9 で保存します。3行目はロック解除前後を比較する別の診断です。ETW も記録する場合は管理者として起動します。以降の手順で `Collect-MozkeyTrace.ps1` に渡す引数は EXE でも使えます。`-Action Status` と `-Action Stop` は手動診断用です。
+2行目は症状が出たときの状態を Ctrl+Shift+F9 で保存します。3行目はロック解除前後を比較する別の診断です。ETW も記録する場合は管理者として起動します。引数なしで起動すると常駐するため、対話式の診断には `-Action Diagnose` を指定します。`-Action Status` と `-Action Stop` は手動診断用です。
 
 ## 作業中の異常と復旧を記録する (Windows x64)
 
@@ -52,18 +52,17 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 
 Diagnostic TIP の配布物には v1.4.0 用の診断 DLL を同梱します。同梱版を `--export-tip` 付きで起動すると`%LOCALAPPDATA%\MozkeyDiagnostics\mozc_tip64.dll` を書き出します。既存ファイルは上書きしません。どちらの EXE も DLL をインストール・登録しません。内部イベントを取得するには[診断版の導入](DIAGNOSTICS.md#診断版-mozkey-を導入する)が別途必要です。
 
-## スクリプトで実行する場合の準備
+## 手動診断の準備
 
-1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
-  で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードして、新しいフォルダーにすべて展開します。
-2. 展開先で PowerShell 7 以降を開きます。ETW イベントも記録する場合は、管理者として開いてください。
+EXE を置いたフォルダーで PowerShell を開きます。ETW を記録する場合は管理者として開いてください。
+隔離テストや診断版 Mozkey のビルドには[開発用の一式](DIAGNOSTICS.md#開発用の一式を準備する)を使います。
 
 ## ロック解除の前後を比べる
 
 対象アプリと PowerShell を並べます。対象アプリで Mozkey を選び、個人情報を含まない空の入力欄を用意してください。パスワード欄や PIN 欄は使わないでください。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
+.\MozkeyDiagnostics.exe -Action Diagnose
 ```
 
 1. 「A」の場合は外付けなら `1E`、内蔵なら `1I`、未指定なら `1` を選びます。「×」の場合は `2` を選びます。
@@ -90,10 +89,10 @@ IME の表示は自動で記録できないため、保存が終わったら、�
 
 ## 症状が出るまで待つ
 
-発生のタイミングが分からない場合は、展開先の PowerShell で次を実行します。
+発生のタイミングが分からない場合は、EXE を置いたフォルダーの PowerShell で次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Watch -SnapshotsOnly
+.\MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly
 ```
 
 「待機を開始しました」と表示されたら、PowerShell を開いたまま作業します。
@@ -112,13 +111,13 @@ ZIP には採取条件や操作記録が入ります。生ログは `captures\pr
 外付けキーボードで Windows の配列設定が英語 (101/102 キー) の場合は、次のように条件を記録できます。
 
 ```powershell
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US
 ```
 
 アプリの切り替えが間に合わないと、別の入力先が比較対象になります。`-TargetProcess` でプロセス名を指定すると、最初の待ち時間の後に指定したアプリの入力欄を最大10秒待ちます。確認できなければロックを案内せずに終了します。
 
 ```powershell
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -TargetProcess notepad -Symptom A -Keyboard External -HardwareLayout US
+.\MozkeyDiagnostics.exe -TargetProcess notepad -Symptom A -Keyboard External -HardwareLayout US
 ```
 
 キーボードと配列は自己申告です。画面と `capture.json` で確認してください。
