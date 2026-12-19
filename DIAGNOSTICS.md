@@ -426,50 +426,23 @@ Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリ
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$bundle = $PWD.Path
 .\Build-NativeHelpers.ps1
 ```
 
-### 2. 診断パッチを適用する
+### 2. 診断版の x64 インストーラーを作る
 
 [公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
-の準備を済ませてください。
-
-次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
+の準備を済ませ、手順 1 と同じ画面で次を実行します。Qt のライセンスは画面で確認してください。
 
 ```powershell
-Set-Location ..
-git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.4.0-diag
-Set-Location mozkey-1.4.0-diag
-if ((git rev-parse HEAD) -ne '1e1e7e4d25a30110789b045b2261482610417873') { throw 'v1.4.0 のソースを確認してください。' }
-$patch = Join-Path $bundle 'Mozkey-v1.4.0-diagnostics.patch'
-git apply --check $patch
-git apply $patch
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-1.4.0-diag
+.\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-diag -Installer
 ```
 
-### 3. x64 用のインストーラーをビルドする
+スクリプトがリビジョンと変更の有無を確認し、パッチ適用、依存ツールと辞書の準備、ランタイムの検証、Qt と MSI のビルドを順に実行します。
+失敗後は変更が残るため、新しいチェックアウトでやり直してください。インストールは手動です。
 
-Qt のライセンスは画面で確認してください。
-
-```powershell
-$env:PYTHONUTF8 = '1'
-$env:PYTHONIOENCODING = 'utf-8'
-$env:ANDROID_NDK_HOME = ''
-Set-Location src
-python build_tools/update_deps.py
-dotnet tool run wix --version
-Push-Location ..
-try {
-    .\tools\dictionary\prepare_daily_dictionary.ps1
-    python tools/zenz_runtime/runtime_lock.py check
-} finally {
-    Pop-Location
-}
-python build_tools/build_qt.py --release --target_arch=x64
-bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64
-```
-
-### 4. ロックせずに動作を確認する
+### 3. ロックせずに動作を確認する
 
 1. ビルド先の `src\bazel-bin\win32\installer\Mozc64.msi` で診断版を導入します。
 2. メモ帳を起動し直し、空の文書で Mozkey を選びます。
