@@ -435,6 +435,26 @@ try {
     Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Rejected a pair on the inclusive time boundaries.'
     Assert-PassiveTipCapture $captureRoot
     Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '入力欄を確認') 'Valid TIP pair not reported.'
+    # The same build must answer both requests. Do not label a mixed capture.
+    $stock = '2026-12-12T01:00:01.000Z,12,34,mozkey,tip.diagnostic.build,version=10400 recovery=0'
+    $end = $stock.Replace('01.000Z','11.100Z')
+    foreach ($variant in '0','1') {
+      $pair = @($stock,$end) -replace 'recovery=0',"recovery=$variant"
+      [IO.File]::WriteAllLines($events, [string[]](@($header,$first,$last) + $pair))
+      $status = Export-InputTimeline $captureRoot -CheckTip 6>&1
+      $label = if ($variant -eq '1') { '#545 適用版' } else { '従来版' }
+      Assert-True ("$status" -match "$label .*recovery=$variant") 'Did not identify the loaded diagnostic build.'
+    }
+    foreach ($invalid in @(
+      @($stock), @($stock,$end,$end), @($stock,$end.Replace('recovery=0','recovery=1')),
+      @($stock,$end.Replace(',34,',',35,')), @($stock,$end.Replace('11.100Z','10.999Z')),
+      @($stock.Replace('10400','20000'),$end.Replace('10400','20000'))
+    )) {
+      [IO.File]::WriteAllLines($events, [string[]](@($header,$first,$last) + $invalid))
+      $status = Export-InputTimeline $captureRoot -CheckTip 6>&1
+      Assert-True ("$status" -match '診断版は未確認' -and "$status" -notmatch 'recovery=') 'Certified an ambiguous build.'
+    }
+    [IO.File]::WriteAllLines($events, @($header,$first,$last))
     $win = Join-Path $captureRoot 'win32.csv'
     $original = [IO.File]::ReadAllText($win)
     foreach ($invalid in $original.Replace('34,win32,tip.reply','35,win32,tip.reply'),

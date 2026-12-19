@@ -681,6 +681,7 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
   @($samples; $matching; $context) | Sort-Object utc -Stable | Select-Object utc, pid, tid, source, event, details |
     Export-Csv -LiteralPath (Join-Path $Path 'timeline.csv') -Encoding utf8
   $validPhases = @()
+  $builds = @()
   $hasContext = $true
   $previousSnapshot = $null
   $observation = $null
@@ -691,9 +692,10 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
     if ($target.pid -notmatch '^[1-9][0-9]*$' -or $target.tid -notmatch '^[1-9][0-9]*$' -or
         $start.pid -ne $target.pid -or $start.tid -ne $target.tid -or
         $reply.pid -ne $target.pid -or $reply.tid -ne $target.tid) { continue }
-    $snapshots = @($matching | Where-Object {
-      $_ -and $_.source -eq 'mozkey' -and $_.event -eq 'tip.focus.snapshot' -and $_.utc -ge $start.utc -and $_.utc -le $reply.utc
+    $responses = @($matching | Where-Object {
+      $_ -and $_.source -eq 'mozkey' -and $_.utc -ge $start.utc -and $_.utc -le $reply.utc
     })
+    $snapshots = @($responses | Where-Object event -eq 'tip.focus.snapshot')
     if ($snapshots.Count -ne 1) {
       Write-Warning "$($start.event) に対応する tip.focus.snapshot を特定できません。内部状態の比較はできません。"
     } elseif (-not (Test-FocusSnapshot $snapshots[0].details)) {
@@ -702,11 +704,10 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
       $previousSnapshot = $snapshots[0]
       $validPhases += $start.event
       if ($CheckTip -and !(Test-FocusSnapshot $previousSnapshot.details -RequireContext)) { $hasContext = $false }
+      $build = @($responses | Where-Object event -eq 'tip.diagnostic.build')
+      if ($build.Count -eq 1) { $builds += $build[0] }
       if ($ObserveKeys -and $start.event -eq 'after') {
-        $summaries = @($matching | Where-Object {
-          $_ -and $_.source -eq 'mozkey' -and $_.event -eq 'tip.keyboard.observation' -and
-            $_.utc -ge $start.utc -and $_.utc -le $reply.utc
-        })
+        $summaries = @($responses | Where-Object event -eq 'tip.keyboard.observation')
         if ($summaries.Count -eq 1) { $observation = $summaries[0].details }
       }
     }
@@ -716,6 +717,15 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
     if (!$paired) { Write-Information '診断 TIP の稼働は未確認です。操作前後の応答と ETW 記録を照合できません。' }
     elseif ($hasContext) { Write-Information '診断 TIP の応答と入力欄を確認しました。' }
     else { Write-Information '診断 TIP の応答あり。入力欄は未確認です。' }
+    if ($paired -and $builds.Count -eq 2 -and $builds[0].utc -lt $builds[1].utc -and
+        $builds[0].details -ceq $builds[1].details) {
+      $buildDetails = $builds[0].details
+    } else { $buildDetails = '' }
+    switch -CaseSensitive ($buildDetails) {
+      'version=10400 recovery=0' { Write-Information '診断版  従来版 (recovery=0)' }
+      'version=10400 recovery=1' { Write-Information '診断版  #545 適用版 (recovery=1)' }
+      default { Write-Information '診断版は未確認です。操作前後で同じ版の応答を確認できません。' }
+    }
   }
   if ($ObserveKeys) {
     if (!$paired) { $observation = $null }
