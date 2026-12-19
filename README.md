@@ -18,7 +18,7 @@ ref) [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 .\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US
 ```
 
-2行目は症状が出たときの状態を Ctrl+Shift+F9 で保存します。3行目はロック解除前後を比較する別の診断です。ETW も記録する場合は管理者として起動します。以降の手順で `Collect-MozkeyTrace.ps1` に渡す引数は EXE でも使えます。`-Action Status` と `-Action Stop` は手動診断用です。
+2行目は症状が出たときの状態を Ctrl+Shift+F9 で保存します。3行目はロック解除前後を比較する別の診断です。ETW も記録する場合は管理者として起動します。引数なしで起動すると常駐するため、対話式の診断には `-Action Diagnose` を指定します。`-Action Status` と `-Action Stop` は手動診断用です。
 
 ## 作業中の異常と復旧を記録する (Windows x64)
 
@@ -33,13 +33,24 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 
 例えば Zed で切り替わらなければ F9 の合図を送り、ロック解除後に切り替わったら F10 の合図を送ります。各合図は利用者の申告です。最後の合図から10秒後 (最初の合図から最大60秒) に保存し、待機を続けます。
 
-保存先は `%LOCALAPPDATA%\MozkeyDiagnostics\<記録ID>` です。`diagnostics.zip` の `timeline.csv` に時系列、`report.json` に件数と欠損情報が入ります。生の `events.etl` は手元に保管してください。保存ごとにフォルダーが増えます。
+保存先は `%LOCALAPPDATA%\MozkeyDiagnostics\<記録ID>` です。`diagnostics.zip` の `timeline.csv` に時系列、`report.json` に件数と欠損情報が入ります。生ログは `%LOCALAPPDATA%\MozkeyDiagnostics\private\<記録ID>\events.etl` に保存します。共有しないでください。保存ごとにフォルダーが増えます。
 
 - この EXE は複数のアプリにまたがって Windows TSF のイベントと前面の PID、TID、HKL、フォーカスの有無を記録します。
 - Raw Input で記録するのは、最初の押下を処理した時点で Alt が押されていた切り替え候補と、その解放だけです。スキャンコード `0x29` では VK `0xC0`、`0x19`、`0xF3`、`0xF4` を、`0x1A` では VK `0x19` だけを対象にします。長押しの繰り返しは記録しません。
 - `raw` が空でも、キーが届かなかったとは限りません。上記の組み合わせに該当しない場合や、JIS 配列で半角/全角キーを単独で押した場合も記録されません。実際のコードは[ロック解除の前後を比べる](#ロック解除の前後を比べる)の症状 `1` で、個人情報を含まない空の入力欄を使って確認してください。
 - 合図の前は直近約60秒が目安です。ETW は16 MB で循環し、端末側の記録は最大8192行です。ETW の切り替え中に空白が生じる場合があります。異常終了時は直近の合図を保存できないことがあります。
 - `hklVsOpposite` は同じ起動中に直近の反対の結果と PID・TID が一致した場合の HKL 比較です。`changed` は変化あり、`same` は同じ、`unknown` は比較不能です。これだけで IME の開閉状態は判定できません。
+
+### 障害時と復旧時の記録を比較する
+
+常駐で保存した ZIP を指定します。比較の上限は ZIP 64 MiB、展開後の CSV 32 MiB、JSON 2 MiB です。同じ ZIP に両方の合図があれば、両方に同じパスを指定してください。管理者権限は不要です。
+
+```powershell
+.\MozkeyDiagnostics.exe -Action Compare -FailureZip .\failure\diagnostics.zip -RecoveryZip .\recovery\diagnostics.zip
+```
+
+入力欄にフォーカスがある最後の F8 または F9 と、その後の同じ PID・TID の最初の F10 について、合図の行番号、HKL、プロバイダーの登録状況、各イベントの件数を表示します。PID・TID は再利用されるため、同じアプリを起動したまま採った記録を使ってください。
+0 件はその通知を確認できなかったことを示します。欠落の表示がある場合や時刻が重なる場合は、CSV も確認してください。
 
 ### 切り替えが失敗した箇所を絞る
 
@@ -48,22 +59,21 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 3. 合図の行の `provider` を確認します。`registered` は対象プロセスで診断用 ETW プロバイダーの登録を確認できた場合、`notObserved` は確認できなかった場合、`unknown` は照会できなかった場合です。登録だけではその入力欄で Mozkey が選択されていたかは分かりません。
 4. `keyboard` で Mozkey のキー処理 (`key`、`eaten` など)、`openChange` で開閉通知 (`open`) を比較します。例えば `raw` に押下があっても `keyboard` が空なら、Mozkey への到達は未確認です。
 
-対象は保存範囲内で、前回の合図、ロック、フォーカス喪失、PID・TID の変更を観測した後から今回の合図までです。複数の操作が含まれるため、各行が同じ操作に由来する保証はありません。同じミリ秒の前後関係や、合図後の遅延通知は CSV でも確認してください。`tipObserved` は他のアプリを含む記録全体の値です。
+対象は保存範囲内で、前回の合図、ロック、フォーカス喪失、PID・TID の変更を観測した後から今回の合図までです。複数の操作が含まれるため、各行が同じ操作に由来する保証はありません。同じミリ秒の前後関係や、合図後の遅延通知は CSV でも確認してください。共有用 ZIP は合図の対象外の PID・TID の ETW イベントを省き、別の入力先への切り替えは匿名の境界として残します。`tipObserved` は共有対象に残ったイベントについての値です。
 
 Diagnostic TIP の配布物には v1.4.0 用の診断 DLL を同梱します。同梱版を `--export-tip` 付きで起動すると`%LOCALAPPDATA%\MozkeyDiagnostics\mozc_tip64.dll` を書き出します。既存ファイルは上書きしません。どちらの EXE も DLL をインストール・登録しません。内部イベントを取得するには[診断版の導入](DIAGNOSTICS.md#診断版-mozkey-を導入する)が別途必要です。
 
-## スクリプトで実行する場合の準備
+## 手動診断の準備
 
-1. [Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
-  で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードして、新しいフォルダーにすべて展開します。
-2. 展開先で PowerShell 7 以降を開きます。ETW イベントも記録する場合は、管理者として開いてください。
+EXE を置いたフォルダーで PowerShell を開きます。ETW を記録する場合は管理者として開いてください。
+隔離テストや診断版 Mozkey のビルドには[開発用の一式](DIAGNOSTICS.md#開発用の一式を準備する)を使います。
 
 ## ロック解除の前後を比べる
 
 対象アプリと PowerShell を並べます。対象アプリで Mozkey を選び、個人情報を含まない空の入力欄を用意してください。パスワード欄や PIN 欄は使わないでください。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1
+.\MozkeyDiagnostics.exe -Action Diagnose
 ```
 
 1. 「A」の場合は外付けなら `1E`、内蔵なら `1I`、未指定なら `1` を選びます。「×」の場合は `2` を選びます。
@@ -90,10 +100,10 @@ IME の表示は自動で記録できないため、保存が終わったら、�
 
 ## 症状が出るまで待つ
 
-発生のタイミングが分からない場合は、展開先の PowerShell で次を実行します。
+発生のタイミングが分からない場合は、EXE を置いたフォルダーの PowerShell で次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Watch -SnapshotsOnly
+.\MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly
 ```
 
 「待機を開始しました」と表示されたら、PowerShell を開いたまま作業します。
@@ -105,20 +115,23 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action 
 
 ## ログを確認する
 
+ZIP の作成や後片付けが失敗した場合、記録を担当したコマンドは終了コード 0 以外を返します。
+停止を要求した別の画面では保存結果を確認できません。記録を開始した画面で終了コードと保存先を確認してください。
+
 終了時に表示された `captures\capture-*` の `diagnostics.zip` を別のフォルダーに展開します。
-ZIP には採取条件や操作記録が入ります。`events.etl` がある場合は ZIP の外に残ります。
+ZIP には採取条件や操作記録が入ります。生ログは `captures\private\<記録ID>\events.etl` に分けて保存します。
 従来どおり個別ファイルを残すには、採取開始時に `-KeepFiles` を付けてください。
 
 外付けキーボードで Windows の配列設定が英語 (101/102 キー) の場合は、次のように条件を記録できます。
 
 ```powershell
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US
 ```
 
 アプリの切り替えが間に合わないと、別の入力先が比較対象になります。`-TargetProcess` でプロセス名を指定すると、最初の待ち時間の後に指定したアプリの入力欄を最大10秒待ちます。確認できなければロックを案内せずに終了します。
 
 ```powershell
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -TargetProcess notepad -Symptom A -Keyboard External -HardwareLayout US
+.\MozkeyDiagnostics.exe -TargetProcess notepad -Symptom A -Keyboard External -HardwareLayout US
 ```
 
 キーボードと配列は自己申告です。画面と `capture.json` で確認してください。
@@ -137,3 +150,12 @@ pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -TargetProcess notepad -Symptom 
 `events.etl` は端末内に保管し、**共有しないでください。**
 
 [ログの読み方・その他の記録方法・診断版のビルド手順](https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md)
+
+## 配布用の下書きを作る
+
+管理者は Actions の `Native helpers` で `Run workflow` を選び、`main` と未使用のタグ名 (例 `v1.2.3`) を指定します。
+タグ名を空にすればビルドとテストだけを実行します。マージ時には実行しません。
+
+Windows のテストに成功すると、同じ実行の `MozkeyDiagnostics.exe` を検証し、`SHA256SUMS` と一緒に Releases の下書きに添付します。
+公開前に対象コミットと添付ファイル、`Get-FileHash .\MozkeyDiagnostics.exe` の結果を確認してください。
+処理が途中で止まった場合は、再実行前に下書きが残っていないか確認してください。既存のタグやリリースは上書きしません。

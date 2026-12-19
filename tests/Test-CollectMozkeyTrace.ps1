@@ -107,6 +107,61 @@ function Assert-PassiveTipCapture($Path) {
 }
 
 try {
+  # Use the same CSV line numbers as the resident writer. Never extract a ZIP or echo details.
+  Invoke-TestCase 'compare a stuck marker with recovery in one ZIP or two' {
+    function New-Report($Name, $Rows, [int] $Lost = 0) {
+      $dir = Join-Path $captureRoot $Name
+      [void][IO.Directory]::CreateDirectory($dir)
+      $evidence = @()
+      $lines = @('utc,pid,tid,source,event_id,event,details')
+      foreach ($row in $Rows) {
+        $lines += "$($row.Time),12,34,resident,,toggle.down,private-value"
+        $lines += "$($row.Time),12,$($row.Thread),resident,,marker,hkl=$($row.Layout) focus=true provider=unknown hklVsOpposite=unknown result=$($row.Result)"
+        $evidence += @{ markerLine = $lines.Count; raw = @($lines.Count - 1); profile = @(); service = @(); keyboard = @(); openChange = @() }
+      }
+      [IO.File]::WriteAllLines("$dir/timeline.csv", [string[]]$lines)
+      @{ schema = 1; markers = $evidence.Count; evidence = $evidence; eventsLost = $Lost; buffersLost = 0
+         historyTruncated = $false; rejected = 0 } | ConvertTo-Json -Depth 5 | Set-Content "$dir/report.json"
+      [IO.Compression.ZipFile]::CreateFromDirectory($dir,"$dir.zip")
+      return "$dir.zip"
+    }
+    $a = @{ Time = '2026-12-18T01:00:00.000Z'; Thread = 34; Layout = '0x04090409'; Result = 'stuck' }
+    $b = @{ Time = '2026-12-18T01:00:01.000Z'; Thread = 34; Layout = '0x04110411'; Result = 'works' }
+    $one = New-Report 'both' @($a,$b)
+    $first = New-Report '障害 記録' @($a) 1
+    $next = New-Report 'recovered' @($b)
+    $same = & $invokeCollector -Action Compare -FailureZip $one -RecoveryZip $one
+    Assert-True ("$same" -match 'HKL.*0x04090409.*0x04110411' -and "$same" -match 'raw.*1 → 1' -and
+      "$same" -notmatch 'private-value|欠落あり') 'Wrong same-file comparison.'
+    $pair = & $invokeCollector -Action Compare -FailureZip $first -RecoveryZip $next
+    Assert-True ("$pair" -match '欠落あり' -and "$pair" -match 'keyboard.*0 → 0') 'Ignored lost events or invented a key.'
+    Assert-True (!$fakeControllerCalls.Count -and !(Test-Path $currentFile)) 'Offline comparison started a session.'
+    $a.Result = 'ime-x'
+    $ime = New-Report 'ime' @($a)
+    $x = & $invokeCollector -Action Compare -FailureZip $ime -RecoveryZip $next
+    Assert-True ("$x" -match 'ime-x') 'Ignored the IME X marker.'
+    $dir = Join-Path $captureRoot 'ime'
+    $csv = Join-Path $dir 'timeline.csv'
+    [IO.File]::WriteAllText($csv, [IO.File]::ReadAllText($csv).Replace('toggle.down','toggle.up'))
+    $misplaced = Join-Path $captureRoot 'wrong-event.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($dir, $misplaced)
+    $caught = $false
+    try { & $invokeCollector -Action Compare -FailureZip $misplaced -RecoveryZip $next } catch { $caught = $true }
+    Assert-True $caught 'Counted an unrelated event as a press.'
+    $b.Thread = 35
+    $other = New-Report 'other' @($b)
+    $b.Thread = 34
+    $b.Time = $a.Time
+    $early = New-Report 'early' @($b)
+    $bad = Join-Path $captureRoot 'bad.zip'
+    [IO.File]::WriteAllText($bad, 'private-value')
+    foreach ($wrong in $other,$early,$first,$bad) {
+      $errorRecord = $null
+      try { & $invokeCollector -Action Compare -FailureZip $first -RecoveryZip $wrong } catch { $errorRecord = $_ }
+      Assert-True ($errorRecord -and "$errorRecord" -notmatch 'private-value') 'Accepted unrelated evidence or exposed contents.'
+    }
+  }
+
   Invoke-TestCase 'a transient replacement failure keeps the old pointer readable until commit' {
     Write-TextFileAtomically $currentFile 'previous'
     $attempts = [Collections.Generic.List[string]]::new()
@@ -116,7 +171,8 @@ try {
       [IO.File]::Replace($Pending, $Path, [NullString]::Value)
     }
 
-    Write-TextFileAtomically $currentFile 'next'
+    $warnings = @(Write-TextFileAtomically $currentFile 'next' 3>&1)
+    Assert-True (!$warnings.Count) 'A recovered write raised a warning.'
     Assert-True (($attempts -join ',') -eq 'previous,previous') 'The old pointer disappeared before commit.'
     Assert-True ([IO.File]::ReadAllText($currentFile) -eq 'next') 'The next capture was not published.'
   }
@@ -130,8 +186,14 @@ try {
         throw [IO.IOException]::new('failed', $code)
       }
       $errorCode = $null
+      $warnings = [Collections.Generic.List[string]]::new()
+      function Write-Warning($Message) { $warnings.Add($Message) }
       try { Write-TextFileAtomically $currentFile 'next' }
       catch { $errorCode = $_.Exception.GetBaseException().HResult }
+      $hex = '0x{0:X8}' -f $code
+      Assert-True ($warnings.Count -eq 1 -and $warnings[0].Contains($hex) -and
+        $warnings[0].Contains('current.txt')) 'Missing destination or HRESULT.'
+      Assert-True (!$warnings[0].Contains($captureRoot) -and !$warnings[0].Contains('next')) 'Exposed a path or payload.'
       Assert-True ($errorCode -eq $code) 'The original failure was lost.'
       $expected = if ($code -eq 0x80070497) { 4 } else { 1 }
       Assert-True ($attempts.Count -eq $expected) 'Wrong retry policy for removal failure or disk full.'
@@ -372,6 +434,15 @@ try {
     [IO.File]::WriteAllLines($events, @($header,$first,$last))
     Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Rejected a pair on the inclusive time boundaries.'
     Assert-PassiveTipCapture $captureRoot
+    Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '入力欄を確認') 'Valid TIP pair not reported.'
+    $win = Join-Path $captureRoot 'win32.csv'
+    $original = [IO.File]::ReadAllText($win)
+    foreach ($invalid in $original.Replace('34,win32,tip.reply','35,win32,tip.reply'),
+      $original.Replace('win32,after','win32,before'), $original.Replace('Acknowledged','Timeout')) {
+      [IO.File]::WriteAllText($win, $invalid)
+      Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '稼働は未確認') 'Trusted unrelated or repeated replies.'
+    }
+    [IO.File]::WriteAllText($win, $original)
     $timeline = Join-Path $captureRoot 'timeline.csv'
     $pair = @(Import-Csv $timeline | Where-Object event -eq 'tip.focus.snapshot')
     Assert-True ($pair.Count -eq 2 -and $pair[0].details -eq $before -and $pair[1].details -eq $after) 'Changed the evidence.'
@@ -391,6 +462,8 @@ try {
     }
     foreach ($case in $cases.GetEnumerator()) {
       [IO.File]::WriteAllLines($events, [string[]](@($header,$first) + $case.Value))
+      $status = Export-InputTimeline $captureRoot -CheckTip 3>$null 6>&1
+      Assert-True ($status -match '稼働は未確認') "Certified $($case.Key)."
       $warning = @(Export-InputTimeline $captureRoot 3>&1)
       Assert-True ($warning.Count -eq 1 -and $warning[0] -match 'after') "Invalid comparison for $($case.Key)."
       if ($case.Key -like '*failed') {
@@ -398,6 +471,17 @@ try {
         Assert-True ($raw.Count -eq 2 -and $raw[-1].details -match 'hr=-') 'Lost the HRESULT needed for diagnosis.'
       }
     }
+
+    # A failed decode must not certify a previous run's CSV.
+    $capture = @{ Path = $captureRoot; Manifest = [pscustomobject]@{ TipSnapshotRequested = $true; Symptom = 'X' } }
+    $result = @(Complete-Capture $capture 3>$null 6>&1)
+    Assert-True ($result -match '稼働は未確認') 'Used old events after failed decode.'
+
+    # A single snapshot on the common edge cannot satisfy two requests.
+    [IO.File]::WriteAllText($win, $original.Replace('11.000Z','01.100Z'))
+    [IO.File]::WriteAllLines($events, @($header,$first.Replace('01.000Z','01.100Z')))
+    Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '稼働は未確認') 'Reused one event.'
+    [IO.File]::WriteAllText($win, $original)
 
     # Two events for one request must not satisfy the real Windows test.
     [IO.File]::WriteAllLines($events, @($header,$first,$last.Replace('11.100Z','01.050Z')))
@@ -409,6 +493,7 @@ try {
     $absent = $last.Replace($after,'hr=0 document=0 top_hr=1 context=0 managed=0')
     [IO.File]::WriteAllLines($events, @($header,$first,$absent))
     Assert-True (@(Export-InputTimeline $captureRoot 3>&1).Count -eq 0) 'Discarded a confirmed absence.'
+    Assert-True ((Export-InputTimeline $captureRoot -CheckTip 6>&1) -match '応答あり.*入力欄は未確認') 'Confused absent document with absent TIP.'
   }
 
   # The same Raw Input and snapshot rows can correspond to different TIP paths.
@@ -457,6 +542,23 @@ try {
     Assert-True ((Export-InputTimeline $captureRoot -ObserveKeys 6>&1) -match '判定不能') 'Trusted a failed reply.'
   }
 
+  # A delayed HKL switch and a menu-only sample must not look like two switches.
+  Invoke-TestCase 'layout summary follows the first stable sample through the last change' {
+    $rows = [Collections.Generic.List[object]]::new()
+    $state = New-InputState
+    $start = [DateTime]::Parse('2026-12-18T08:06:40.269Z').ToUniversalTime()
+    Add-InputSample $rows 'before' $state -Time $start
+    $state.KeyboardLayout = '0x04110411'
+    Add-InputSample $rows 'change' $state -Time $start.AddMilliseconds(33)
+    Add-InputSample $rows 'change' $state -Time $start.AddMilliseconds(70)
+    Add-InputSample $rows 'after' $state -Time $start.AddSeconds(10)
+    $summary = @(Write-LayoutSummary $rows 6>&1)
+    Assert-True ($summary.Count -eq 2 -and $summary[0] -match '33 ms.*0x04110411' -and
+      $summary[1] -match '終了時.*0x04110411') 'Lost the delayed switch or reported a non-layout change.'
+    $rows[-1].event = 'target.unavailable'
+    Assert-True (@(Write-LayoutSummary $rows 6>&1).Count -eq 0) 'Compared a different target.'
+  }
+
   # Only sleep advances virtual time. The menu opens and closes during the
   # observation, so neither boundary alone can satisfy the change assertions.
   foreach ($choice in '1', '2') {
@@ -499,6 +601,7 @@ try {
       Assert-True (($rows.event -join ',') -eq 'baseline,unlock,before,change,change,after') 'Missing or spurious menu transition.'
       Assert-True ($rows[0].details -match 'layout=0x04090409' -and $rows[1].details -match 'layout=0x04110411') 'Mixed up the lock boundaries.'
       Assert-True ($rows[3].details -match 'menu=True' -and $rows[4].details -match 'menu=False') 'Wrong menu state or order.'
+      Assert-True ($messages -match '終了時.*0x04110411') 'The console omitted the final HKL.'
       if ($choice -eq '1') {
         Assert-True ($clock.Closed -and $messages -match '左 Alt') 'Missing toggle instruction or cleanup.'
         Assert-True ($messages -notmatch '検出できませんでした') 'An empty input queue is not a failed operation.'
@@ -561,7 +664,7 @@ try {
     $rows = @(Import-Csv (Join-Path $dest 'timeline.csv'))
     Assert-True (($rows.event -join ',') -eq 'baseline,unlock,before,after' -and !($rows.pid -ne '12')) 'Wrong app in comparison.'
     $info = Get-Content (Join-Path $dest 'capture.json') -Raw | ConvertFrom-Json
-    Assert-True ($info.TargetProcess -ceq 'editor') 'Lost the requested process name.'
+    Assert-True (!$info.PSObject.Properties['TargetProcess']) 'Shared the requested process name.'
   }
 
   # Neither an inaccessible name nor a similar name should trigger collection.
@@ -817,7 +920,9 @@ try {
     $folder = $out[-1]
     Assert-True (($out -join ' ') -match 'Editor.*PID=12') 'No app shown when using the default target.'
     Assert-True (($out -join ' ') -match 'External' -and ($out -join ' ') -match '0x04090409') 'Missing capture conditions.'
-    Assert-True (((Get-ChildItem $folder -Name | Sort-Object) -join ',') -eq 'diagnostics.zip,events.etl') 'Unexpected output files.'
+    Assert-True (((Get-ChildItem $folder -Name | Sort-Object) -join ',') -eq 'diagnostics.zip') 'Unexpected output files.'
+    $private = Join-Path $captureRoot 'private' (Split-Path $folder -Leaf) 'events.etl'
+    Assert-True ([IO.File]::ReadAllText($private) -eq 'fixture') 'Lost the original trace.'
     $dest = Join-Path $captureRoot 'unpacked'
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $folder 'diagnostics.zip'), $dest)
     $info = Get-Content (Join-Path $dest 'capture.json') -Raw | ConvertFrom-Json
@@ -825,6 +930,61 @@ try {
     Assert-True (((Import-Csv (Join-Path $dest 'timeline.csv')).event -join ',') -eq 'baseline,before,after') 'Lost timeline.'
     [void](& $invokeCollector -KeepFiles -Action Stop)
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Stopped a closed session twice.'
+  }
+
+  # Never replace a previous trace or advertise a ZIP next to an unseparated ETL.
+  Invoke-TestCase 'a private trace collision keeps both originals' {
+    $folder = Join-Path $captureRoot 'capture-test'
+    $private = Join-Path $captureRoot 'private/capture-test'
+    [void][IO.Directory]::CreateDirectory($folder)
+    [void][IO.Directory]::CreateDirectory($private)
+    foreach ($name in 'capture.json','complete.txt','events.etl') {
+      [IO.File]::WriteAllText((Join-Path $folder $name), 'new')
+    }
+    [IO.File]::WriteAllText((Join-Path $private 'events.etl'), 'previous')
+    $failed = $false
+    try { Compress-Capture $folder } catch { $failed = $true }
+    Assert-True ($failed -and !(Test-Path (Join-Path $folder 'diagnostics.zip'))) 'Published a mixed folder.'
+    Assert-True ([IO.File]::ReadAllText((Join-Path $folder 'events.etl')) -eq 'new' -and
+      [IO.File]::ReadAllText((Join-Path $private 'events.etl')) -eq 'previous') 'Overwrote a trace.'
+  }
+
+  Invoke-TestCase 'a missing or unstable target authorizes no shared ETW events' {
+    $folder = & $invokeCollector -Action Record -SnapshotsOnly -Minutes 1 -KeepFiles
+    function Get-ForegroundSnapshot {
+      [ordered]@{ ForegroundStableDuringRead = $false; ForegroundProcessId = 12; FocusThreadId = 34 }
+    }
+    $null = Write-CaptureObservation $folder 'changing' 'Observed' 0
+    [IO.File]::WriteAllLines("$folder/events.csv", [string[]]@(
+      'utc,pid,tid,source,event_id,event,details,jst','t,12,34,mozkey,1,tip.focus.snapshot,document=1,j'))
+    Compress-Capture $folder
+    $dest = Join-Path $captureRoot 'check'
+    [IO.Compression.ZipFile]::ExtractToDirectory("$folder/diagnostics.zip", $dest)
+    Assert-True (@(Get-Content "$dest/events.csv").Count -eq 1) 'Unstable focus exposed a background event.'
+  }
+
+  Invoke-TestCase 'shared evidence is limited to stable target threads' {
+    $folder = & $invokeCollector -Action Record -SnapshotsOnly -Minutes 1 -KeepFiles
+    function Get-ForegroundSnapshot {
+      [ordered]@{ ForegroundStableDuringRead = $true; ForegroundProcessId = 12; FocusThreadId = 34
+        ForegroundApplication = 'personal'; InputServices = @('private'); PowerEvents = @(42) }
+    }
+    $file = Write-CaptureObservation $folder 'focus' 'Observed' 0
+    $rows = @('utc,pid,tid,source,event_id,event,details,jst',
+      't,12,34,mozkey,1,tip.focus.snapshot,document=1,j',
+      't,12,35,mozkey,1,tip.focus.snapshot,wrongThread,j',
+      't,13,34,mozkey,1,tip.focus.snapshot,otherApp,j')
+    [IO.File]::WriteAllLines("$folder/events.csv", [string[]]$rows)
+    [IO.File]::WriteAllLines("$folder/timeline.csv", [string[]]$rows)
+    Compress-Capture $folder
+    $dest = Join-Path $captureRoot 'check'
+    [IO.Compression.ZipFile]::ExtractToDirectory("$folder/diagnostics.zip", $dest)
+    foreach ($name in 'events.csv','timeline.csv') {
+      $saved = @(Import-Csv "$dest/$name")
+      Assert-True ($saved.Count -eq 1 -and $saved[0].details -eq 'document=1') "Unrelated events in $name."
+    }
+    $json = Get-Content (Join-Path $dest (Split-Path $file -Leaf)) -Raw
+    Assert-True ($json -notmatch 'ForegroundApplication|InputServices|PowerEvents' -and $json -match 'FocusThreadId') 'Leaked local context.'
   }
 
   Invoke-TestCase 'ETW collision preserves the original status without stopping another trace' {
@@ -835,6 +995,21 @@ try {
     $dest = Join-Path $captureRoot 'collision'
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $folder 'diagnostics.zip'), $dest)
     Assert-True ((Get-Content (Join-Path $dest 'etw-start.txt')) -eq 'start_status=183') 'Lost the original error.'
+  }
+
+  # ETW has already stopped. A packaging error must reach the EXE without stopping it again.
+  Invoke-TestCase 'failed ZIP export reports failure and preserves stopped state' {
+    function Compress-Capture($Path) { throw [IO.IOException]::new('Disk full', 0x80070070) }
+    $errorRecord = $null
+    $output = [Collections.Generic.List[string]]::new()
+    try { & $invokeCollector -Action Record -Minutes 1 6>&1 3>$null | ForEach-Object { $output.Add("$_") } }
+    catch { $errorRecord = $_ }
+    Assert-True ($errorRecord -and $errorRecord.Exception.GetBaseException().HResult -eq 0x80070070) 'Swallowed the export error.'
+    $capture = Get-CurrentCapture
+    Assert-True ((Test-CaptureComplete $capture) -and (Test-Path (Join-Path $capture.Path 'events.etl'))) 'Lost the stopped trace.'
+    Assert-True (!$output.Contains($capture.Path)) 'Advertised an incomplete bundle.'
+    [void](& $invokeCollector -Action Stop)
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Stopped ETW twice.'
   }
 
   Invoke-TestCase 'bundle publication failure keeps raw files and the existing destination' {
@@ -1169,6 +1344,25 @@ try {
     Assert-True ($json -match '"OperationJst"\s*:\s*"2026-12-02T13:44:30\.0000000\+09:00"') 'The operation time was not written in JST.'
     Assert-True ($null -eq $record.SnapshotUtc -and $record.SnapshotStatus -eq 'Unavailable') 'Sampling failure is not distinguishable.'
   }
+  # A standalone export must not change the current recording or collect adjacent files.
+  Invoke-TestCase 'Snapshot publishes one JSON file and respects KeepFiles' {
+    function Get-ForegroundSnapshot { return [ordered]@{ FocusPresent = $true } }
+    [IO.File]::WriteAllText($currentFile, 'active')
+    $zip = & $invokeCollector -Action Snapshot -Step sample -DelaySeconds 0
+    Assert-True ((Split-Path $zip -Leaf) -eq 'diagnostics.zip') 'No standalone ZIP.'
+    Assert-True (@(Get-ChildItem (Split-Path $zip) -File).Count -eq 1) 'Loose snapshot remained.'
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+      Assert-True ($archive.Entries.Count -eq 1 -and $archive.Entries[0].Name -like 'snapshot-*-sample-*.json') 'Wrong archive contents.'
+      $reader = [IO.StreamReader]::new($archive.Entries[0].Open())
+      try { $mark = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+      Assert-True ($mark.FocusPresent -and $mark.Step -eq 'sample') 'Lost snapshot fields.'
+    } finally { $archive.Dispose() }
+    $raw = & $invokeCollector -Action Snapshot -KeepFiles -DelaySeconds 0
+    Assert-True ((Split-Path $raw -Leaf) -like 'snapshot-*.json' -and (Test-Path $raw)) 'KeepFiles ignored.'
+    Assert-True ([IO.File]::ReadAllText($currentFile) -eq 'active' -and !$fakeControllerCalls.Count) 'Changed session state.'
+  }
+
   Invoke-TestCase 'successful snapshot augments the saved marker' {
     function Get-ForegroundSnapshot {
       return [ordered]@{ SnapshotUtc = '2026-12-02T04:45:00.0000000+00:00'; FocusPresent = $true }

@@ -35,7 +35,7 @@ function Invoke-TestCase([string] $Name, [scriptblock] $Test) {
   $patch = Join-Path $fixture 'Mozkey-v1.4.0-diagnostics.patch'
   [IO.File]::WriteAllText($patch, "diff --git a/src/input.cc b/src/input.cc`n--- a/src/input.cc`n+++ b/src/input.cc`n@@ -1 +1 @@`n-original`n+diagnostic`n")
   $calls = [Collections.Generic.List[object]]::new()
-  $state = @{ Revision = $expectedRevision; Fail = '' }
+  $state = @{ Revision = $expectedRevision; Fail = ''; Expected = 'diagnostic' }
   $originalLocation = (Get-Location).Path
   $originalEnvironment = @{}
   foreach ($variable in 'PYTHONUTF8', 'PYTHONIOENCODING', 'ANDROID_NDK_HOME') {
@@ -53,7 +53,7 @@ function Invoke-TestCase([string] $Name, [scriptblock] $Test) {
   }
   function python {
     $calls.Add([pscustomobject]@{ Command = 'python'; Arguments = @($args); Directory = (Get-Location).Path })
-    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "diagnostic`n") 'Dependencies ran before applying the patch.'
+    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "$($state.Expected)`n") 'Dependencies ran before applying the patch.'
     Assert-True ($env:PYTHONUTF8 -ceq '1' -and $env:PYTHONIOENCODING -ceq 'utf-8' -and [string]::IsNullOrEmpty($env:ANDROID_NDK_HOME)) 'The upstream Python/NDK environment was not set.'
     $global:LASTEXITCODE = if ($state.Fail -eq 'dependencies' -or $state.Fail -eq $args[0]) { 23 } else { 0 }
   }
@@ -72,7 +72,7 @@ function Invoke-TestCase([string] $Name, [scriptblock] $Test) {
       [IO.File]::WriteAllText($msi, 'new')
     }
     $calls.Add([pscustomobject]@{ Command = 'bazelisk'; Arguments = @($args); Directory = (Get-Location).Path })
-    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "diagnostic`n") 'Bazel received unpatched sources.'
+    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "$($state.Expected)`n") 'Bazel received unpatched sources.'
     $global:LASTEXITCODE = if ($state.Fail -eq 'bazel') { 17 } else { 0 }
   }
 
@@ -99,7 +99,7 @@ try {
   #>
   Invoke-TestCase 'the patched DLL and regression test share one Bazel invocation' {
     & $buildScript -MozkeyRoot $checkout
-    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "diagnostic`n") 'The patch was only checked, not applied.'
+    Assert-True ([IO.File]::ReadAllText($inputFile) -ceq "$($state.Expected)`n") 'The patch was only checked, not applied.'
     $dependencies = @($calls | Where-Object Command -eq 'python')
     Assert-True ($dependencies.Count -eq 1) 'Dependency preparation was skipped or repeated.'
     foreach ($argument in 'build_tools/update_deps.py', '--noqt', '--noninja', '--nowix', '--nondk') {
@@ -122,6 +122,32 @@ try {
     foreach ($call in @($dependencies[0], $builds[0])) {
       Assert-True ($call.Directory -ceq (Join-Path $checkout 'src')) 'The upstream Bazel configuration was not used.'
     }
+  }
+
+  # Local builds keep the interactive license prompt. Only an explicit package build can confirm it.
+  Invoke-TestCase 'CI may confirm Qt only for an explicitly requested installer' {
+    & $buildScript -MozkeyRoot $checkout -Installer -ConfirmQtLicense
+    $qt = @($calls | Where-Object { $_.Arguments[0] -eq 'build_tools/build_qt.py' })
+    Assert-True ($qt.Count -eq 1 -and '--confirm_license' -in $qt[0].Arguments) 'Missing Qt confirmation.'
+  }
+
+  Invoke-TestCase 'a license flag alone cannot start a build' {
+    Assert-Rejected { & $buildScript -MozkeyRoot $checkout -ConfirmQtLicense } '-Installer'
+    Assert-True ($calls.Count -eq 0) 'Mutated the checkout before validating options.'
+  }
+
+  # Compare on identical sources. Recovery must be applied after instrumentation.
+  Invoke-TestCase 'optional recovery overlay runs before the package build' {
+    $overlay = Join-Path $fixture 'Mozkey-545-focus.patch'
+    $change = [IO.File]::ReadAllText($patch).Replace('-original', '-diagnostic').Replace('+diagnostic', '+recovery')
+    [IO.File]::WriteAllText($overlay, $change)
+    $state.Expected = 'recovery'
+    & $buildScript -MozkeyRoot $checkout -Installer -FocusRecovery
+    Assert-True ([IO.File]::ReadAllText($inputFile).Trim() -ceq 'recovery') 'Missing input recovery.'
+  }
+  Invoke-TestCase 'missing recovery overlay stops before dependency preparation' {
+    Assert-Rejected { & $buildScript -MozkeyRoot $checkout -Installer -FocusRecovery } 'Mozkey-545-focus.patch'
+    Assert-True ('python' -notin $calls.Command) 'Built a mislabeled installer.'
   }
 
   # Package builds need the full dependency chain. The DLL-only shortcut omits WiX and Qt.

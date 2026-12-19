@@ -44,6 +44,7 @@ constexpr auto kMozkeyEvents = std::to_array<std::string_view>({
 	"tip.focus.key_sink",
 	"tip.focus.langbar",
 	"tip.focus.snapshot",
+	"tip.diagnostic.build",
 	"tip.focus.thread_lost",
 	"tip.focus.thread_return",
 	"tip.langbar.icon",
@@ -249,7 +250,11 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 	const bool has_details = event_end != std::string_view::npos;
 	const auto details = has_details ? text.substr(event_end + 1) : std::string_view {};
 
-	if (*event == "tip.keyboard.observation") {
+	if (*event == "tip.diagnostic.build") {
+		if (details != "version=10400 recovery=0" && details != "version=10400 recovery=1") {
+			return invalid_payload;
+		}
+	} else if (*event == "tip.keyboard.observation") {
 		if (!IsKeyboardObservation(details)) {
 			return invalid_payload;
 		}
@@ -490,6 +495,18 @@ int SelfTest()
 
 	if (!decodes_menu) {
 		std::cerr << "Context-menu availability payload test failed.\n";
+		return 1;
+	}
+
+	// Only pinned builds can identify themselves. Do not pass arbitrary version strings through.
+	const auto stock = std::to_array(u"tip.diagnostic.build version=10400 recovery=0");
+	const auto recovery = std::to_array(u"tip.diagnostic.build version=10400 recovery=1");
+	const auto unsupported = std::to_array(u"tip.diagnostic.build version=10400 recovery=2");
+	const auto extra = std::to_array(u"tip.diagnostic.build version=10400 recovery=1 hr=0");
+	if (!matches_row(TestRecord(stock), "mozkey", "tip.diagnostic.build", "version=10400 recovery=0") ||
+		!matches_row(TestRecord(recovery), "mozkey", "tip.diagnostic.build", "version=10400 recovery=1") ||
+		!rejects_payload(TestRecord(unsupported)) || !rejects_payload(TestRecord(extra))) {
+		std::cerr << "Diagnostic build identity test failed.\n";
 		return 1;
 	}
 

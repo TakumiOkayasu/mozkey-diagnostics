@@ -1170,7 +1170,7 @@ index caf8fb49..11bd3c6c 100644
        if (message == kUpdateUIMessage) {
          self->OnUpdateUI();
          return 0;
-@@ -1779,6 +1923,54 @@ class TipTextServiceImpl
+@@ -1779,6 +1923,60 @@ class TipTextServiceImpl
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
  
@@ -1197,6 +1197,12 @@ index caf8fb49..11bd3c6c 100644
 +      key_observation_.Cancel();
 +      return false;
 +    }
++    // Inspect the compiled interface without calling the mutating recovery method.
++    constexpr auto has_recovery = [](auto* service) {
++      return requires { service->GetOrCreatePrivateContext(nullptr); };
++    };
++    TraceTipDiagnostic(L"tip.diagnostic.build",
++                       {{L"version", 10400}, {L"recovery", has_recovery(this)}});
 +    // Query the map only. Creating a private context would hide the failure.
 +    const bool managed = has_context && GetPrivateContext(context.get());
 +    const bool sent = TraceTipDiagnostic(
@@ -1225,7 +1231,7 @@ index caf8fb49..11bd3c6c 100644
    void OnFocusIndicatorMouseTimer() {
      // KillTimer does not remove an already queued WM_TIMER. Ignore it when
      // the current request no longer owns this timer.
-@@ -1976,6 +2168,7 @@ class TipTextServiceImpl
+@@ -1976,6 +2174,7 @@ class TipTextServiceImpl
        absl::flat_hash_map<wil::com_ptr_nothrow<ITfContext>,
                            std::unique_ptr<PrivateContextWrapper>,
                            ComPtrHash<ITfContext>>;
@@ -1233,7 +1239,7 @@ index caf8fb49..11bd3c6c 100644
    PrivateContextMap private_context_map_;
    PreservedKeyMap preserved_key_map_;
    std::unique_ptr<TipThreadContext> thread_context_;
-@@ -2007,11 +2200,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
+@@ -2007,11 +2206,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
    if (!TipTextServiceImpl::OnDllProcessAttach(module_handle)) {
      return false;
    }
