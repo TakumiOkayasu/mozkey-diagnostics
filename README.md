@@ -33,7 +33,7 @@ Native helpers の配布物から `MozkeyDiagnostics.exe` を取り出し、管�
 
 例えば Zed で切り替わらなければ F9 の合図を送り、ロック解除後に切り替わったら F10 の合図を送ります。各合図は利用者の申告です。最後の合図から10秒後 (最初の合図から最大60秒) に保存し、待機を続けます。
 
-保存先は `%LOCALAPPDATA%\MozkeyDiagnostics\<記録ID>` です。`diagnostics.zip` の `timeline.csv` に時系列、`report.json` に件数と欠損情報が入ります。生の `events.etl` は手元に保管してください。保存ごとにフォルダーが増えます。
+保存先は `%LOCALAPPDATA%\MozkeyDiagnostics\<記録ID>` です。`diagnostics.zip` の `timeline.csv` に時系列、`report.json` に件数と欠損情報が入ります。生ログは `%LOCALAPPDATA%\MozkeyDiagnostics\private\<記録ID>\events.etl` に保存します。共有しないでください。保存ごとにフォルダーが増えます。
 
 - この EXE は複数のアプリにまたがって Windows TSF のイベントと前面の PID、TID、HKL、フォーカスの有無を記録します。
 - Raw Input で記録するのは、最初の押下を処理した時点で Alt が押されていた切り替え候補と、その解放だけです。スキャンコード `0x29` では VK `0xC0`、`0x19`、`0xF3`、`0xF4` を、`0x1A` では VK `0x19` だけを対象にします。長押しの繰り返しは記録しません。
@@ -105,7 +105,7 @@ IME の表示は自動で記録できないため、保存が終わったら、�
 ## ログを確認する
 
 終了時に表示された `captures\capture-*` の `diagnostics.zip` を別のフォルダーに展開します。
-ZIP には採取条件や操作記録が入ります。`events.etl` がある場合は ZIP の外に残ります。
+ZIP には採取条件や操作記録が入ります。生ログは `captures\private\<記録ID>\events.etl` に分けて保存します。
 従来どおり個別ファイルを残すには、採取開始時に `-KeepFiles` を付けてください。
 
 外付けキーボードで Windows の配列設定が英語 (101/102 キー) の場合は、次のように条件を記録できます。
