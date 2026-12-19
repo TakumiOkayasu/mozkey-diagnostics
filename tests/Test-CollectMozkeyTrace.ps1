@@ -856,6 +856,21 @@ try {
     Assert-True ((Get-Content (Join-Path $dest 'etw-start.txt')) -eq 'start_status=183') 'Lost the original error.'
   }
 
+  # ETW has already stopped. A packaging error must reach the EXE without stopping it again.
+  Invoke-TestCase 'failed ZIP export reports failure and preserves stopped state' {
+    function Compress-Capture($Path) { throw [IO.IOException]::new('Disk full', 0x80070070) }
+    $errorRecord = $null
+    $output = [Collections.Generic.List[string]]::new()
+    try { & $invokeCollector -Action Record -Minutes 1 6>&1 3>$null | ForEach-Object { $output.Add("$_") } }
+    catch { $errorRecord = $_ }
+    Assert-True ($errorRecord -and $errorRecord.Exception.GetBaseException().HResult -eq 0x80070070) 'Swallowed the export error.'
+    $capture = Get-CurrentCapture
+    Assert-True ((Test-CaptureComplete $capture) -and (Test-Path (Join-Path $capture.Path 'events.etl'))) 'Lost the stopped trace.'
+    Assert-True (!$output.Contains($capture.Path)) 'Advertised an incomplete bundle.'
+    [void](& $invokeCollector -Action Stop)
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Stopped ETW twice.'
+  }
+
   Invoke-TestCase 'bundle publication failure keeps raw files and the existing destination' {
     foreach ($name in 'capture.json','complete.txt','diagnostics.zip','marks-one.json') {
       [IO.File]::WriteAllText((Join-Path $captureRoot $name), $name)
