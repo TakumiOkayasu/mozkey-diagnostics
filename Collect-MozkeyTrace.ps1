@@ -626,14 +626,19 @@ function Compress-Capture($Path) {
     -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-\d{8}-\d{9}-[a-z0-9][a-z0-9-]{0,31}-[a-f0-9]{8}\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
   })
   $zip = Join-Path $Path 'diagnostics.zip'
-  $stage = $null
+  $originals = $files
+  $stage = New-Item -ItemType Directory -Path (Join-Path $Path ([IO.Path]::GetRandomFileName()))
+  try {
+    $files = @(Get-SharedFiles $originals $stage.FullName)
+  } catch {
+    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
+    throw
+  }
   $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
   try {
-    $stage = New-Item -ItemType Directory -Path (Join-Path $Path ([IO.Path]::GetRandomFileName()))
-    $shared = @(Get-SharedFiles $files $stage.FullName)
     $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
     try {
-      foreach ($file in $shared) {
+      foreach ($file in $files) {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name)
       }
     } finally { $archive.Dispose() }
@@ -642,7 +647,7 @@ function Compress-Capture($Path) {
       foreach ($name in 'capture.json','complete.txt') {
         if (!$check.GetEntry($name)) { throw "Missing $name" }
       }
-      foreach ($file in $shared) {
+      foreach ($file in $files) {
         $stream = $check.GetEntry($file.Name).Open()
         try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
         if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
@@ -663,10 +668,10 @@ function Compress-Capture($Path) {
     [IO.File]::Move($temp, $zip)
     Write-TextFileAtomically $currentFile ('done:' + (Split-Path -Leaf $Path))
     # Keep the completion marker until the manifest has been removed.
-    foreach ($file in $files | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
+    foreach ($file in $originals | Sort-Object { $_.Name -eq 'complete.txt' }) { $file.Delete() }
   } finally {
     [IO.File]::Delete($temp)
-    if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
+    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
   }
 }
 
