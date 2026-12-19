@@ -3,7 +3,8 @@
 基本の記録方法は [README](README.md) を参照してください。
 
 終了後は `diagnostics.zip` を別のフォルダーに展開してから、以下の CSV、JSON、テキストを確認してください。
-`events.etl` は元のフォルダーにだけ残ります。採取時に `-KeepFiles` を付けた場合や ZIP の作成に失敗した場合は、元のファイルを確認してください。
+手動診断の生ログは ZIP 作成時に `captures\private\<記録ID>\events.etl` へ移します。
+`-KeepFiles` では移動しません。保存に失敗したときは記録先と `private` の両方を確認してください。
 単発の `-Action Snapshot` は従来どおり JSON を直接保存します。
 
 - [ロック解除前後のログの読み方](#ログの読み方)
@@ -14,7 +15,16 @@
 
 ## 実行ファイルを準備する
 
-EXE はソース管理に含めません。次のどちらかで、このソースに対応する実行ファイルを用意してください。
+[Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) の成功した実行から `MozkeyDiagnostics-x64` を展開します。
+通常の診断には `MozkeyDiagnostics.exe` だけを使います。書き込み可能なフォルダーに置き、その場所で PowerShell を開いてください。
+
+- 引数なしで起動すると常駐します。管理者権限が必要です。
+- 手動診断では `%ProgramFiles%\PowerShell\7` の x64 版 PowerShell 7.5 以降を使います。PS1 の配置は不要です。
+- 手動診断の記録先は EXE の隣の `captures` です。状態確認と停止には、開始時と同じ EXE を使ってください。
+
+### 開発用の一式を準備する
+
+隔離テスト、ソースからの検証や診断版のビルドを行う場合は、次のどちらかで準備します。
 
 1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
   で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。
@@ -53,7 +63,7 @@ CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔�
 管理者の PowerShell で次のコマンドを実行してください。操作の案内を出す前と、10秒後に内部状態を記録します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -TipSnapshot
+.\MozkeyDiagnostics.exe -TipSnapshot
 ```
 
 ### ログの読み方
@@ -145,8 +155,8 @@ ETW が使えなかった場合は Windows 側の記録だけが残ります。
 この版の診断パッチを使うと、症状 `1` と `-TipSnapshot` を組み合わせた場合だけ、終了時に Mozkey が受け取った通知の種類を表示します。外付け US キーボードでの比較例です。最初はロックせず、次に同じアプリの同じ空欄でロックを挟みます。
 
 ```powershell
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot -NoLock
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot -NoLock
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot
 ```
 
 `timeline.csv` の `after` から `tip.reply` までにある `tip.keyboard.observation` を確認します。各値は、操作前後の2回の問い合わせの間に、その通知や条件を一度でも確認したら `1` になります。
@@ -178,10 +188,10 @@ pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -H
 ### 待機中に Windows のイベントも記録する
 
 [README の待機手順](README.md#症状が出るまで待つ)で症状の発生前からの Windows のイベント (ETW) も必要なら、
-PowerShell を「管理者として実行」で開き、引用符の中をスクリプトのパスに変えて次を実行します。
+PowerShell を「管理者として実行」で開き、EXE を置いたフォルダーで次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch
+.\MozkeyDiagnostics.exe -Action Watch
 ```
 
 待機中の Windows イベントは ETW に記録されます。症状が出たら `Ctrl+Shift+F9` で記録を止めてください。ログは自動で CSV に変換されます。
@@ -200,13 +210,13 @@ ETW を使った場合は、別の PowerShell も管理者として開いてく�
 [作業フォルダーに移動](#powershell-を開く)して次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Stop
+.\MozkeyDiagnostics.exe -Action Stop
 ```
 
 保存先を見直すには次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Status
+.\MozkeyDiagnostics.exe -Action Status
 ```
 
 ### 記録結果を確認する
@@ -230,10 +240,10 @@ F9 の記録は `marks-*.json` にあります。
 
 ## Zed で IME の表示を記録する
 
-PowerShell 7 以降で次を実行します。引用符の中は展開したスクリプトのパスに変えてください。
+EXE を置いたフォルダーで次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action WatchImeX -SnapshotsOnly
+.\MozkeyDiagnostics.exe -Action WatchImeX -SnapshotsOnly
 ```
 
 待機の案内が出たら、Zed の入力欄にカーソルを置きます。
@@ -260,7 +270,7 @@ F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状�
 `tip.focus.snapshot` に対応した診断 DLL を読み込んだアプリを使い、管理者の PowerShell 7 で次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
+.\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
 ```
 
 1. 空の入力欄で Mozkey を選びます。Alt+バッククォートで切り替わることを確かめ、`A` に戻して `Ctrl+Shift+F8` を押します。
@@ -290,7 +300,7 @@ Mozkey 本体の状態を調べる場合は、[診断版](#診断版-mozkey-を�
 [作業フォルダーに移動](#powershell-を開く)してから実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -RequireEtw -Minutes 20
+.\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -Minutes 20
 ```
 
 v1.2.0 では、キーボードフォーカスがない場合の右クリックメニューの処理が変更されています。
@@ -339,7 +349,7 @@ PowerShell に切り替えられる場合に使います。
 
 ### PowerShell を開く
 
-相対パスのコマンドを使う場合は、PowerShell 7 以降を開き、引用符の中をファイルの展開先に変えて実行します。
+相対パスのコマンドを使う場合は、PowerShell 7 以降を開き、引用符の中を EXE の保存先に変えて実行します。隔離テストでは開発用一式の展開先を指定します。
 
 ```powershell
 Set-Location -LiteralPath 'C:\path\to\mozkey-diagnostics'
@@ -461,6 +471,17 @@ git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../m
    ```
 
 4. 秒数が表示されたら10秒以内にメモ帳に戻り、操作せずに待ってください。テストは「×」の手順で2回問い合わせ、応答と ETW の記録を確認します。「×」が出なくても検証できます。
+
+### 単一 EXE で診断 TIP の応答を確認する
+
+管理者の PowerShell で次を実行し、メモ帳の空欄に戻って操作せずに待ちます。
+
+```powershell
+.\MozkeyDiagnostics.exe -Symptom X -NoLock -TargetProcess notepad -TipSnapshot
+```
+
+同じ入力先で操作前後の応答と ETW の記録がそろうと、入力欄の取得結果を表示します。
+「稼働は未確認」には ETW の欠落も含みます。この表示だけで未導入とは判断できません。
 
 ## ETW ログを照合する
 
