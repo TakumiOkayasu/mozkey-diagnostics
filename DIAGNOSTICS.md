@@ -15,7 +15,16 @@
 
 ## 実行ファイルを準備する
 
-EXE はソース管理に含めません。次のどちらかで、このソースに対応する実行ファイルを用意してください。
+[Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) の成功した実行から `MozkeyDiagnostics-x64` を展開します。
+通常の診断には `MozkeyDiagnostics.exe` だけを使います。書き込み可能なフォルダーに置き、その場所で PowerShell を開いてください。
+
+- 引数なしで起動すると常駐します。管理者権限が必要です。
+- 手動診断では `%ProgramFiles%\PowerShell\7` の x64 版 PowerShell 7.5 以降を使います。PS1 の配置は不要です。
+- 手動診断の記録先は EXE の隣の `captures` です。状態確認と停止には、開始時と同じ EXE を使ってください。
+
+### 開発用の一式を準備する
+
+隔離テスト、ソースからの検証や診断版のビルドを行う場合は、次のどちらかで準備します。
 
 1. [Actions の `Native helpers`](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
   で成功した実行を開き、`mozkey-diagnostics-<コミットSHA>` をダウンロードします。
@@ -54,7 +63,7 @@ CI の配布物にある `diagnostic-tip` の DLL は従来の v1.1.0 系の隔�
 管理者の PowerShell で次のコマンドを実行してください。操作の案内を出す前と、10秒後に内部状態を記録します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -TipSnapshot
+.\MozkeyDiagnostics.exe -TipSnapshot
 ```
 
 ### ログの読み方
@@ -146,8 +155,8 @@ ETW が使えなかった場合は Windows 側の記録だけが残ります。
 この版の診断パッチを使うと、症状 `1` と `-TipSnapshot` を組み合わせた場合だけ、終了時に Mozkey が受け取った通知の種類を表示します。外付け US キーボードでの比較例です。最初はロックせず、次に同じアプリの同じ空欄でロックを挟みます。
 
 ```powershell
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot -NoLock
-pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot -NoLock
+.\MozkeyDiagnostics.exe -Symptom A -Keyboard External -HardwareLayout US -TipSnapshot
 ```
 
 `timeline.csv` の `after` から `tip.reply` までにある `tip.keyboard.observation` を確認します。各値は、操作前後の2回の問い合わせの間に、その通知や条件を一度でも確認したら `1` になります。
@@ -179,10 +188,10 @@ pwsh -NoProfile -File .\Collect-MozkeyTrace.ps1 -Symptom A -Keyboard External -H
 ### 待機中に Windows のイベントも記録する
 
 [README の待機手順](README.md#症状が出るまで待つ)で症状の発生前からの Windows のイベント (ETW) も必要なら、
-PowerShell を「管理者として実行」で開き、引用符の中をスクリプトのパスに変えて次を実行します。
+PowerShell を「管理者として実行」で開き、EXE を置いたフォルダーで次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Watch
+.\MozkeyDiagnostics.exe -Action Watch
 ```
 
 待機中の Windows イベントは ETW に記録されます。症状が出たら `Ctrl+Shift+F9` で記録を止めてください。ログは自動で CSV に変換されます。
@@ -201,13 +210,13 @@ ETW を使った場合は、別の PowerShell も管理者として開いてく�
 [作業フォルダーに移動](#powershell-を開く)して次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Stop
+.\MozkeyDiagnostics.exe -Action Stop
 ```
 
 保存先を見直すには次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Status
+.\MozkeyDiagnostics.exe -Action Status
 ```
 
 ### 記録結果を確認する
@@ -231,10 +240,10 @@ F9 の記録は `marks-*.json` にあります。
 
 ## Zed で IME の表示を記録する
 
-PowerShell 7 以降で次を実行します。引用符の中は展開したスクリプトのパスに変えてください。
+EXE を置いたフォルダーで次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\path\to\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action WatchImeX -SnapshotsOnly
+.\MozkeyDiagnostics.exe -Action WatchImeX -SnapshotsOnly
 ```
 
 待機の案内が出たら、Zed の入力欄にカーソルを置きます。
@@ -261,7 +270,7 @@ F8 と F9 を押すたびに、目視した結果と前面ウィンドウの状�
 `tip.focus.snapshot` に対応した診断 DLL を読み込んだアプリを使い、管理者の PowerShell 7 で次を実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File 'C:\prog\mozkey-diagnostics\Collect-MozkeyTrace.ps1' -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
+.\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
 ```
 
 1. 空の入力欄で Mozkey を選びます。Alt+バッククォートで切り替わることを確かめ、`A` に戻して `Ctrl+Shift+F8` を押します。
@@ -291,7 +300,7 @@ Mozkey 本体の状態を調べる場合は、[診断版](#診断版-mozkey-を�
 [作業フォルダーに移動](#powershell-を開く)してから実行します。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Collect-MozkeyTrace.ps1 -Action Record -FocusSafe -RequireEtw -Minutes 20
+.\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -Minutes 20
 ```
 
 v1.2.0 では、キーボードフォーカスがない場合の右クリックメニューの処理が変更されています。
@@ -340,7 +349,7 @@ PowerShell に切り替えられる場合に使います。
 
 ### PowerShell を開く
 
-相対パスのコマンドを使う場合は、PowerShell 7 以降を開き、引用符の中をファイルの展開先に変えて実行します。
+相対パスのコマンドを使う場合は、PowerShell 7 以降を開き、引用符の中を EXE の保存先に変えて実行します。隔離テストでは開発用一式の展開先を指定します。
 
 ```powershell
 Set-Location -LiteralPath 'C:\path\to\mozkey-diagnostics'
@@ -376,14 +385,33 @@ Alt+バッククォートと左クリックによる切り替え、ツールチ�
 
 - [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) です。
 - [診断パッチ](Mozkey-v1.4.0-diagnostics.patch) でログを追加します。
-- [#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理は含みません。
+- 標準の診断版は復元処理を含みません。比較用に [#545](https://github.com/koyasi777/mozkey/pull/545) の復元処理を選べます。
 
 v1.4.0 で追加された入力開始・再開時のインジケーター処理を残して、診断ログを追加しています。
 
 - `Native helpers` CI は下記コミットへのパッチ適用可否を検証します。
 - `Diagnostic TIP` CI は診断パッチとビルド手順に関係する PR の変更時、または手動で、x64 DLL のコンパイル・リンクとパッチ内で変更した既存テストを実行します。
 
-MSI の生成・導入・実機動作は別途確認してください。
+### CI で診断版 MSI を取得する
+
+[Diagnostic MSI](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/diagnostic-msi.yml) の成功した実行から
+`Mozkey-diagnostic-v1.4.0-x64` を展開します。`Get-FileHash .\Mozkey-diagnostic-v1.4.0-x64.msi` が
+同梱の `SHA256SUMS` と一致することを確認します。これは診断パッチを適用した非公式の Windows x64 版です。
+CI は MSI のファイル表で TIP の存在を確認します。インストールや入力の検証は行いません。
+
+管理者がこのリポジトリ内から対象ファイルの変更を PR にした場合、上流と同様に Qt OSS ライセンスの確認を明示してビルドします。
+手動実行時はライセンスを確認して同意欄を選択してください。ローカルでの通常のビルドは対話式のままです。
+
+### 復元処理を比較する
+
+手動実行で `focus_recovery` をオフにすると従来版、オンにすると `Mozkey-diagnostic-v1.4.0-545-x64` を作成します。
+対象 PR の CI では後者を検証します。ローカルでは `-Installer` に `-FocusRecovery` を追加します。
+比較版は [#545 の固定コミット](https://github.com/koyasi777/mozkey/pull/545/commits/5d32c3b30ebe6b7a03ce4954f639b3cba1d7357a) から本体 4 ファイルの差分だけを適用します。
+上流のテスト実行ファイルとビルド設定は含めていません。
+
+1. 同一のテスト環境を復元できる状態にし、各版を別々に導入します。アプリを再起動し、`-TipSnapshot` で `recovery=0` と `recovery=1` を確認してください。
+2. 同じ空欄でロックなし、ロックありの順に試し、キー切り替えと IME ボタンの左クリックは記録を分けます。US と JIS も個別に記録します。
+3. `tip.focus.snapshot` の `managed`、キー通知、`tip.mode.open_change`、実際の表示を両版で照合します。「×」の症状は別に記録します。
 
 ### DLL のビルドだけを検証する
 
@@ -427,50 +455,23 @@ Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリ
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$bundle = $PWD.Path
 .\Build-NativeHelpers.ps1
 ```
 
-### 2. 診断パッチを適用する
+### 2. 診断版の x64 インストーラーを作る
 
 [公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
-の準備を済ませてください。
-
-次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
+の準備を済ませ、手順 1 と同じ画面で次を実行します。Qt のライセンスは画面で確認してください。
 
 ```powershell
-Set-Location ..
-git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.4.0-diag
-Set-Location mozkey-1.4.0-diag
-if ((git rev-parse HEAD) -ne '1e1e7e4d25a30110789b045b2261482610417873') { throw 'v1.4.0 のソースを確認してください。' }
-$patch = Join-Path $bundle 'Mozkey-v1.4.0-diagnostics.patch'
-git apply --check $patch
-git apply $patch
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-1.4.0-diag
+.\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-diag -Installer
 ```
 
-### 3. x64 用のインストーラーをビルドする
+スクリプトがリビジョンと変更の有無を確認し、パッチ適用、依存ツールと辞書の準備、ランタイムの検証、Qt と MSI のビルドを順に実行します。
+失敗後は変更が残るため、新しいチェックアウトでやり直してください。インストールは手動です。
 
-Qt のライセンスは画面で確認してください。
-
-```powershell
-$env:PYTHONUTF8 = '1'
-$env:PYTHONIOENCODING = 'utf-8'
-$env:ANDROID_NDK_HOME = ''
-Set-Location src
-python build_tools/update_deps.py
-dotnet tool run wix --version
-Push-Location ..
-try {
-    .\tools\dictionary\prepare_daily_dictionary.ps1
-    python tools/zenz_runtime/runtime_lock.py check
-} finally {
-    Pop-Location
-}
-python build_tools/build_qt.py --release --target_arch=x64
-bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64
-```
-
-### 4. ロックせずに動作を確認する
+### 3. ロックせずに動作を確認する
 
 1. ビルド先の `src\bazel-bin\win32\installer\Mozc64.msi` で診断版を導入します。
 2. メモ帳を起動し直し、空の文書で Mozkey を選びます。
@@ -482,7 +483,25 @@ bazelisk build package --config oss_windows --config release_build --platforms=/
 
 4. 秒数が表示されたら10秒以内にメモ帳に戻り、操作せずに待ってください。テストは「×」の手順で2回問い合わせ、応答と ETW の記録を確認します。「×」が出なくても検証できます。
 
+### 単一 EXE で診断 TIP の応答を確認する
+
+管理者の PowerShell で次を実行し、メモ帳の空欄に戻って操作せずに待ちます。
+
+```powershell
+.\MozkeyDiagnostics.exe -Symptom X -NoLock -TargetProcess notepad -TipSnapshot
+```
+
+同じ入力先で操作前後の応答と ETW の記録がそろうと、入力欄の取得結果を表示します。
+「稼働は未確認」には ETW の欠落も含みます。この表示だけで未導入とは判断できません。
+
 ## ETW ログを照合する
+
+### 応答した診断版を見分ける
+
+`-TipSnapshot` で記録した `timeline.csv` のうち、同じ PID・TID で操作前後それぞれの問い合わせ中に出た
+`tip.diagnostic.build` を確認します。`version=10400` は v1.4.0 ベース、`recovery=0` は従来版、
+`recovery=1` は #545 のコンテキスト復元処理を含む版です。識別時に入力コンテキストを作り直す処理は呼びません。
+行がない場合や前後で値が異なる場合は版を確定できません。識別にはこのイベントに対応したデコーダーが必要です。
 
 ### 時刻を合わせる
 
