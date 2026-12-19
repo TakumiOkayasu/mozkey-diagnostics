@@ -427,50 +427,23 @@ Visual Studio の x64 開発者 PowerShell 7.4 以降で、このリポジトリ
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$bundle = $PWD.Path
 .\Build-NativeHelpers.ps1
 ```
 
-### 2. 診断パッチを適用する
+### 2. 診断版の x64 インストーラーを作る
 
 [公式の Windows ビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
-の準備を済ませてください。
-
-次のコマンドで、このリポジトリと同じ階層にビルド用のフォルダーを作ります。
+の準備を済ませ、手順 1 と同じ画面で次を実行します。Qt のライセンスは画面で確認してください。
 
 ```powershell
-Set-Location ..
-git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git mozkey-1.4.0-diag
-Set-Location mozkey-1.4.0-diag
-if ((git rev-parse HEAD) -ne '1e1e7e4d25a30110789b045b2261482610417873') { throw 'v1.4.0 のソースを確認してください。' }
-$patch = Join-Path $bundle 'Mozkey-v1.4.0-diagnostics.patch'
-git apply --check $patch
-git apply $patch
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-1.4.0-diag
+.\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-diag -Installer
 ```
 
-### 3. x64 用のインストーラーをビルドする
+スクリプトがリビジョンと変更の有無を確認し、パッチ適用、依存ツールと辞書の準備、ランタイムの検証、Qt と MSI のビルドを順に実行します。
+失敗後は変更が残るため、新しいチェックアウトでやり直してください。インストールは手動です。
 
-Qt のライセンスは画面で確認してください。
-
-```powershell
-$env:PYTHONUTF8 = '1'
-$env:PYTHONIOENCODING = 'utf-8'
-$env:ANDROID_NDK_HOME = ''
-Set-Location src
-python build_tools/update_deps.py
-dotnet tool run wix --version
-Push-Location ..
-try {
-    .\tools\dictionary\prepare_daily_dictionary.ps1
-    python tools/zenz_runtime/runtime_lock.py check
-} finally {
-    Pop-Location
-}
-python build_tools/build_qt.py --release --target_arch=x64
-bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64
-```
-
-### 4. ロックせずに動作を確認する
+### 3. ロックせずに動作を確認する
 
 1. ビルド先の `src\bazel-bin\win32\installer\Mozc64.msi` で診断版を導入します。
 2. メモ帳を起動し直し、空の文書で Mozkey を選びます。
@@ -481,6 +454,17 @@ bazelisk build package --config oss_windows --config release_build --platforms=/
    ```
 
 4. 秒数が表示されたら10秒以内にメモ帳に戻り、操作せずに待ってください。テストは「×」の手順で2回問い合わせ、応答と ETW の記録を確認します。「×」が出なくても検証できます。
+
+### 単一 EXE で診断 TIP の応答を確認する
+
+管理者の PowerShell で次を実行し、メモ帳の空欄に戻って操作せずに待ちます。
+
+```powershell
+.\MozkeyDiagnostics.exe -Symptom X -NoLock -TargetProcess notepad -TipSnapshot
+```
+
+同じ入力先で操作前後の応答と ETW の記録がそろうと、入力欄の取得結果を表示します。
+「稼働は未確認」には ETW の欠落も含みます。この表示だけで未導入とは判断できません。
 
 ## ETW ログを照合する
 
