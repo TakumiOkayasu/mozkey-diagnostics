@@ -5,7 +5,7 @@
 終了後は `diagnostics.zip` を別のフォルダーに展開してから、以下の CSV、JSON、テキストを確認してください。
 手動診断の生ログは ZIP 作成時に `captures\private\<記録ID>\events.etl` へ移します。
 `-KeepFiles` では移動しません。保存に失敗したときは記録先と `private` の両方を確認してください。
-単発の `-Action Snapshot` は従来どおり JSON を直接保存します。
+単発の `-Action Snapshot` も JSON 1 件を `diagnostics.zip` にまとめ、ZIP のパスを返します。JSON を直接使う場合は `-KeepFiles` を付けてください。
 
 - [ロック解除前後のログの読み方](#ログの読み方)
 - [手動での記録と停止](#症状が出た瞬間を手動で記録する)

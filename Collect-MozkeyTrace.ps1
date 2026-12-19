@@ -670,11 +670,18 @@ function Test-CaptureComplete($Capture) {
   return $null -eq $Capture.Manifest -or [IO.File]::Exists((Join-Path $Capture.Path 'complete.txt'))
 }
 
-function Compress-Capture($Path) {
-  # Only include files produced by this collector. Never include raw ETW payloads.
-  $files = @(Get-ChildItem -LiteralPath $Path -File | Where-Object {
-    -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-\d{8}-\d{9}-[a-z0-9][a-z0-9-]{0,31}-[a-f0-9]{8}\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
-  })
+function Compress-Capture($Path, [string] $Snapshot) {
+  if ($Snapshot) {
+    $files = @(Get-Item -LiteralPath $Snapshot)
+    if ($files[0].LinkType -or $files[0].DirectoryName -ne $Path) { throw 'Invalid snapshot source.' }
+    $required = @($files[0].Name)
+  } else {
+    $required = @('capture.json','complete.txt')
+    # Only include files produced by this collector. Never include raw ETW payloads.
+    $files = @(Get-ChildItem -LiteralPath $Path -File | Where-Object {
+      -not $_.LinkType -and $_.Name -match '^(capture\.json|marks-\d{8}-\d{9}-[a-z0-9][a-z0-9-]{0,31}-[a-f0-9]{8}\.json|(timeline|win32|events)\.csv|(complete|decoder|etw-starting|etw-start|etw-stop)\.txt|stop\.request)$'
+    })
+  }
   $zip = Join-Path $Path 'diagnostics.zip'
   $temp = Join-Path $Path ([IO.Path]::GetRandomFileName())
   try {
@@ -686,7 +693,7 @@ function Compress-Capture($Path) {
     } finally { $archive.Dispose() }
     $check = [IO.Compression.ZipFile]::OpenRead($temp)
     try {
-      foreach ($name in 'capture.json','complete.txt') {
+      foreach ($name in $required) {
         if (!$check.GetEntry($name)) { throw "Missing $name" }
       }
       foreach ($file in $files) {
@@ -695,6 +702,11 @@ function Compress-Capture($Path) {
         if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
       }
     } finally { $check.Dispose() }
+    if ($Snapshot) {
+      [IO.File]::Move($temp, $zip)
+      [IO.File]::Delete($Snapshot)
+      return $zip
+    }
     # Publish only after the raw trace has a separate, non-overwriting destination.
     $raw = Join-Path $Path 'events.etl'
     if (Test-Path -LiteralPath $raw) {
@@ -1359,7 +1371,10 @@ switch ($Action) {
     Invoke-Recording -KeepFiles:$KeepFiles -Minutes $Minutes -SnapshotsOnly:$SnapshotsOnly -Guided -SnapshotDelay $DelaySeconds
   }
   'Snapshot' {
-    Write-CaptureObservation (Initialize-CaptureFolder 'snapshot') $Step $Result $DelaySeconds -Standalone -ObservedAt $ObservedAt
+    $path = Initialize-CaptureFolder 'snapshot'
+    $file = Write-CaptureObservation $path $Step $Result $DelaySeconds -Standalone -ObservedAt $ObservedAt
+    if ($KeepFiles) { return $file }
+    Compress-Capture $path -Snapshot $file
   }
   'Mark' {
     $capture = Get-CurrentCapture
