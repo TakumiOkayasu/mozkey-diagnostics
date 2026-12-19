@@ -9,13 +9,28 @@ using namespace resident;
 // A different app can emit diagnostic events while the target only sees
 // Raw Input. Evidence must never cross a marker, thread switch or lock.
 void TestEvidence() {
+	// A marker after focus was lost must not expose the preceding app.
+	std::vector<std::string> unfocused {
+		"t,11,20,resident,,state,focus=true ",
+		"t,11,20,mozkey,0,tip.keyboard.down,key=25",
+		"t,11,20,resident,,toggle.down,private",
+		"t,11,20,resident,,marker,hkl=0x04090409 focus=false provider=registered result=ime-x",
+	};
+	const auto counts = LimitToMarkedTargets(unfocused);
+	assert(counts.tip == 0 && unfocused.size() == 2);
+	assert(unfocused[0] == "t,0,0,resident,,state,focus=false");
+	assert(unfocused[1] == "t,0,0,resident,,marker,focus=false result=ime-x");
+	assert(CollectEvidence(unfocused).at(0).markerLine == 3);
+
 	std::vector<std::string> shared {
 		"t,11,20,resident,,state,hkl=0x04110411 focus=true ",
 		"t,11,20,resident,,toggle.down,private",
 		"t,10,20,resident,,state,focus=true",
 		"t,10,21,mozkey,0,tip.keyboard.down,key=25",
 		"t,10,20,mozkey,0,tip.keyboard.down,key=25",
-		"t,10,20,resident,,marker,result=stuck",
+		"t,10,20,resident,,marker,focus=true result=stuck",
+		"t,10,20,resident,,toggle.down,focus=false private",
+		"t,10,20,mozkey,0,tip.keyboard.down,key=25",
 	};
 	LimitToMarkedTargets(shared);
 	assert(shared.size() == 4);

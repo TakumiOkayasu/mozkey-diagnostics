@@ -272,7 +272,7 @@ struct Recorder {
 	}
 
 	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
-		const auto change = comparison.Observe(marker, state.pid, state.tid, state.layout);
+		const auto change = comparison.Observe(marker, state.pid, state.tid, state.focus ? state.layout : 0);
 		auto row = state.Line("marker");
 		const auto provider = resident::Registration(state.pid);
 		row += std::format("provider={} hklVsOpposite={} result=", provider, change);
