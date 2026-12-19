@@ -89,6 +89,14 @@ $exe = Join-Path $folder 'MozkeyDiagnostics.exe'
 Copy-Item ./MozkeyDiagnostics.exe $exe
 Push-Location $folder
 try {
+  # Compare the two real archives without a script, a new session or an extracted report.
+  $failure = if ($results[0].EndsWith('result=stuck')) { $created[0] } else { $created[1] }
+  $recovery = $created | Where-Object FullName -ne $failure.FullName
+  $comparison = & $exe -Action Compare -FailureZip "$($failure.FullName)/diagnostics.zip" -RecoveryZip "$($recovery.FullName)/diagnostics.zip"
+  if ($LASTEXITCODE -or "$comparison" -notmatch 'keyboard.*0 → 1' -or "$comparison" -notmatch 'openChange.*0 → 1' -or (Test-Path ./captures)) {
+    throw 'Standalone comparison missed the recovery or started a capture.'
+  }
+
   $help = & $exe --help
   if ($LASTEXITCODE -or !$help) { throw 'Missing standalone usage.' }
   $short = & $exe -h
