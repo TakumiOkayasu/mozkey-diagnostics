@@ -192,6 +192,8 @@ function Invoke-InputCase($Case, $Bundle) {
   $capture = & $collector -Action Status 6>$null
   $logs = Join-Path $Bundle 'logs'
   [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $capture 'diagnostics.zip'), $logs)
+  $sharedEvents = @(Import-Csv -LiteralPath (Join-Path $logs 'events.csv'))
+  Assert-True ($sharedEvents.Count -eq 0) 'Shared an unrelated ETW target.'
   $shown = @($screen | Where-Object { $_ -match 'vk=0x|scan=0x' })
   if ($passive -or $Case['Failure']) {
     Assert-True ($shown.Count -eq 0) 'Displayed keys without a validated packet.'
