@@ -7,8 +7,13 @@ on:
       - .github/scripts/Stage-DiagnosticInstaller.ps1
       - Build-DiagnosticTip.ps1
       - Mozkey-v1.4.0-diagnostics.patch
+      - Mozkey-545-focus.patch
   workflow_dispatch:
     inputs:
+      focus_recovery:
+        description: 'Include the focus recovery changes from Mozkey PR 545'
+        type: boolean
+        default: false
       confirm_qt_license:
         description: 'Accept the Qt OSS license for this diagnostic build'
         required: true
@@ -29,6 +34,8 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.user.login == github.repository_owner)
     runs-on: windows-2025
+    env:
+      FOCUS_RECOVERY: ${{ github.event_name == 'pull_request' || inputs.focus_recovery }}
     timeout-minutes: 150
     defaults:
       run:
@@ -46,14 +53,14 @@ jobs:
           path: m
           persist-credentials: false
       - name: Build the pinned x64 diagnostic MSI with the Qt OSS license
-        run: ./Build-DiagnosticTip.ps1 -MozkeyRoot ./m -Installer -ConfirmQtLicense
+        run: ./Build-DiagnosticTip.ps1 -MozkeyRoot ./m -Installer -ConfirmQtLicense -FocusRecovery:($env:FOCUS_RECOVERY -eq 'true')
       - name: Check the packaged TIP and stage only the MSI and checksum
         run: |
           ./.github/scripts/Stage-DiagnosticInstaller.ps1 `
-            -Installer ./m/src/bazel-bin/win32/installer/Mozc64.msi -Destination "$env:RUNNER_TEMP/diagnostic-msi"
+            -FocusRecovery:($env:FOCUS_RECOVERY -eq 'true') -Installer ./m/src/bazel-bin/win32/installer/Mozc64.msi -Destination "$env:RUNNER_TEMP/diagnostic-msi"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Mozkey-diagnostic-v1.4.0-x64
+          name: Mozkey-diagnostic-v1.4.0${{ env.FOCUS_RECOVERY == 'true' && '-545' || '' }}-x64
           path: ${{ runner.temp }}/diagnostic-msi/
           if-no-files-found: error
           retention-days: 7
