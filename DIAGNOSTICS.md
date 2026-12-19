@@ -19,8 +19,16 @@
 
 **1 回目はロックなし、2 回目は `-NoLock` を外してロックありで試します。**
 
+- 1回目
+
 ```powershell
 .\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad -NoLock
+```
+
+- 2回目
+
+```powershell
+.\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad
 ```
 
 「×」を調べる場合は `-Symptom A` を `-Symptom X` に変えます。
