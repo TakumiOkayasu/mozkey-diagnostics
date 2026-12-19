@@ -382,7 +382,15 @@ v1.4.0 で追加された入力開始・再開時のインジケーター処理�
 - `Native helpers` CI は下記コミットへのパッチ適用可否を検証します。
 - `Diagnostic TIP` CI は診断パッチとビルド手順に関係する PR の変更時、または手動で、x64 DLL のコンパイル・リンクとパッチ内で変更した既存テストを実行します。
 
-MSI の生成・導入・実機動作は別途確認してください。
+### CI で診断版 MSI を取得する
+
+[Diagnostic MSI](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/diagnostic-msi.yml) の成功した実行から
+`Mozkey-diagnostic-v1.4.0-x64` を展開します。`Get-FileHash .\Mozkey-diagnostic-v1.4.0-x64.msi` が
+同梱の `SHA256SUMS` と一致することを確認します。これは診断パッチを適用した非公式の Windows x64 版です。
+CI は MSI のファイル表で TIP の存在を確認します。インストールや入力の検証は行いません。
+
+管理者がこのリポジトリ内から対象ファイルの変更を PR にした場合、上流と同様に Qt OSS ライセンスの確認を明示してビルドします。
+手動実行時はライセンスを確認して同意欄を選択してください。ローカルでの通常のビルドは対話式のままです。
 
 ### DLL のビルドだけを検証する
 

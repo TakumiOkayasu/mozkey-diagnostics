@@ -124,6 +124,18 @@ try {
     }
   }
 
+  # Local builds keep the interactive license prompt. Only an explicit package build can confirm it.
+  Invoke-TestCase 'CI may confirm Qt only for an explicitly requested installer' {
+    & $buildScript -MozkeyRoot $checkout -Installer -ConfirmQtLicense
+    $qt = @($calls | Where-Object { $_.Arguments[0] -eq 'build_tools/build_qt.py' })
+    Assert-True ($qt.Count -eq 1 -and '--confirm_license' -in $qt[0].Arguments) 'Missing Qt confirmation.'
+  }
+
+  Invoke-TestCase 'a license flag alone cannot start a build' {
+    Assert-Rejected { & $buildScript -MozkeyRoot $checkout -ConfirmQtLicense } '-Installer'
+    Assert-True ($calls.Count -eq 0) 'Mutated the checkout before validating options.'
+  }
+
   # Package builds need the full dependency chain. The DLL-only shortcut omits WiX and Qt.
   Invoke-TestCase 'the installer uses the upstream x64 package prerequisites in order' {
     & $buildScript -MozkeyRoot $checkout -Installer

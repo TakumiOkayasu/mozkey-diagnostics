@@ -4,11 +4,14 @@
 param(
   [Parameter(Mandatory)][string] $MozkeyRoot,
   [Parameter(ParameterSetName = 'Verify')][string] $BuildEvents,
-  [Parameter(ParameterSetName = 'Package')][switch] $Installer
+  [Parameter(ParameterSetName = 'Package')][switch] $Installer,
+  [Parameter(ParameterSetName = 'Package')][switch] $ConfirmQtLicense
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($ConfirmQtLicense -and !$Installer) { throw 'Qt confirmation requires -Installer.' }
 
 function Invoke-DiagnosticCommand([string] $Command, [string[]] $Arguments) {
   # PowerShell 7.0 does not turn a native nonzero exit code into an exception.
@@ -28,7 +31,9 @@ function Build-Installer([string] $OutputPath) {
   } finally {
     Pop-Location
   }
-  Invoke-DiagnosticCommand 'python' @('build_tools/build_qt.py', '--release', '--target_arch=x64')
+  $qt = @('build_tools/build_qt.py', '--release', '--target_arch=x64')
+  if ($ConfirmQtLicense) { $qt += '--confirm_license' }
+  Invoke-DiagnosticCommand 'python' $qt
   Invoke-DiagnosticCommand 'bazelisk' @('build', 'package', '--config=oss_windows', '--config=release_build',
     '--platforms=//:windows-x86_64')
   if (!(Test-Path -LiteralPath $OutputPath -PathType Leaf) -or !(Get-Item -LiteralPath $OutputPath).Length) {
