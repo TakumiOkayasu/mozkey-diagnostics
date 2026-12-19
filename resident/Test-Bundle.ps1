@@ -7,7 +7,15 @@ $created = @(Get-ChildItem $root -Directory | Where-Object { $_.Name -ne 'privat
 if ($created.Count -ne 2) { throw 'Expected a failure and a recovery capture.' }
 $results = foreach ($dir in $created) {
   $path = $dir.FullName
-  if (!(Test-Path "$root/private/$($dir.Name)/events.etl") -or @(Get-ChildItem $path -File).Count -ne 1) { throw 'Incomplete bundle.' }
+  $private = Join-Path $root 'private' $dir.Name
+  if (@(Get-ChildItem -LiteralPath $private -File).Count -ne 1) { throw 'Incomplete private trace cleanup.' }
+  if (!(Test-Path "$private/events.etl") -or @(Get-ChildItem $path -File).Count -ne 1) { throw 'Incomplete bundle.' }
+  $archive = [IO.Compression.ZipFile]::OpenRead("$path/diagnostics.zip")
+  try {
+    if ((($archive.Entries.FullName | Sort-Object) -join ',') -cne 'report.json,timeline.csv') {
+      throw 'Unexpected files in the shareable archive.'
+    }
+  } finally { $archive.Dispose() }
   Expand-Archive -LiteralPath "$path/diagnostics.zip" -DestinationPath "$path/check"
   $report = Get-Content "$path/check/report.json" -Raw | ConvertFrom-Json
   $rows = @(Import-Csv "$path/check/timeline.csv")
