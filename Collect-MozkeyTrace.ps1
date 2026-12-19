@@ -739,7 +739,10 @@ function Complete-Capture($Capture) {
   [IO.File]::WriteAllText((Join-Path $Capture.Path 'complete.txt'), [DateTimeOffset]::UtcNow.ToString('o'), $utf8)
   if ($Capture.Manifest -and $Capture.Manifest.PSObject.Properties['Bundle'] -and $Capture.Manifest.Bundle) {
     try { Compress-Capture $Capture.Path }
-    catch { Write-Warning "ZIP の作成または後片付けに失敗しました。保存先を確認してください。$($_.Exception.Message)" }
+    catch {
+      Write-Warning '記録は停止しましたが、ZIP の保存または後片付けに失敗しました。記録先と private を確認してください。' -WarningAction Continue
+      throw
+    }
   }
 }
 
