@@ -72,6 +72,10 @@ fs::path Root() {
 	return captureDir;
 }
 
+fs::path PrivateTrace(const fs::path &captureDir) {
+	return captureDir.parent_path() / "private" / captureDir.filename() / "events.etl";
+}
+
 void Zip(const fs::path &captureDir) {
 	wchar_t system[MAX_PATH] {};
 	const auto length = GetSystemDirectoryW(system, MAX_PATH);
@@ -151,7 +155,7 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	unsigned tip {};
 	unsigned rejected {};
 	const auto summary = ReadTrace(
-		captureDir / "events.etl",
+		PrivateTrace(captureDir),
 		[] {},
 		[&](const Event &event) {
 			auto line = resident::DecodeRow(event);
@@ -247,7 +251,12 @@ struct Recorder {
 		session = L"Mozkey472-" + suffix;
 		captureDir = Root() / suffix;
 		Check(fs::create_directory(captureDir), "capture directory");
-		const int status = StartTraceSession(session, captureDir / "events.etl", true);
+		const auto trace = PrivateTrace(captureDir);
+		const auto storage = trace.parent_path().parent_path();
+		fs::create_directory(storage);
+		Check((GetFileAttributesW(storage.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0, "private directory");
+		Check(fs::create_directory(trace.parent_path()), "trace directory");
+		const int status = StartTraceSession(session, trace, true);
 		Check(status == 0, "ETW start/provider (run as administrator)");
 		running = true;
 		lastSampleMs = 0;

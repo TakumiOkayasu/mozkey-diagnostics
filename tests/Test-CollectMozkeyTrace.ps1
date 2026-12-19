@@ -817,7 +817,9 @@ try {
     $folder = $out[-1]
     Assert-True (($out -join ' ') -match 'Editor.*PID=12') 'No app shown when using the default target.'
     Assert-True (($out -join ' ') -match 'External' -and ($out -join ' ') -match '0x04090409') 'Missing capture conditions.'
-    Assert-True (((Get-ChildItem $folder -Name | Sort-Object) -join ',') -eq 'diagnostics.zip,events.etl') 'Unexpected output files.'
+    Assert-True (((Get-ChildItem $folder -Name | Sort-Object) -join ',') -eq 'diagnostics.zip') 'Unexpected output files.'
+    $private = Join-Path $captureRoot 'private' (Split-Path $folder -Leaf) 'events.etl'
+    Assert-True ([IO.File]::ReadAllText($private) -eq 'fixture') 'Lost the original trace.'
     $dest = Join-Path $captureRoot 'unpacked'
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $folder 'diagnostics.zip'), $dest)
     $info = Get-Content (Join-Path $dest 'capture.json') -Raw | ConvertFrom-Json
@@ -825,6 +827,23 @@ try {
     Assert-True (((Import-Csv (Join-Path $dest 'timeline.csv')).event -join ',') -eq 'baseline,before,after') 'Lost timeline.'
     [void](& $invokeCollector -KeepFiles -Action Stop)
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'Stopped a closed session twice.'
+  }
+
+  # Never replace a previous trace or advertise a ZIP next to an unseparated ETL.
+  Invoke-TestCase 'a private trace collision keeps both originals' {
+    $folder = Join-Path $captureRoot 'capture-test'
+    $private = Join-Path $captureRoot 'private/capture-test'
+    [void][IO.Directory]::CreateDirectory($folder)
+    [void][IO.Directory]::CreateDirectory($private)
+    foreach ($name in 'capture.json','complete.txt','events.etl') {
+      [IO.File]::WriteAllText((Join-Path $folder $name), 'new')
+    }
+    [IO.File]::WriteAllText((Join-Path $private 'events.etl'), 'previous')
+    $failed = $false
+    try { Compress-Capture $folder } catch { $failed = $true }
+    Assert-True ($failed -and !(Test-Path (Join-Path $folder 'diagnostics.zip'))) 'Published a mixed folder.'
+    Assert-True ([IO.File]::ReadAllText((Join-Path $folder 'events.etl')) -eq 'new' -and
+      [IO.File]::ReadAllText((Join-Path $private 'events.etl')) -eq 'previous') 'Overwrote a trace.'
   }
 
   Invoke-TestCase 'ETW collision preserves the original status without stopping another trace' {
