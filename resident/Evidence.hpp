@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <format>
+#include <set>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -29,6 +31,57 @@ inline std::string_view NextField(std::string_view &row) {
 	const auto field = row.substr(0, separator);
 	row.remove_prefix(separator + 1);
 	return field;
+}
+
+struct SharedCounts {
+	unsigned tip {};
+	unsigned tsf {};
+};
+
+// Work on the sorted rows before assigning evidence line numbers. Keep an
+// anonymous boundary so returning to the same app cannot join two observations.
+inline SharedCounts LimitToMarkedTargets(std::vector<std::string> &lines) {
+	using Target = std::pair<std::string, std::string>;
+	std::set<Target> marked;
+	for (std::string_view row : lines) {
+		NextField(row);
+		const auto pid = NextField(row);
+		const auto tid = NextField(row);
+		if (NextField(row) == "resident" && NextField(row).empty() && NextField(row) == "marker" &&
+			!pid.empty() && !tid.empty() && pid != "0" && tid != "0") {
+			marked.emplace(pid, tid);
+		}
+	}
+	SharedCounts counts {};
+	Target active;
+	for (auto &line : lines) {
+		std::string_view row = line;
+		const auto utc = NextField(row);
+		const Target target {NextField(row), NextField(row)};
+		const auto source = NextField(row);
+		NextField(row);
+		const auto event = NextField(row);
+		if (source == "resident") {
+			const bool boundary = event == "lock" || event == "unlock";
+			const bool known = marked.contains(target);
+			active = !boundary && known && !row.contains("focus=false") ? target : Target {};
+			if (!known && event != "marker") {
+				if (event.starts_with("toggle.")) {
+					line.clear();
+				} else {
+					line = std::format("{},0,0,resident,,{},focus=false", utc, boundary ? event : "state");
+				}
+			}
+		} else if (active.first.empty() || target != active) {
+			line.clear();
+		} else if (source == "mozkey") {
+			++counts.tip;
+		} else {
+			++counts.tsf;
+		}
+	}
+	std::erase(lines, std::string {});
+	return counts;
 }
 
 inline std::vector<Evidence> CollectEvidence(const std::vector<std::string> &lines) {

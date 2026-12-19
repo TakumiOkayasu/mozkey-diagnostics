@@ -561,7 +561,7 @@ try {
     $rows = @(Import-Csv (Join-Path $dest 'timeline.csv'))
     Assert-True (($rows.event -join ',') -eq 'baseline,unlock,before,after' -and !($rows.pid -ne '12')) 'Wrong app in comparison.'
     $info = Get-Content (Join-Path $dest 'capture.json') -Raw | ConvertFrom-Json
-    Assert-True ($info.TargetProcess -ceq 'editor') 'Lost the requested process name.'
+    Assert-True (!$info.PSObject.Properties['TargetProcess']) 'Shared the requested process name.'
   }
 
   # Neither an inaccessible name nor a similar name should trigger collection.
@@ -844,6 +844,44 @@ try {
     Assert-True ($failed -and !(Test-Path (Join-Path $folder 'diagnostics.zip'))) 'Published a mixed folder.'
     Assert-True ([IO.File]::ReadAllText((Join-Path $folder 'events.etl')) -eq 'new' -and
       [IO.File]::ReadAllText((Join-Path $private 'events.etl')) -eq 'previous') 'Overwrote a trace.'
+  }
+
+  Invoke-TestCase 'a missing or unstable target authorizes no shared ETW events' {
+    $folder = & $invokeCollector -Action Record -SnapshotsOnly -Minutes 1 -KeepFiles
+    function Get-ForegroundSnapshot {
+      [ordered]@{ ForegroundStableDuringRead = $false; ForegroundProcessId = 12; FocusThreadId = 34 }
+    }
+    $null = Write-CaptureObservation $folder 'changing' 'Observed' 0
+    [IO.File]::WriteAllLines("$folder/events.csv", [string[]]@(
+      'utc,pid,tid,source,event_id,event,details,jst','t,12,34,mozkey,1,tip.focus.snapshot,document=1,j'))
+    Compress-Capture $folder
+    $dest = Join-Path $captureRoot 'check'
+    [IO.Compression.ZipFile]::ExtractToDirectory("$folder/diagnostics.zip", $dest)
+    Assert-True (@(Get-Content "$dest/events.csv").Count -eq 1) 'Unstable focus exposed a background event.'
+  }
+
+  Invoke-TestCase 'shared evidence is limited to stable target threads' {
+    $folder = & $invokeCollector -Action Record -SnapshotsOnly -Minutes 1 -KeepFiles
+    function Get-ForegroundSnapshot {
+      [ordered]@{ ForegroundStableDuringRead = $true; ForegroundProcessId = 12; FocusThreadId = 34
+        ForegroundApplication = 'personal'; InputServices = @('private'); PowerEvents = @(42) }
+    }
+    $file = Write-CaptureObservation $folder 'focus' 'Observed' 0
+    $rows = @('utc,pid,tid,source,event_id,event,details,jst',
+      't,12,34,mozkey,1,tip.focus.snapshot,document=1,j',
+      't,12,35,mozkey,1,tip.focus.snapshot,wrongThread,j',
+      't,13,34,mozkey,1,tip.focus.snapshot,otherApp,j')
+    [IO.File]::WriteAllLines("$folder/events.csv", [string[]]$rows)
+    [IO.File]::WriteAllLines("$folder/timeline.csv", [string[]]$rows)
+    Compress-Capture $folder
+    $dest = Join-Path $captureRoot 'check'
+    [IO.Compression.ZipFile]::ExtractToDirectory("$folder/diagnostics.zip", $dest)
+    foreach ($name in 'events.csv','timeline.csv') {
+      $saved = @(Import-Csv "$dest/$name")
+      Assert-True ($saved.Count -eq 1 -and $saved[0].details -eq 'document=1') "Unrelated events in $name."
+    }
+    $json = Get-Content (Join-Path $dest (Split-Path $file -Leaf)) -Raw
+    Assert-True ($json -notmatch 'ForegroundApplication|InputServices|PowerEvents' -and $json -match 'FocusThreadId') 'Leaked local context.'
   }
 
   Invoke-TestCase 'ETW collision preserves the original status without stopping another trace' {
