@@ -12,8 +12,11 @@ Windows のロック解除後に「A」から「あ」に切り替わらない�
 - [常駐させて異常と復旧を記録する](#作業中の異常と復旧を記録する-windows-x64)
 - [メモ帳でロックの有無を比べる][lock]
 
-手動診断と ZIP の暗号化には PowerShell 7.5 以降 (x64) が必要です。
-インストール先は `%ProgramFiles%\PowerShell\7` です。
+手動診断と ZIP の暗号化には `%ProgramFiles%\PowerShell\7` の PowerShell 7.5 以降 (x64) が必要です。
+
+`sudo` で始まるコマンドを使う場合は [Sudo for Windows] を有効にします (Windows 11 24H2 以降)。
+対話入力には既定の「新しいウィンドウ」を使ってください。
+`sudo` が使えない場合は、管理者としてターミナルを開き、先頭の `sudo` を外します。
 
 ## 症状が出るまで待つ
 
@@ -33,7 +36,12 @@ EXE のフォルダーで PowerShell を開きます。管理者権限は不要�
 Raw Input で記録するのは Alt を押しながら操作した切り替え候補のキーだけです。
 JIS の半角/全角キーを単独で押しても記録されません。
 
-`MozkeyDiagnostics.exe` を引数なしで「管理者として実行」します。PowerShell は不要です。
+EXE のフォルダーで次を実行します。PowerShell は不要です。
+
+```powershell
+sudo .\MozkeyDiagnostics.exe
+```
+
 「待機中です」と表示されたら、入力欄を離れずに次のキーを押します。
 
 | 状況 | 操作 |
@@ -75,6 +83,7 @@ JIS の半角/全角キーを単独で押しても記録されません。
 展開には AES 対応の ZIP ソフトが必要です。ファイル名は暗号化されず、作業用のログが平文で残る場合があります。
 
 [Native helpers]: https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml
+[Sudo for Windows]: https://learn.microsoft.com/ja-jp/windows/advanced-settings/sudo/
 [lock]: https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md#ロック解除の前後を記録する
 [logs]: https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md#ログの読み方
 [tip]: https://github.com/TakumiOkayasu/mozkey-diagnostics/blob/main/DIAGNOSTICS.md#診断版-mozkey-を導入する

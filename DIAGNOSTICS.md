@@ -1,7 +1,7 @@
 # Mozkey のロック解除後の入力を調べる
 
 「A」から「あ」に切り替わらない、または IME に「×」が出る場合は、まず同じ入力欄でロックの有無を比べます。
-通常の記録は [診断用 EXE](README.md#exe-1本で診断する-windows-x64) だけで始められます。
+[診断用 EXE を準備](README.md#exe-1本で診断する-windows-x64) し、EXE のフォルダーで PowerShell を開きます。
 
 | 目的 | 手順 |
 | --- | --- |
@@ -14,21 +14,19 @@
 
 ## ロック解除の前後を記録する
 
-メモ帳の空の文書で Mozkey を選び、EXE のフォルダーで管理者として PowerShell 7.5 以降 (x64) を開きます。
+メモ帳の空の文書で Mozkey を選びます。
 パスワード欄や PIN 欄では試さないでください。
 
-**1 回目はロックなし、2 回目は `-NoLock` を外してロックありで試します。**
-
-- 1回目
+1 回目はロックなしで試します。
 
 ```powershell
-.\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad -NoLock
+sudo .\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad -NoLock
 ```
 
-- 2回目
+2 回目はロックありで試します。
 
 ```powershell
-.\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad
+sudo .\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad
 ```
 
 「×」を調べる場合は `-Symptom A` を `-Symptom X` に変えます。
@@ -49,31 +47,31 @@ US と JIS は別々に記録し、実際に試したキーを控えます。Win
 
 ## 症状が出るまで待つ
 
-表から 1 行選び、引数を `.\MozkeyDiagnostics.exe` の後に付けて実行します。
-対象の入力欄にカーソルを置いたまま、Ctrl+Shift と表のキーを同時に押します。
+表からコマンドを 1 つ選んで実行します。入力欄を離れずに Ctrl+Shift と表のキーを同時に押します。
 
-| EXE に付ける引数 | 記録するタイミング | 終了 |
+| コマンド | 記録 | 終了 |
 | --- | --- | --- |
-| `-Action Watch -SnapshotsOnly` | 症状に気づいたら F9 | F9 で保存して終了。症状の合図を残さず終える場合は F11 |
-| `-Action Watch` | 管理者として起動し、症状に気づいたら F9。発生前の Windows イベント (ETW) も記録 | F9 で保存して終了。中止は F11 |
-| `-Action WatchImeX -SnapshotsOnly` | Zed などで「×」なしは F8、ありは F9。何度でも記録可能 | F11 で保存 |
+| `.\MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly` | 症状が出た瞬間の状態 | F9 で保存して終了。中止は F11 |
+| `sudo .\MozkeyDiagnostics.exe -Action Watch` | 発生前の Windows イベント (ETW) も記録 | F9 で保存して終了。中止は F11 |
+| `.\MozkeyDiagnostics.exe -Action WatchImeX -SnapshotsOnly` | 「×」なしは F8、ありは F9。何度でも記録可能 | F11 で保存 |
 
 `-Minutes 20` で待機を 20 分に制限できます。ロック中も時間に含み、スリープ・休止中は除きます。
 引数なしで起動した場合のキー割り当ては [常駐時の操作](README.md#作業中の異常と復旧を記録する-windows-x64) を参照してください。
 
-その場で 1 回だけ保存するには `-Action Snapshot` を使います。`snapshot-*.json` 1 件を ZIP に保存します。
-質問に答えながら進める場合は `-Action Guided`、手動で時刻を残す場合は記録中に `-Action Mark` と `-ObservedAt` を使います。
+- その場で 1 回だけ保存するには `-Action Snapshot` を使います。ZIP の中身は `snapshot-*.json` 1 件です。
+- 質問に答えながら ETW も記録するには `sudo .\MozkeyDiagnostics.exe -Action Guided` を実行します。
+- 手動で時刻を残す場合は記録中に `-Action Mark` と `-ObservedAt` を使います。
 
 ## キーとクリックを記録する
 
 操作する前の状態も必要なら、先に [ロック解除の前後を記録](#ロック解除の前後を記録する) してください。
 
-以下は管理者の PowerShell で実行します。`-RequireEtw` を指定すると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で終了します。
+`-RequireEtw` を指定すると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で終了します。
 
 ### 4 項目をまとめて比較する
 
 ```powershell
-.\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -Minutes 20
+sudo .\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -Minutes 20
 ```
 
 1. ロック前に下の 4 項目を試し、結果を控えます。各切り替えの前は「A」に戻し、メニューは Esc で閉じます。
@@ -93,7 +91,7 @@ US と JIS は別々に記録し、実際に試したキーを控えます。Win
 ### 診断版でキーとクリックの受信を追う
 
 ```powershell
-.\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
+sudo .\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -TipSnapshot -Minutes 20
 ```
 
 このモードでは **キー操作の結果を記録してから** クリックを試します。
@@ -105,13 +103,13 @@ US と JIS は別々に記録し、実際に試したキーを控えます。Win
 
 ## 記録を止める
 
-停止キーが効かない場合は、別の PowerShell から同じ EXE で次を実行します。ETW 使用時は管理者として開きます。
+停止キーが効かない場合は、同じ EXE のフォルダーで別の PowerShell を開きます。
 
-```powershell
-.\MozkeyDiagnostics.exe -Action Stop
-```
+- ETW を記録中なら `sudo .\MozkeyDiagnostics.exe -Action Stop`
+- `-SnapshotsOnly` で開始した場合は `.\MozkeyDiagnostics.exe -Action Stop`
 
-保存結果は記録を開始した画面で確認します。保存先は `-Action Status` でも確認できます。
+保存結果は記録を開始した画面で確認します。
+画面が閉じた場合は `.\MozkeyDiagnostics.exe -Action Status` で保存先を確認してください。
 ZIP の保存に失敗したら、[次の記録を始める前に再保存](README.md#ログを確認する)してください。
 
 ## ログの読み方
@@ -235,7 +233,8 @@ F8 の記録は `ime-x-absent`、F9 は `ime-x-present` です。
 1. 成果物を個別に展開し、各フォルダーで `Get-FileHash .\*.msi` の結果を `SHA256SUMS` と照合します。
 2. 一致したら MSI 名、ハッシュ、導入日時を控え、1 つだけインストールします。対象アプリを起動し直します。
 3. [ロックなし・ありの比較](#ロック解除の前後を記録する) に `-TipSnapshot` を付けます。
-   終了時の表示が表と違う場合や「診断版は未確認」と出た記録は、版の比較から外します。
+   終了時の表示が表と違う場合や「診断版は未確認」と出た場合は、版の比較から外します。
+   結果を確認する前に画面が閉じる場合は、管理者として PowerShell を開き、`sudo` を外してやり直します。
 4. [導入前の状態に戻して](#診断後に通常版へ戻す)、もう一方も同じ配列・アプリ・操作で試します。
 
 版の判定には操作前後の `tip.diagnostic.build` を使います。
@@ -300,9 +299,9 @@ git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../m
 MSI の場合は Qt のライセンスを確認してください。出力先はチェックアウト先の `src\bazel-bin\win32\installer\Mozc64.msi` です。
 自動ではインストールしません。
 
-診断版の導入後に応答を検証するには、管理者の PowerShell で次を実行します。
+診断版の導入後に応答を検証するには、次を実行します。
 案内から 10 秒以内にメモ帳の空欄へ戻り、操作せずに待ちます。
 
 ```powershell
-pwsh -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1 -NativeTip
+sudo pwsh -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1 -NativeTip
 ```
