@@ -23,6 +23,28 @@ bool ValidSessionName(std::wstring_view name)
 	return session_id.find_first_not_of(L"0123456789abcdef") == std::wstring_view::npos;
 }
 
+int PrintStartResult(const mozkey::trace::TraceStartResult& result)
+{
+	mozkey::PrintLine(stdout, "start_status={}", result.start_status);
+	if (result.start_status == 0) {
+		mozkey::PrintLine(stdout, "mozkey_enable={}\nwindows_tsf_enable={}\nwindows_tsf_ui_enable={}",
+			result.mozkey_enable, result.windows_tsf_enable, result.windows_tsf_ui_enable);
+		if (result.rollback_status.has_value()) {
+			mozkey::PrintLine(stdout, "stop_status={}", *result.rollback_status);
+		}
+	}
+	return static_cast<int>(result.ExitStatus());
+}
+
+int PrintControlResult(const mozkey::trace::TraceControlResult& result)
+{
+	mozkey::PrintLine(stdout, "control_status={}", result.status);
+	if (result.status == 0) {
+		mozkey::PrintLine(stdout, "events_lost={}\tlog_buffers_lost={}", result.events_lost, result.log_buffers_lost);
+	}
+	return static_cast<int>(result.status);
+}
+
 } // namespace
 
 int RunTraceControl(int argc, wchar_t** argv)
@@ -41,16 +63,16 @@ int RunTraceControl(int argc, wchar_t** argv)
 			const bool path_fits_buffer = path.size() <= mozkey::trace::kMaxTracePathLength;
 
 			if (path_fits_buffer) {
-				return mozkey::trace::StartTraceSession(args[2], path);
+				return PrintStartResult(mozkey::trace::StartTraceSession(args[2], path));
 			}
 		}
 
 		if (is_stop_request) {
-			return mozkey::trace::StopTraceSession(args[2]);
+			return PrintControlResult(mozkey::trace::StopTraceSession(args[2]));
 		}
 
 		if (is_query_request) {
-			return mozkey::trace::QueryTraceSession(args[2]);
+			return PrintControlResult(mozkey::trace::QueryTraceSession(args[2]));
 		}
 	}
 

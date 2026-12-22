@@ -455,11 +455,19 @@ function Export-Trace($Path) {
   }
 }
 
-function Open-EtwSession($Capture, [switch] $Required) {
+function Read-EtwStatus($Output, [string] $Name) {
+  $prefix = "$Name="
+  $fields = @((-split ($Output -join ' ')) | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) })
+  $value = [uint32] 0
+  if ($fields.Count -eq 1 -and [uint32]::TryParse($fields[0].Substring($prefix.Length),
+      [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref] $value)) {
+    return $value
+  }
+}
+
+function Open-EtwSession($Capture) {
   if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
-    if ($Required) { throw 'ETW の開始に必要な MozkeyTraceControl.exe が見つかりません。' }
-    Write-Warning 'MozkeyTraceControl.exe が見つかりません。入力先の状態だけを記録します。'
-    return
+    throw 'ETW の開始に必要な MozkeyTraceControl.exe が見つかりません。'
   }
 
   if ($nativeBuildScript) {
@@ -472,40 +480,42 @@ function Open-EtwSession($Capture, [switch] $Required) {
   $startOutput = & $controller start $session (Join-Path $path 'events.etl')
   $startCode = $LASTEXITCODE
   $startOutput | Set-Content -LiteralPath (Join-Path $path 'etw-start.txt') -Encoding ASCII
-  if ($startCode -ne 0) {
-    if ($startCode -eq 183) {
-      Write-Information 'ETW セッション名または GUID が競合しました。既存セッションは停止しません。'
-    }
-    if ($Required) {
-      $message = "ETW を開始できませんでした (コード $startCode)。etw-start.txt を確認してください。"
-      if ($startCode -eq 5) { $message += ' 管理者として開いた PowerShell でやり直してください。' }
-      throw $message
-    }
-    Write-Warning "ETW を開始できませんでした（状態コード $startCode）。操作結果とスナップショットは記録します。ETW の詳細は etw-start.txt を確認してください。"
-    if ($startCode -eq 5) {
-      Write-Warning 'ETW が必要な場合は、いったん記録を止め、管理者として開いた PowerShell でやり直してください。'
-    }
-    return
+  $unconfirmed = foreach ($name in 'start_status', 'mozkey_enable', 'windows_tsf_enable', 'windows_tsf_ui_enable') {
+    $status = Read-EtwStatus $startOutput $name
+    if ($null -eq $status) { "$name=不明" }
+    elseif ($status -ne 0) { "$name=$status" }
   }
-
-  if ($Required -and $startOutput -notcontains 'mozkey_enable=0') {
-    $mozkeyStatus = $startOutput -like 'mozkey_enable=*'
-    throw "ETW の Mozkey プロバイダーを有効にできませんでした。$mozkeyStatus を etw-start.txt で確認してください。"
+  if ($startCode -ne 0 -or $unconfirmed) {
+    $message = "ETW を開始できませんでした (コード $startCode)。$($unconfirmed -join ', ')。etw-start.txt を確認してください。"
+    $startStatus = Read-EtwStatus $startOutput 'start_status'
+    if ($startStatus -eq 183 -or ($null -eq $startStatus -and $startCode -eq 183)) {
+      $message += ' セッション名が競合しました。実行中の記録を確認してからやり直してください。'
+    } elseif ($startStatus -eq 5 -or $startCode -eq 5) {
+      $message += ' 管理者として開いた PowerShell でやり直してください。'
+    }
+    throw $message
   }
+  Write-Information 'ETW を開始しました。'
+}
 
-  $unconfirmed = @('mozkey_enable', 'windows_tsf_enable', 'windows_tsf_ui_enable' |
-    Where-Object { $startOutput -notcontains "$_=0" })
-  if ($unconfirmed.Count -gt 0) {
-    Write-Warning "一部の ETW プロバイダーを有効にできませんでした（$($unconfirmed -join ', ')）。取れたイベントは保存します。詳細は etw-start.txt を確認してください。"
-  } else {
-    Write-Information 'ETW を開始しました。'
+function Write-EtwLossWarning($StopOutput) {
+  $events = Read-EtwStatus $StopOutput 'events_lost'
+  $buffers = Read-EtwStatus $StopOutput 'log_buffers_lost'
+  if ($null -eq $events -or $null -eq $buffers) {
+    Write-Warning 'ETW は停止しました。終了時の欠落件数を確認できなかったため、記録は不完全です。'
+  } elseif ($events -ne 0 -or $buffers -ne 0) {
+    Write-Warning "ETW の記録は不完全です (events_lost=$events, log_buffers_lost=$buffers)。"
   }
 }
 
 function Close-EtwSession($Capture) {
   $log = Join-Path $Capture.Path 'etw-stop.txt'
-  if ([IO.File]::Exists($log) -and [IO.File]::ReadAllLines($log) -contains 'control_status=0') {
-    return
+  if ([IO.File]::Exists($log)) {
+    $previous = [IO.File]::ReadAllLines($log)
+    if ((Read-EtwStatus $previous 'control_status') -in 0, 234, 4201) {
+      Write-EtwLossWarning $previous
+      return
+    }
   }
   if (-not (Test-Path -LiteralPath $controller -PathType Leaf)) {
     throw 'MozkeyTraceControl.exe を元のフォルダーに戻し、-Action Stop で記録を止めてください。'
@@ -514,13 +524,11 @@ function Close-EtwSession($Capture) {
   $stopCode = $LASTEXITCODE
   $stopOutput | Set-Content -LiteralPath $log -Encoding ASCII
   # ERROR_MORE_DATA and ERROR_WMI_INSTANCE_NOT_FOUND both leave the session stopped.
-  if ($stopCode -eq 234 -or $stopCode -eq 4201) {
-    if (Test-Path -LiteralPath (Join-Path $Capture.Path 'events.etl') -PathType Leaf) {
-      Write-Warning "ETW は停止しました。終了時の欠落件数は取得できませんでした（状態コード $stopCode）。変換後の decoder.txt を確認してください。"
-    }
-  } elseif ($stopCode -ne 0) {
+  $stopStatus = Read-EtwStatus $stopOutput 'control_status'
+  if ($stopCode -notin 234, 4201 -and ($stopCode -ne 0 -or $stopStatus -ne 0)) {
     throw "ETW を停止できませんでした（状態コード $stopCode）。記録を始めたユーザーで管理者 PowerShell を開き、-Action Stop を実行してください。"
   }
+  Write-EtwLossWarning $stopOutput
 }
 
 function Read-ReportEntry($Archive, $Name, $Limit) {
@@ -547,7 +555,8 @@ function Read-ResidentMarkers($Path) {
     $lines = (Read-ReportEntry $archive 'timeline.csv' 32MB) -split '\r?\n'
     if ($report.schema -ne 1 -or $report.markers -ne $report.evidence.Count -or
         $lines[0] -cne 'utc,pid,tid,source,event_id,event,details') { throw 'Invalid report' }
-    $loss = $report.historyTruncated -or $report.rejected -or $report.eventsLost -or $report.buffersLost
+    $unknownLoss = $report.PSObject.Properties['traceLossKnown'] -and -not $report.traceLossKnown
+    $loss = $unknownLoss -or $report.historyTruncated -or $report.rejected -or $report.eventsLost -or $report.buffersLost
     $previous = 1
     foreach ($item in $report.evidence) {
       $line = [int]$item.markerLine
@@ -886,9 +895,12 @@ function Compress-Capture($Path, [string] $Snapshot, [switch] $Encrypt) {
 function Complete-Capture($Capture) {
   $etw = Join-Path $Capture.Path 'etw-start.txt'
   $startLog = if ([IO.File]::Exists($etw)) { [IO.File]::ReadAllLines($etw) }
+  # A nonzero StartTrace status, including a collision, never grants ownership.
   $startFailed = $startLog -match '^start_status=[1-9][0-9]*$'
+  $alreadyStopped = (Read-EtwStatus $startLog 'stop_status') -in 0, 234, 4201
   $attempted = Test-Path -LiteralPath (Join-Path $Capture.Path 'etw-starting.txt') -PathType Leaf
-  if (($attempted -or $startLog -contains 'start_status=0') -and -not $startFailed) {
+  $hasTrace = [IO.File]::Exists((Join-Path $Capture.Path 'events.etl'))
+  if (($startLog -contains 'start_status=0' -or ($attempted -and $hasTrace)) -and !$startFailed -and !$alreadyStopped) {
     Close-EtwSession $Capture
   }
 
@@ -1436,7 +1448,7 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
     if ($SnapshotsOnly) {
       Write-Information '入力先の状態だけを記録します。'
     } else {
-      Open-EtwSession $capture -Required:$RequireEtw
+      Open-EtwSession $capture
     }
 
     $deadline = if ($Minutes -gt 0) { (Get-ActiveTime) + [uint64] [TimeSpan]::FromMinutes($Minutes).Ticks }

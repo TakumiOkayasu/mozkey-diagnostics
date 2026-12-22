@@ -16,10 +16,18 @@ switch ($Command) {
       exit $fakeStartCode
     }
     [IO.File]::WriteAllText($Trace, 'fixture')
-    'start_status=0', "mozkey_enable=$fakeMozkeyEnableCode", 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0'
+    if ($null -ne $fakeStartOutput) {
+      $fakeStartOutput
+    } else {
+      'start_status=0', "mozkey_enable=$fakeMozkeyEnableCode", 'windows_tsf_enable=0', 'windows_tsf_ui_enable=0'
+    }
     exit 0
   }
   'stop' {
+    if ($null -ne (Get-Variable -Name fakeStopOutput -ValueOnly -ErrorAction Ignore)) {
+      $fakeStopOutput
+      exit $fakeStopCode
+    }
     "control_status=$fakeStopCode"
     if ($fakeStopCode -eq 0) {
       'events_lost=3', 'log_buffers_lost=2'

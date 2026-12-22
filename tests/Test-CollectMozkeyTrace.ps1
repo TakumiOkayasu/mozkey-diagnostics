@@ -35,7 +35,9 @@ function Invoke-TestCase($Name, [scriptblock] $Test) {
   [void][IO.Directory]::CreateDirectory($captureRoot)
   $currentFile = Join-Path $captureRoot 'current.txt'
   $fakeStopCode = 0
+  $fakeStopOutput = $null
   $fakeStartCode = 0
+  $fakeStartOutput = $null
   $fakeMozkeyEnableCode = 0
   $fakeControllerCalls.Clear()
   $exported.Clear()
@@ -1009,12 +1011,12 @@ try {
 
   Invoke-TestCase 'ETW collision preserves the original status without stopping another trace' {
     $fakeStartCode = 183
-    $folder = & $invokeCollector -Action Record -Minutes 1 3>$null
+    $failure = try { & $invokeCollector -Action Record -KeepFiles -Minutes 1 3>$null } catch { $_ }
+    $folder = (Get-CurrentCapture).Path
+    Assert-True ($failure.Exception.Message -match '183') 'The collision was not reported as a start failure.'
     Assert-True (($fakeControllerCalls -join ',') -eq 'start') 'Tried to stop another trace.'
-    Assert-True (((Get-ChildItem $folder -Name) -join ',') -eq 'diagnostics.zip') 'Invented an ETL.'
-    $dest = Join-Path $captureRoot 'collision'
-    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $folder 'diagnostics.zip'), $dest)
-    Assert-True ((Get-Content (Join-Path $dest 'etw-start.txt')) -eq 'start_status=183') 'Lost the original error.'
+    Assert-True (!(Test-Path -LiteralPath (Join-Path $folder 'events.etl'))) 'Invented an ETL.'
+    Assert-True ((Get-Content (Join-Path $folder 'etw-start.txt')) -eq 'start_status=183') 'Lost the original error.'
   }
 
   # ETW has already stopped. A packaging error must reach the EXE without stopping it again.
@@ -1291,15 +1293,17 @@ try {
     Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'The interrupted trace was not stopped.'
   }
 
-  Invoke-TestCase 'a diagnosis with no ETW still saves Win32 data but a TIP request requires ETW' {
+  Invoke-TestCase 'standalone snapshot never starts ETW' {
     $fakeStartCode = 5
     function Get-InputState { New-InputState }
-    [void](& $invokeCollector -KeepFiles -Symptom X -NoLock 3>$null)
-    $rows = @(Import-Csv (Join-Path (Get-CurrentCapture).Path 'timeline.csv'))
-    Assert-True ($rows[-1].event -eq 'after' -and -not ($rows.source -ne 'win32')) 'Win32-only observations were lost.'
-    $failure = $null
-    try { & $invokeCollector -KeepFiles -Symptom X -TipSnapshot -NoLock 3>$null } catch { $failure = $_ }
-    Assert-True ($failure -and $failure.Exception.Message -match 'ETW') 'Diagnostic TIP requests require an active provider.'
+    $snapshot = & $invokeCollector -Action Snapshot -KeepFiles -DelaySeconds 0
+    Assert-True (Test-Path -LiteralPath $snapshot) 'The explicit snapshot was not saved.'
+    Assert-True ($fakeControllerCalls.Count -eq 0) 'Snapshot tried to start ETW.'
+  }
+  Invoke-TestCase 'explicit snapshot recording never starts ETW' {
+    $fakeStartCode = 5
+    [void](& $invokeCollector -Action Record -Minutes 1 -SnapshotsOnly -KeepFiles)
+    Assert-True ($fakeControllerCalls.Count -eq 0 -and (Get-CurrentCapture).Manifest.SnapshotsOnlyRequested) 'Limited capture attempted normal ETW recording.'
   }
 
   Invoke-TestCase 'quitting the menu leaves the previous capture unchanged' {
@@ -1308,11 +1312,24 @@ try {
     Assert-True ($fakeControllerCalls.Count -eq 0 -and -not [IO.File]::Exists($currentFile)) 'Quit started a trace.'
   }
 
-  Invoke-TestCase 'partial provider enable is visible and keeps the recording' {
-    $output = @(Invoke-Recording -KeepFiles -Minutes 1 3>&1)
-    Assert-True (($output -join ' ') -match 'windows_tsf_enable') 'The failed provider was not reported to the operator.'
-    $capture = Get-CurrentCapture
-    Assert-True ($exported.Contains($capture.Path)) 'The partially armed session was not exported.'
+  foreach ($provider in 'mozkey_enable', 'windows_tsf_enable', 'windows_tsf_ui_enable') {
+    Invoke-TestCase "normal ETW recording rejects $provider failure" {
+      function Get-ActiveTime { throw 'Reproduction was offered without all providers.' }
+      $fakeStartOutput = @('start_status=0', 'mozkey_enable=0', 'windows_tsf_enable=0', 'windows_tsf_ui_enable=0') -replace "^$provider=0$", "$provider=5"
+      $failure = try { Invoke-Recording -KeepFiles -Minutes 1 3>$null } catch { $_ }
+      Assert-True ($failure.Exception.Message -match "ETW.*$provider=5") 'The failed provider was not explained.'
+      Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'The owned session was not closed.'
+    }
+  }
+
+  foreach ($field in '', 'windows_tsf_enable=invalid', 'windows_tsf_ui_enable=0') {
+    Invoke-TestCase "normal ETW recording rejects a missing, invalid or duplicate status ($field)" {
+      function Get-ActiveTime { throw 'Reproduction was offered with an invalid start report.' }
+      $fakeStartOutput = @('start_status=0', 'mozkey_enable=0', 'windows_tsf_ui_enable=0', $field)
+      $failure = try { Invoke-Recording -KeepFiles -Minutes 1 3>$null } catch { $_ }
+      Assert-True ($failure.Exception.Message -match 'ETW.*windows_tsf') 'The invalid status was not explained.'
+      Assert-True (($fakeControllerCalls -join ',') -eq 'start,stop') 'The owned session was not closed.'
+    }
   }
   Invoke-TestCase 'a required Mozkey trace stops before reproduction when ETW is unavailable' {
     function Get-ActiveTime { throw 'Reproduction was offered without the Mozkey trace.' }
@@ -1326,6 +1343,22 @@ try {
       Assert-True ((Get-Content (Join-Path $capture.Path 'etw-start.txt')) -contains $status) 'The ETW failure details were lost.'
       Assert-True (Test-Path (Join-Path $capture.Path 'complete.txt')) 'The failed capture did not finalize.'
       Assert-True (($fakeControllerCalls -join ',') -eq $expectedCalls) 'The collector handled the ETW session incorrectly.'
+    }
+  }
+
+  Invoke-TestCase 'provider rollback that already stopped does not stop by name' {
+    $fakeStartOutput = @('start_status=0', 'mozkey_enable=0', 'windows_tsf_enable=5', 'windows_tsf_ui_enable=0', 'stop_status=0')
+    $failure = try { Invoke-Recording -KeepFiles -Minutes 1 3>$null } catch { $_ }
+    Assert-True ($failure.Exception.Message -match 'ETW.*windows_tsf_enable=5') 'Provider failure was not reported.'
+    Assert-True (($fakeControllerCalls -join ',') -eq 'start') 'Stopped a session that was already rolled back.'
+  }
+
+  foreach ($loss in 'events_lost=1 log_buffers_lost=0', 'events_lost=0 log_buffers_lost=2', 'events_lost=0', 'events_lost=-1 log_buffers_lost=0') {
+    Invoke-TestCase "ETW loss is reported as incomplete ($loss)" {
+      $fixture = Initialize-TraceFixture 'start_status=0'
+      $fakeStopOutput = @('control_status=0', $loss)
+      $warnings = @(Close-EtwSession $fixture 3>&1)
+      Assert-True (($warnings -join ' ') -match '不完全') 'Incomplete ETW was not explained.'
     }
   }
 
