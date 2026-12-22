@@ -1,8 +1,10 @@
+#include "PowerShell.hpp"
 #include "Resource.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <appmodel.h>
 #include <shlobj.h>
 
 #include <cstdio>
@@ -25,14 +27,40 @@ int WritePackage() {
 	return std::fwrite(data, 1, size, stdout) == size ? 0 : 1;
 }
 
+resident::PackageLocation FindPackage(const wchar_t* family) {
+	// Accept one registered main package. Reject ambiguous or development registrations.
+	UINT32 count = 1;
+	UINT32 length = PACKAGE_FULL_NAME_MAX_LENGTH + 1;
+	wchar_t buffer[PACKAGE_FULL_NAME_MAX_LENGTH + 1] {};
+	PWSTR name {};
+	UINT32 properties {};
+	const auto status = FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &count, &name, &length, buffer, &properties);
+	if (status != ERROR_SUCCESS || count != 1 || (properties & PACKAGE_PROPERTY_DEVELOPMENT_MODE)) {
+		return {};
+	}
+	UINT32 size {};
+	if (GetPackagePathByFullName(name, &size, nullptr) != ERROR_INSUFFICIENT_BUFFER) {
+		return {};
+	}
+	std::wstring path(size, L'\0');
+	if (GetPackagePathByFullName(name, &size, path.data()) != ERROR_SUCCESS) {
+		return {};
+	}
+	return {name, path.c_str()};
+}
+
 int RunCollector(int argc, wchar_t **argv) {
-	// Do not search the working directory or PATH for an elevated interpreter.
 	PWSTR programs {};
 	if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs))) {
 		return 1;
 	}
-	const auto pwsh = std::filesystem::path(programs) / LR"(PowerShell\7\pwsh.exe)";
+	const std::filesystem::path programFiles(programs);
 	CoTaskMemFree(programs);
+	const auto pwsh = resident::FindPowerShell(programFiles, FindPackage);
+	if (pwsh.empty()) {
+		std::fputs("PowerShell 7.5+ (x64) not found. Check the PowerShell 7 or MSIX installation in Program Files.\n", stderr);
+		return 1;
+	}
 
 	std::wstring exe(32768, L'\0');
 	const auto length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
@@ -63,7 +91,7 @@ int RunCollector(int argc, wchar_t **argv) {
 	STARTUPINFOW startup {sizeof(STARTUPINFOW)};
 	PROCESS_INFORMATION child {};
 	if (!CreateProcessW(pwsh.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child)) {
-		std::fputs("Cannot launch PowerShell 7.5+ (x64) from Program Files.\n", stderr);
+		std::fprintf(stderr, "Cannot launch PowerShell 7.5+ (x64). Windows error %lu.\n", GetLastError());
 		return 1;
 	}
 	CloseHandle(child.hThread);
