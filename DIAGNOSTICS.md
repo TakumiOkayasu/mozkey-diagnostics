@@ -42,8 +42,18 @@ sudo .\MozkeyDiagnostics.exe -Symptom A -TargetProcess notepad
 | A | US は左 Alt と「1」の左のキーを Shift なしで、JIS は半角/全角キーを 1 回押して離す |
 | X | キーやマウスを操作せず「×」が出るかを見る |
 
-US と JIS は別々に記録し、実際に試したキーを控えます。Windows の配列設定は `-HardwareLayout US` または `-HardwareLayout JIS`、
-外付け・内蔵の区別は `-Keyboard External` または `-Keyboard Internal` で指定します。いずれも申告値です。
+US と JIS は別々に記録し、実際に試したキーを控えます。
+Windows の配列設定は
+
+- `-HardwareLayout US`
+- `-HardwareLayout JIS`
+
+外付け・内蔵の区別は
+
+- `-Keyboard External`
+- `-Keyboard Internal`
+
+で指定します。いずれも**申告値**です。
 
 ## 症状が出るまで待つ
 
@@ -162,10 +172,20 @@ ETW の行は比較開始時か合図の時点で安定していた入力先の 
 | バッククォート | `0xC0` | `0x29` |
 
 手動診断では `vk=0x19 scan=0x1A` など表と異なる値もそのまま残します。
-[flags](https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-rawkeyboard) の `0x01` は解放、`0x02` は E0、`0x04` は E1 です。
+[flags](https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-rawkeyboard)
 
-診断版で `-Symptom A -TipSnapshot` を使った場合は、`after` から `tip.reply` までの
-`tip.keyboard.observation` を確認します。各値は問い合わせの間に一度でも観測すると `1` になります。
+| number | value |
+| --- | --- |
+| `0x01` | 解放 |
+| `0x02` | E0 |
+| `0x04` | E1 |
+
+です。
+
+診断版で `-Symptom A -TipSnapshot` を使った場合は、
+`after` から `tip.reply` までの `tip.keyboard.observation` を確認します。
+
+各値は問い合わせの間に一度でも観測すると `1` になります。
 
 | 項目 | 観測したこと |
 | --- | --- |
@@ -211,8 +231,8 @@ F8 の記録は `ime-x-absent`、F9 は `ime-x-present` です。
 
 ## 診断版 Mozkey を導入する
 
-内部状態の問い合わせには [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0) に
-[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) を適用した非公式の Windows x64 版を使います。
+内部状態の問い合わせには [Mozkey v1.4.0](https://github.com/koyasi777/mozkey/releases/tag/v1.4.0)
+ に[診断パッチ](Mozkey-v1.4.0-diagnostics.patch) を適用した非公式の Windows x64 版を使います。
 
 ### 導入前の準備
 
@@ -223,7 +243,8 @@ F8 の記録は `ime-x-absent`、F9 は `ime-x-present` です。
 
 ### CI で診断版 MSI を取得する
 
-[Diagnostic MSI](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/diagnostic-msi.yml) の成功した実行から、試す版を選びます。
+[Diagnostic MSI](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/diagnostic-msi.yml)
+ の成功した実行から、試す版を選びます。
 
 | 版 | 成果物 | 実行後の表示 |
 | --- | --- | --- |
@@ -256,11 +277,11 @@ EXE で記録しただけなら再インストールは不要です。診断版 
 
 ## 開発用の一式を準備する
 
-[Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml) の
-`mozkey-diagnostics-<コミットSHA>` を新しいフォルダーに展開します。
+[Native helpers](https://github.com/TakumiOkayasu/mozkey-diagnostics/actions/workflows/native-helpers.yml)
+ の`mozkey-diagnostics-<コミットSHA>` を新しいフォルダーに展開します。
 `native-build.json` で照合するため、ソースも残してください。
 
-ソースからビルドする場合は Visual Studio の x64 開発者 PowerShell 7 以降を開き、リポジトリのルートから
+ソースからビルドする場合は **Visual Studio の x64 開発者 PowerShell 7 以降**を開き、リポジトリのルートから
 `.\Build-NativeHelpers.ps1` を実行します。
 
 ### 隔離テストを実行する
@@ -278,8 +299,19 @@ pwsh -NoProfile -File .\Invoke-Mozkey472Emulation.ps1
 
 ### 診断 DLL または MSI をビルドする
 
-Windows x64、PowerShell 7、Git、Python 3.12 以降、Bazelisk、Visual Studio の x64 C++ ツール、ATL、Windows SDK が必要です。
-MSI を作る場合は [上流のビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md) も確認してください。
+- Windows x64
+- PowerShell 7
+- Git
+- Python 3.12 以降
+- Bazelisk
+- Visual Studio の x64 C++ ツール
+- ATL
+- Windows SDK
+
+が必要です。
+
+MSI を作る場合は [上流のビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
+ も確認してください。
 
 チェックアウト先には空白や日本語を含まない短いパスを使います。
 このリポジトリのルートで、目的に合わせて 2 行目に引数を付けて実行します。
@@ -296,8 +328,8 @@ git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../m
 ```
 
 [ビルドスクリプト](Build-DiagnosticTip.ps1) が診断パッチを適用するため、再実行には新しいチェックアウトを使います。
-MSI の場合は Qt のライセンスを確認してください。出力先はチェックアウト先の `src\bazel-bin\win32\installer\Mozc64.msi` です。
-自動ではインストールしません。
+MSI の場合は Qt のライセンスを確認してください。
+出力先はチェックアウト先の `src\bazel-bin\win32\installer\Mozc64.msi` です。自動ではインストールしません。
 
 診断版の導入後に応答を検証するには、次を実行します。
 案内から 10 秒以内にメモ帳の空欄へ戻り、操作せずに待ちます。
