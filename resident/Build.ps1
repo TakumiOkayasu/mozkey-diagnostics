@@ -50,6 +50,8 @@ try {
     'resident/Tray.cpp'
     'resident/Command.cpp'
     'resident/EtwBroker.cpp'
+    'resident/DiagnosticsDialog.cpp'
+    'resident/GuiWorker.cpp'
     'MozkeyTraceControl.cpp'
     'Decode-MozkeyTrace.cpp'
     'interop/EtwTraceReader.cpp'

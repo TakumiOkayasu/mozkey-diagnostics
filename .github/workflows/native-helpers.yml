@@ -56,6 +56,8 @@ jobs:
         run: pwsh -NoProfile -File .\tests\Test-ImmediateDiagnosis.ps1
       - name: Verify immediate diagnosis ZIP filtering and encryption
         run: pwsh -NoProfile -File .\tests\Test-ImmediateArchive.ps1 -Binary .\MozkeyDiagnostics.exe
+      - name: Verify the standalone dialog and embedded diagnosis worker
+        run: pwsh -NoProfile -File .\tests\Test-DiagnosticDialog.ps1
       - name: Test isolated-result interpretation
         run: pwsh -NoProfile -File .\tests\Test-Mozkey472Emulation.ps1
       - name: Test draft release guards without credentials
