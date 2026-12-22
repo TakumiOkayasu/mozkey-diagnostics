@@ -1,5 +1,6 @@
 #include "Evidence.hpp"
 #include "History.hpp"
+#include "PowerShell.hpp"
 #include "Toggle.hpp"
 #include <cassert>
 #include <iostream>
@@ -183,7 +184,36 @@ void TestDeviceRemoval() {
 	assert(filter.Observe(kKanji, kDown, kAltDown) == "toggle.down");
 }
 
+// A WinGet MSIX install has no PowerShell/7 directory. Never accept the
+// user-writable execution alias or an unrelated package for an elevated run.
+void TestPowerShellLocation() {
+	const std::filesystem::path programs = L"Program Files";
+	const auto apps = programs / L"WindowsApps";
+	constexpr auto name = L"Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe";
+	const auto installed = apps / name;
+	const auto resolve = [&](const PackageLocation& package) {
+		return FindPowerShell(programs, [&](std::wstring_view family) {
+			assert(family == L"Microsoft.PowerShell_8wekyb3d8bbwe");
+			return package;
+		});
+	};
+	assert(resolve({name, installed}) == installed / L"pwsh.exe");
+	assert(resolve({}).empty());
+	assert(resolve({name, L"."}).empty());
+	const auto alias = std::filesystem::path(L"LocalAppData") / L"Microsoft" / L"WindowsApps" / name;
+	assert(resolve({name, alias}).empty());
+	assert(resolve({name, apps / L"Other"}).empty());
+	for (const auto other : {
+			 L"Microsoft.PowerShell_7.7.1.0_x86__8wekyb3d8bbwe",
+			 L"Microsoft.PowerShellPreview_7.7.1.0_x64__8wekyb3d8bbwe",
+			 L"Microsoft.PowerShell_7.7.1.0_x64__other",
+		 }) {
+		assert(resolve({other, apps / other}).empty());
+	}
+}
+
 int main() {
+	TestPowerShellLocation();
 	TestToggleCandidates();
 	TestDeviceRemoval();
 	TestMatchingRelease();

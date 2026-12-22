@@ -12,7 +12,10 @@ Windows のロック解除後に「A」から「あ」に切り替わらない�
 - [常駐させて異常と復旧を記録する](#作業中の異常と復旧を記録する-windows-x64)
 - [メモ帳でロックの有無を比べる][lock]
 
-手動診断と ZIP の暗号化には `%ProgramFiles%\PowerShell\7` の PowerShell 7.5 以降 (x64) が必要です。
+手動診断と ZIP の暗号化には PowerShell 7.5 以降 (x64) が必要です。
+EXE は `%ProgramFiles%\PowerShell\7` を優先し、そこに `pwsh.exe` がなければ
+`%ProgramFiles%\WindowsApps` にある MSIX 版を使います。
+起動を確認するには、通常権限で `.\MozkeyDiagnostics.exe -Action Status` を実行してください。
 
 `sudo` で始まるコマンドを使う場合は [Sudo for Windows] を有効にします (Windows 11 24H2 以降)。
 対話入力には既定の「新しいウィンドウ」を使ってください。
