@@ -1,5 +1,7 @@
+#include "EtwBroker.hpp"
 #include "PowerShell.hpp"
 #include "Resource.h"
+#include "Tray.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -12,7 +14,6 @@
 #include <string>
 #include <string_view>
 
-int RunMonitor(std::wstring_view command);
 int RunTraceControl(int argc, wchar_t **argv);
 int RunDecoder(const wchar_t *path);
 
@@ -110,6 +111,13 @@ int wmain(int argc, wchar_t **argv) {
 		return RunMonitor({});
 	}
 	const std::wstring_view command {argv[1]};
+	if (argc == 4 && command == L"--etw-worker") {
+		return resident::RunEtwBroker(argv[2], argv[3]);
+	}
+	if (argc == 2 && command == L"--tray") {
+		FreeConsole();
+		return RunMonitor({});
+	}
 	if (argc == 2 && (command == L"--help" || command == L"-h")) {
 		std::puts(
 			"MozkeyDiagnostics.exe -Action Compare -FailureZip FILE -RecoveryZip FILE\n"

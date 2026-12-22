@@ -8,6 +8,10 @@ try {
   if ($LASTEXITCODE) { throw 'Monitor test build failed.' }
   & "$stage/test.exe"
   if ($LASTEXITCODE) { throw 'Monitor test failed.' }
+  & cl.exe @common "/Fe$stage/etw-broker-test.exe" tests/EtwBrokerTest.cpp
+  if ($LASTEXITCODE) { throw 'ETW broker test build failed.' }
+  & "$stage/etw-broker-test.exe"
+  if ($LASTEXITCODE) { throw 'ETW broker test failed.' }
   # Ship the same script and interop sources used by the standalone script tests.
   $package = @{ Collector = Get-Content -LiteralPath ./Collect-MozkeyTrace.ps1 -Raw }
   # Pin the NuGet package before reading any assembly. End users only need the EXE.
@@ -45,6 +49,7 @@ try {
   $sources = @(
     'resident/Tray.cpp'
     'resident/Command.cpp'
+    'resident/EtwBroker.cpp'
     'MozkeyTraceControl.cpp'
     'Decode-MozkeyTrace.cpp'
     'interop/EtwTraceReader.cpp'
@@ -52,7 +57,7 @@ try {
   )
   $libraries = @('user32.lib', 'shell32.lib', 'ole32.lib', 'uuid.lib', 'advapi32.lib', 'wtsapi32.lib')
   $defines = @('/DUNICODE', '/D_UNICODE', '/DMOZKEY_RESIDENT')
-  & cl.exe @common @defines "/Fe$stage/MozkeyDiagnostics.exe" @sources "$stage/Tip.res" @libraries /link /SUBSYSTEM:CONSOLE
+  & cl.exe @common @defines "/Fe$stage/MozkeyDiagnostics.exe" @sources "$stage/Tip.res" @libraries /link /SUBSYSTEM:CONSOLE /DEPENDENTLOADFLAG:0x800
   if ($LASTEXITCODE) { throw 'Monitor build failed.' }
   Copy-Item "$stage/MozkeyDiagnostics.exe" . -Force
 } finally {

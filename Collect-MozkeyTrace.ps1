@@ -217,7 +217,7 @@ function Get-ActiveTime {
   return $ticks
 }
 
-function Get-InputState {
+function Get-InputState([switch] $Immediate) {
   $window = [Mozkey472Snapshot]::GetForegroundWindow()
   [uint32] $processId = 0
   $threadId = [Mozkey472Snapshot]::GetWindowThreadProcessId($window, [ref] $processId)
@@ -241,7 +241,19 @@ function Get-InputState {
   }
   $stableForeground = $window -ne [IntPtr]::Zero -and
     $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
-  return [ordered]@{
+  $taskbar = $false
+  $secureFocus = $false
+  if ($Immediate -and $stableForeground) {
+    $taskbar = [Mozkey472Snapshot]::IsTaskbarWindow($window)
+    if ($guiRead) {
+      $secureFocus = [Mozkey472Snapshot]::IsPasswordEdit($gui.Focus)
+      $verified = [Mozkey472Snapshot+GuiThreadInfo]::new()
+      $verified.Size = $gui.Size
+      $stableForeground = [Mozkey472Snapshot]::GetGUIThreadInfo($threadId, [ref] $verified) -and
+        $verified.Focus -eq $gui.Focus -and $window -eq [Mozkey472Snapshot]::GetForegroundWindow()
+    }
+  }
+  $state = [ordered]@{
     Window = $window
     FocusWindow = $gui.Focus
     FocusProcessId = $focusProcess
@@ -257,6 +269,11 @@ function Get-InputState {
     GuiMenuActive = if ($guiRead) { $gui.IsMenuActive }
     GuiMenuOwnerPresent = if ($guiRead) { $gui.MenuOwner -ne [IntPtr]::Zero }
   }
+  if ($Immediate) {
+    $state['IsTaskbar'] = $taskbar
+    $state['SecureFocus'] = $secureFocus
+  }
+  return $state
 }
 
 function Get-ForegroundSnapshot($WaitSeconds, [switch] $TipSnapshot) {
@@ -1107,23 +1124,24 @@ function Read-DiagnosisChoice {
   return $answer.Trim()
 }
 
-function Wait-SessionUnlock($Deadline, $StopRequest, $Rows) {
+function Wait-SessionUnlock($Deadline, $StopRequest, $Rows, [scriptblock] $OnPrompt, [scriptblock] $IsCancelled) {
   $id = "Mozkey472-$([Guid]::NewGuid())"
   Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName SessionSwitch -SourceIdentifier $id
   try {
-    Write-Information 'Win+L でロックしてください。解除後はキーもマウスも操作せず、次の案内を待ってください。'
+    if ($OnPrompt) { & $OnPrompt 'Lock' }
+    else { Write-Information 'Win+L でロックしてください。解除後はキーもマウスも操作せず、次の案内を待ってください。' }
     $locked = $false
-    while (Test-RecordingActive $Deadline $StopRequest) {
+    while ((Test-RecordingActive $Deadline $StopRequest) -and !($IsCancelled -and (& $IsCancelled))) {
       $notice = Wait-Event -SourceIdentifier $id -Timeout 1
       if (-not $notice) { continue }
       Remove-Event -EventIdentifier $notice.EventIdentifier
-      if ($notice.SourceEventArgs.Reason -eq 'SessionLock') {
+      if (!$locked -and $notice.SourceEventArgs.Reason -eq 'SessionLock') {
         Add-InputSample $Rows 'session.lock' -Time $notice.TimeGenerated
         $locked = $true
       }
       if ($locked -and $notice.SourceEventArgs.Reason -eq 'SessionUnlock') {
         Add-InputSample $Rows 'session.unlock' -Time $notice.TimeGenerated
-        return Test-RecordingActive $Deadline $StopRequest
+        return (Test-RecordingActive $Deadline $StopRequest) -and !($IsCancelled -and (& $IsCancelled))
       }
     }
     return $false
@@ -1175,7 +1193,7 @@ function Add-InputSample($Rows, $Name, $State, $Details, [DateTime] $Time = [Dat
   })
 }
 
-function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot, [int] $Token = 0) {
+function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot, [int] $Token = 0, [switch] $Quiet) {
   Add-InputSample $Rows $Name $State
   if (-not $TipSnapshot) { return $true }
 
@@ -1185,7 +1203,7 @@ function Save-InputBoundary($Rows, $Name, $State, [switch] $TipSnapshot, [int] $
   Add-InputSample $Rows 'tip.reply' $State $reply
   if ($reply -eq 'Acknowledged') { return $true }
 
-  Write-Warning "内部状態を取得できません ($Name / $reply)。入力先と診断 DLL を確認してください。"
+  if (!$Quiet) { Write-Warning "内部状態を取得できません ($Name / $reply)。入力先と診断 DLL を確認してください。" }
   return $false
 }
 
@@ -1235,28 +1253,30 @@ function Wait-DiagnosisTarget($Rows, $Name, $Deadline, $StopRequest) {
   }
 }
 
-function Wait-InputReturn($Rows, $Target, $Deadline, $StopRequest) {
-  if (-not (Wait-SessionUnlock $Deadline $StopRequest $Rows)) {
-    Write-Warning '解除を確認する前に記録が終了しました。'
+function Wait-InputReturn($Rows, $Target, $Deadline, $StopRequest, [scriptblock] $OnPrompt, [scriptblock] $IsCancelled) {
+  if (-not (Wait-SessionUnlock $Deadline $StopRequest $Rows $OnPrompt $IsCancelled)) {
+    if (!$OnPrompt) { Write-Warning '解除を確認する前に記録が終了しました。' }
     return
   }
-  $state = Get-InputState
+  $state = Get-InputState -Immediate:([bool]$OnPrompt)
   Add-InputSample $Rows 'unlock' $state
   $limit = (Get-ActiveTime) + [TimeSpan]::FromSeconds(5).Ticks
   $retried = $false
   while ($true) {
-    $reason = Get-InputTargetMismatch $Target $state
+    $reason = if ($OnPrompt) { Get-ImmediateTargetMismatch $Target $state }
+    else { Get-InputTargetMismatch $Target $state }
     if (-not $reason) { return $state }
-    if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+    if (!(Test-RecordingActive $Deadline $StopRequest) -or ($IsCancelled -and (& $IsCancelled))) { return }
     if ((Get-ActiveTime) -ge $limit) {
       if ($retried) { return $state }
       Add-InputSample $Rows 'target.retry' $state -Reason $reason
-      Write-Information '10秒以内にロック前の空の入力欄に戻ってください。文字を入力せず、次の案内を待ってください。'
+      if ($OnPrompt) { & $OnPrompt 'TargetRetry' $reason }
+      else { Write-Information '10秒以内にロック前の空の入力欄に戻ってください。文字を入力せず、次の案内を待ってください。' }
       $retried = $true
       $limit = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
     }
     Start-Sleep -Milliseconds 50
-    $state = Get-InputState
+    $state = Get-InputState -Immediate:([bool]$OnPrompt)
   }
 }
 
@@ -1284,12 +1304,27 @@ function Watch-InputChanges($Rows, $Target, $Symptom, $Deadline, $StopRequest) {
   }
 }
 
-function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
+function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest, [scriptblock] $IsCancelled,
+    [switch] $Immediate, [switch] $AllowTaskbar) {
   $end = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
   $previous = $Target
-  while (Test-RecordingActive $Deadline $StopRequest) {
-    $current = Get-InputState
-    if (Get-InputTargetMismatch $Target $current) { return $current }
+  $away = $false
+  while ((Test-RecordingActive $Deadline $StopRequest) -and !($IsCancelled -and (& $IsCancelled))) {
+    $current = Get-InputState -Immediate:$Immediate
+    if ($AllowTaskbar -and $current.IsTaskbar -and $current.ForegroundStableDuringRead) {
+      if (!$away) { Add-InputSample $Rows 'taskbar.enter' -Details 'target=away' }
+      $away = $true
+      if ((Get-ActiveTime) -ge $end) { return $current }
+      Start-Sleep -Milliseconds 20
+      continue
+    }
+    $reason = if ($Immediate) { Get-ImmediateTargetMismatch $Target $current }
+    else { Get-InputTargetMismatch $Target $current }
+    if ($reason) { return $current }
+    if ($away) {
+      Add-InputSample $Rows 'taskbar.exit' -Details 'target=returned'
+      $away = $false
+    }
     if ($previous.GuiMenuActive -ne $current.GuiMenuActive -or
         $previous.GuiMenuOwnerPresent -ne $current.GuiMenuOwnerPresent -or
         $previous.KeyboardLayout -ne $current.KeyboardLayout -or $previous.CaretPresent -ne $current.CaretPresent) {
@@ -1299,17 +1334,19 @@ function Read-InputChanges($Rows, $Target, $Listener, $Deadline, $StopRequest) {
     if ($Listener) {
       $edges = $Listener.Read()
       if ($edges) {
-        $verified = Get-InputState
-        if (Get-InputTargetMismatch $Target $verified) { return $verified }
+        $verified = Get-InputState -Immediate:$Immediate
+        $reason = if ($Immediate) { Get-ImmediateTargetMismatch $Target $verified }
+        else { Get-InputTargetMismatch $Target $verified }
+        if ($reason) { return $verified }
         foreach ($edge in $edges) {
           # Writing a line can block while another shell requests Stop.
-          if (-not (Test-RecordingActive $Deadline $StopRequest)) { return }
+          if (!(Test-RecordingActive $Deadline $StopRequest) -or ($IsCancelled -and (& $IsCancelled))) { return }
           if ((Get-ActiveTime) -ge $end) { return $verified }
           $device = if ($edge.Source) { $edge.Source } else { 'unknown' }
           $details = "$($edge.Details) device=$device model=$($edge.Model)"
           Add-InputSample $Rows $edge.Name $current -Time $edge.Utc -Details $details
           $direction = if ($edge.Name -eq 'toggle.down') { '押下' } else { '解放' }
-          Write-Information "Raw Input  $direction  $details"
+          if (!$Immediate) { Write-Information "Raw Input  $direction  $details" }
         }
       }
     }
@@ -1392,6 +1429,212 @@ function Invoke-InputDiagnosis($Capture, $Symptom, $Deadline, $StopRequest, $Del
       Write-Information 'この操作のキー記録はありません。入力元は不明です。'
     }
     if ($sources.Count -gt 1) { Write-Information '入力元が複数または不明です。同じキーボードで操作したか確認してください。' }
+  }
+}
+
+function Get-ImmediateTargetMismatch($Target, $State) {
+  if (!$State) { return 'ObservationInterrupted' }
+  if ($State.SecureFocus) { return 'FocusMissing' }
+  return Get-InputTargetMismatch $Target $State
+}
+
+function Wait-ImmediateTarget($Options, $IsCancelled) {
+  $until = (Get-ActiveTime) + [TimeSpan]::FromSeconds(10).Ticks
+  while (!(& $IsCancelled)) {
+    $state = Get-InputState -Immediate
+    if (!(Get-ImmediateTargetMismatch $state $state) -and !$state.IsTaskbar) {
+      if ($Options.Target -eq 'Internal') {
+        if ($state.ForegroundProcessId -eq $Options.GuiProcessId -and
+            $state.FocusWindow -eq [IntPtr]$Options.EditWindow) { return $state }
+      } elseif ($state.ForegroundProcessId -ne $Options.GuiProcessId) { return $state }
+    }
+    if ((Get-ActiveTime) -ge $until) { return }
+    Start-Sleep -Milliseconds 50
+  }
+}
+
+function Get-ImmediateAnswers($Operation) {
+  switch ($Operation) {
+    'Toggle' { 'A', 'Hiragana', 'X', 'Other', 'Unknown' }
+    'ObserveX' { 'Appeared', 'Absent', 'Unknown' }
+    'ClickLeft' { 'Switched', 'NoChange', 'Unknown' }
+    'Hover' { 'Shown', 'NotShown', 'Unknown' }
+    'ClickRight' { 'Opened', 'NotOpened', 'Unknown' }
+  }
+}
+
+function Send-ImmediateMessage($Exchange, $Kind, $Trial, $Options, [switch] $NeedsReply, $Reason) {
+  $message = [pscustomobject]@{
+    Kind = $Kind; NeedsReply = [bool]$NeedsReply; TrialId = $Trial.Id; Operation = $Trial.Operation; Locked = $Trial.Locked
+    Target = $Options.Target; Layout = $Options.Layout; Reason = $Reason
+    Answers = @(if ($Kind -eq 'Answer') { Get-ImmediateAnswers $Trial.Operation })
+  }
+  if (!$NeedsReply) { [void](& $Exchange $message); return }
+  $reply = & $Exchange $message
+  if ($null -eq $reply) { return @{ Action = 'Cancel' } }
+  return $reply
+}
+
+function Invoke-ImmediateTrial($Path, $Trial, $Target, $Options, $Exchange, $IsCancelled) {
+  $rows = [Collections.Generic.List[object]]::new()
+  $request = Join-Path $Path 'stop.request'
+  $listener = $null
+  try {
+    Add-InputSample $rows 'baseline' $Target
+    $state = if ($Trial.Locked) {
+      Wait-InputReturn $rows $Target $null $request {
+        param($Kind, $Reason)
+        Send-ImmediateMessage $Exchange $Kind $Trial $Options -Reason $Reason
+      } $IsCancelled
+    } else { Get-InputState -Immediate }
+    if (& $IsCancelled) { $Trial.Status = 'Cancelled'; return }
+    $reason = if ($Trial.Locked -and !$state) { 'LockNotObserved' }
+    else { Get-ImmediateTargetMismatch $Target $state }
+    if ($reason) {
+      $Trial.MissingReason = $reason
+      Add-InputSample $rows 'target.unavailable' $state -Details "reason=$reason"
+      Send-ImmediateMessage $Exchange 'TargetUnavailable' $Trial $Options -Reason $reason
+      return
+    }
+
+    $token = 0
+    if ($Trial.Operation -eq 'Toggle') {
+      $token = [Random]::Shared.Next(1, [int]::MaxValue)
+      Initialize-ToggleListener
+      $listener = New-ToggleListener
+      try { $listener.Start() }
+      catch [InvalidOperationException], [ComponentModel.Win32Exception] {
+        $Trial.MissingReason = 'ObservationInterrupted'
+        return
+      }
+    }
+    $before = Get-InputState -Immediate
+    $reason = Get-ImmediateTargetMismatch $Target $before
+    if ($reason) { $Trial.MissingReason = $reason; return }
+    $start = [DateTimeOffset]::FromUnixTimeMilliseconds([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $beforeReply = Save-InputBoundary $rows 'before' $before -TipSnapshot -Token $token -Quiet
+    $reason = Get-ImmediateTargetMismatch $Target (Get-InputState -Immediate)
+    if ($reason) { $Trial.MissingReason = $reason; return }
+    if (& $IsCancelled) { $Trial.Status = 'Cancelled'; return }
+    if ($listener) { $listener.MarkPrompt() }
+    Send-ImmediateMessage $Exchange 'Observe' $Trial $Options
+    $allowTaskbar = $Trial.Operation -in 'ClickLeft','Hover','ClickRight'
+    $after = Read-InputChanges $rows $Target $listener $null $request $IsCancelled -Immediate -AllowTaskbar:$allowTaskbar
+    if ($listener) { $listener.Dispose(); $listener = $null }
+    if (& $IsCancelled) { $Trial.Status = 'Cancelled'; return }
+    $reason = Get-ImmediateTargetMismatch $Target $after
+    if ($reason) {
+      $Trial.MissingReason = $reason
+      Add-InputSample $rows 'target.unavailable' $after -Details "reason=$reason"
+      Send-ImmediateMessage $Exchange 'TargetUnavailable' $Trial $Options -Reason $reason
+      return
+    }
+    $afterReply = Save-InputBoundary $rows 'after' $after -TipSnapshot -Token $token -Quiet
+    $end = [DateTimeOffset]::FromUnixTimeMilliseconds([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 1)
+    if ($end -le $start) { $Trial.MissingReason = 'ObservationInterrupted'; return }
+    $answer = Send-ImmediateMessage $Exchange 'Answer' $Trial $Options -NeedsReply
+    switch -CaseSensitive ($answer.Action) {
+      'Cancel' { $Trial.Status = 'Cancelled'; return }
+      'Skip' { $Trial.Status = 'NotAttempted'; return }
+      'Ready' { }
+      default { throw '診断結果の応答が正しくありません。' }
+    }
+    if ($answer.Answer -cnotin @(Get-ImmediateAnswers $Trial.Operation)) {
+      throw '診断結果の選択肢が正しくありません。'
+    }
+    if ($Trial.Operation -eq 'Toggle') {
+      if ($answer.Method -cnotin 'US','JIS','Unknown') { throw '切り替え操作の選択肢が正しくありません。' }
+      $Trial.Method = $answer.Method
+    }
+    $Trial.Answer = $answer.Answer
+    $Trial.StartUtc = $start
+    $Trial.EndUtc = $end
+    $Trial.ProcessId = $Target.ForegroundProcessId
+    $Trial.ThreadId = $Target.FocusThreadId
+    if (!$beforeReply -or !$afterReply) { $Trial.MissingReason = 'TipNoReply' }
+    $Trial.Status = 'Recorded'
+  } finally {
+    try { if ($listener) { $listener.Dispose() } }
+    finally {
+      $folder = Join-Path $Path "trial-$($Trial.Id)"
+      [void][IO.Directory]::CreateDirectory($folder)
+      $rows | Export-Csv -LiteralPath (Join-Path $folder 'win32.csv') -Encoding utf8
+    }
+  }
+}
+
+function Invoke-ImmediateDiagnosis($Path, $Options, [scriptblock] $Exchange, [scriptblock] $IsCancelled) {
+  if (!$Exchange -or !$IsCancelled -or $Options.Target -cnotin 'Internal','External' -or
+      $Options.Keyboard -cnotin 'Internal','External','Unknown' -or $Options.Layout -cnotin 'US','JIS','Unknown' -or
+      !$Options.Operations.Count -or $Options.GuiProcessId -le 0 -or
+      ($Options.Target -eq 'Internal' -and $Options.EditWindow -le 0)) { throw '診断設定が正しくありません。' }
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($operation in $Options.Operations) {
+    if ($operation -cnotin 'Toggle','ObserveX','ClickLeft','Hover','ClickRight' -or !$seen.Add($operation)) {
+      throw '選択した診断項目が正しくありません。'
+    }
+  }
+  Initialize-SnapshotQuery
+  $trials = [Collections.Generic.List[object]]::new()
+  $cancelled = $false
+  foreach ($operation in $Options.Operations) {
+    $target = $null
+    $locked = $false
+    $pairId = 0
+    :trialsForOperation while ($true) {
+      $id = $trials.Count + 1
+      if (!$locked) { $pairId = $id }
+      $trial = @{ Id = $id; PairId = $pairId; Operation = $operation; Locked = $locked; Status = 'NotAttempted' }
+      $trials.Add($trial)
+      if (!$cancelled -and (& $IsCancelled)) { $trial.Status = 'Cancelled' }
+      if (!$cancelled -and $trial.Status -ne 'Cancelled') {
+        $prepare = Send-ImmediateMessage $Exchange 'Prepare' $trial $Options -NeedsReply
+        switch -CaseSensitive ($prepare.Action) {
+          'Cancel' { $trial.Status = 'Cancelled' }
+          'Skip' { }
+          'Ready' {
+            Send-ImmediateMessage $Exchange 'AwaitTarget' $trial $Options
+            $selected = Wait-ImmediateTarget $Options $IsCancelled
+            if (!$selected) {
+              if (& $IsCancelled) { $trial.Status = 'Cancelled' }
+              else {
+                $trial.Status = 'Unavailable'
+                $trial.MissingReason = 'TargetUnavailable'
+                Send-ImmediateMessage $Exchange 'TargetUnavailable' $trial $Options -Reason $trial.MissingReason
+              }
+            } elseif ($locked -and (Get-ImmediateTargetMismatch $target $selected)) {
+              $trial.Status = 'Unavailable'
+              $trial.MissingReason = Get-ImmediateTargetMismatch $target $selected
+              Send-ImmediateMessage $Exchange 'TargetUnavailable' $trial $Options -Reason $trial.MissingReason
+              $locked = $false
+              continue trialsForOperation
+            } else {
+              if (!$locked) { $target = $selected }
+              $trial.Status = 'Unavailable'
+              Invoke-ImmediateTrial $Path $trial $target $Options $Exchange $IsCancelled
+            }
+          }
+          default { throw '診断の準備応答が正しくありません。' }
+        }
+      }
+      if ($trial.Status -eq 'Unavailable') {
+        $retry = Send-ImmediateMessage $Exchange 'Retry' $trial $Options -NeedsReply -Reason $trial.MissingReason
+        if ($retry.Action -ceq 'Retry') { continue }
+        if ($retry.Action -ceq 'Cancel') { $cancelled = $true }
+        elseif ($retry.Action -cne 'Skip') { throw '診断の再試行応答が正しくありません。' }
+      }
+      $cancelled = $cancelled -or $trial.Status -eq 'Cancelled'
+      if ($locked) { break }
+      $locked = $true
+      if ($trial.Status -ne 'Recorded') {
+        $trials.Add(@{ Id = $trials.Count + 1; PairId = $pairId; Operation = $operation; Locked = $true; Status = 'NotAttempted' })
+        break
+      }
+    }
+  }
+  return [pscustomobject]@{
+    Keyboard = $Options.Keyboard; Layout = $Options.Layout; Target = $Options.Target; Encrypt = [bool]$Options.Encrypt
+    TraceComplete = $false; Trials = $trials.ToArray()
   }
 }
 
@@ -1481,6 +1724,123 @@ function Invoke-Recording([int] $Minutes, [switch] $SnapshotsOnly, [switch] $Gui
   }
   Write-Information '記録を終了しました。'
   Write-Output $path
+}
+
+function Get-ImmediateReproduction($Trials) {
+  $confirmed = 0
+  foreach ($trial in $Trials) {
+    if ($trial.Status -cne 'Recorded') { continue }
+    if ($trial.Answer -cin 'A','X','Appeared','NoChange','NotShown','NotOpened') { return 'Reproduced' }
+    if ($trial.Answer -cin 'Hiragana','Absent','Switched','Shown','Opened') { $confirmed++ }
+  }
+  if ($confirmed -gt 0 -and $confirmed -eq $Trials.Count) { return 'NotReproduced' }
+  return 'Unknown'
+}
+
+function Write-ImmediateWorkerLine([IO.TextWriter] $Writer, [string[]] $Fields) {
+  $Writer.WriteLine(($Fields -join "`t"))
+  $Writer.Flush()
+}
+
+function Invoke-ImmediateWorker([IO.TextReader] $Reader, [IO.TextWriter] $Writer) {
+  $parent = $null
+  try {
+    $requested = $Reader.ReadLine()
+    $configuration = $Reader.ReadLine() -split "`t"
+    [int] $guiProcess = 0
+    [long] $editWindow = 0
+    if (!$requested -or $configuration.Count -ne 7 -or $configuration[3] -cnotin '0','1' -or
+        ![int]::TryParse($configuration[4], [ref]$guiProcess) -or $guiProcess -le 0 -or
+        ![long]::TryParse($configuration[5], [ref]$editWindow) -or $editWindow -lt 0) { throw 'Invalid worker configuration.' }
+    $path = [IO.Path]::GetFullPath($requested)
+    if (![string]::Equals([IO.Path]::GetDirectoryName($path), [IO.Path]::GetFullPath($captureRoot), [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($path) -cnotmatch '^capture-\d{8}-\d{6}-[a-f0-9]{32}$') { throw 'Invalid worker capture folder.' }
+    $folder = Get-Item -LiteralPath $path -Force
+    if (!$folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Invalid worker capture folder.'
+    }
+    $options = @{
+      Keyboard = $configuration[0]; Layout = $configuration[1]; Target = $configuration[2]
+      Encrypt = $configuration[3] -ceq '1'; GuiProcessId = $guiProcess; EditWindow = $editWindow
+      Operations = @($configuration[6] -split ',')
+    }
+    $parent = [Diagnostics.Process]::GetProcessById($guiProcess)
+    [void]$parent.Handle
+    $cancel = Join-Path $path 'stop.request'
+    $diagnosis = Invoke-ImmediateDiagnosis -Path $path -Options $options -IsCancelled {
+      $parent.HasExited -or [IO.File]::Exists($cancel)
+    } -Exchange {
+      param($Message)
+      Write-ImmediateWorkerLine $Writer @('msg', $Message.Kind, $Message.Operation, [int]$Message.Locked,
+        $Message.Layout, [int]$Message.NeedsReply, $Message.Reason)
+      if (!$Message.NeedsReply) { return }
+      $text = $Reader.ReadLine()
+      if ($null -eq $text) { return @{ Action = 'Cancel' } }
+      $fields = $text -split "`t"
+      if ($fields.Count -gt 3) { throw 'Invalid worker reply.' }
+      return @{ Action = $fields[0]; Answer = ($fields | Select-Object -Skip 1 -First 1); Method = ($fields | Select-Object -Skip 2 -First 1) }
+    }
+
+    Write-ImmediateWorkerLine $Writer 'stop'
+    $stopped = $Reader.ReadLine() -split "`t"
+    if ($stopped.Count -ne 2 -or $stopped[0] -cne 'Stopped' -or $stopped[1] -cnotin '0','1') {
+      Write-ImmediateWorkerLine $Writer 'unsaved'
+      return
+    }
+    $decoded = $null
+    try { $decoded = Export-Trace $path 3>$null 6>$null } catch { }
+    $result = [ordered]@{}
+    foreach ($property in $diagnosis.PSObject.Properties) { $result[$property.Name] = $property.Value }
+    $result['TraceComplete'] = [bool]$decoded -and $stopped[1] -ceq '0'
+
+    $passwordRequest = @{ Cancelled = $false }
+    $readPassword = {
+      $Writer.WriteLine('password')
+      $Writer.Flush()
+      $first = $Reader.ReadLine()
+      if ($null -eq $first -or $first -ceq 'Cancel') {
+        $passwordRequest.Cancelled = $true
+        throw 'Password entry cancelled.'
+      }
+      $second = $Reader.ReadLine()
+      if ($null -eq $second) { $passwordRequest.Cancelled = $true }
+      if ($first.Length -lt 12 -or ![string]::Equals($first, $second, [StringComparison]::Ordinal)) {
+        throw 'Invalid ZIP password.'
+      }
+      return $first
+    }.GetNewClosure()
+    do {
+      try { $saved = Save-ImmediateDiagnosis $path $result -ReadPassword $readPassword }
+      catch {
+        if (!$passwordRequest.Cancelled) {
+          Write-ImmediateWorkerLine $Writer 'saveFailed'
+          if ($Reader.ReadLine() -ceq 'Retry') { continue }
+        }
+        Write-ImmediateWorkerLine $Writer 'unsaved'
+        return
+      }
+      $counts = @('mozkey','windowsTsf','windowsTsfUi' | ForEach-Object {
+        $name = $_
+        $observations = @($saved.Report.trials | Where-Object { $_['events'] })
+        if (!$observations.Count) { '?' }
+        else { ($observations | ForEach-Object { $_['events'][$name] } | Measure-Object -Sum).Sum }
+      })
+      $reproduction = Get-ImmediateReproduction $diagnosis.Trials
+      Write-ImmediateWorkerLine $Writer (@('saved', [int]$saved.Report.traceComplete) + $counts + $reproduction)
+      return
+    } while ($true)
+  } catch {
+    try { Write-ImmediateWorkerLine $Writer 'failed' } catch [IO.IOException] { }
+  } finally {
+    if ($parent) { $parent.Dispose() }
+  }
+}
+
+if (Get-Variable -Name immediateWorker -ValueOnly -ErrorAction Ignore) {
+  [Console]::InputEncoding = $utf8
+  [Console]::OutputEncoding = $utf8
+  Invoke-ImmediateWorker ([Console]::In) ([Console]::Out)
+  return
 }
 
 if ($Action -eq 'Compare') {
