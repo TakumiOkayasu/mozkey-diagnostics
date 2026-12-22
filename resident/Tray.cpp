@@ -1,9 +1,11 @@
 #include "../interop/EtwTraceSession.hpp"
 #include "Decode.hpp"
+#include "EtwBroker.hpp"
 #include "Evidence.hpp"
 #include "History.hpp"
 #include "Resource.h"
 #include "Toggle.hpp"
+#include "Tray.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -19,11 +21,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
+#include <cstdio>
 #include <format>
 #include <fstream>
 #include <future>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -47,10 +53,65 @@ constexpr USHORT kKeyboardUsage = 0x06;
 constexpr int kKeyDownMask = 0x8000;
 constexpr auto kDevicePathCapacity = 1024;
 
+constexpr std::string_view DeclareKeyboard(std::wstring_view value) {
+	if (value == L"Internal") {
+		return "Internal";
+	}
+	if (value == L"External") {
+		return "External";
+	}
+	return "Unknown";
+}
+
+constexpr std::string_view DeclareLayout(std::wstring_view value) {
+	if (value == L"US") {
+		return "US";
+	}
+	if (value == L"JIS") {
+		return "JIS";
+	}
+	return "Unknown";
+}
+
+static_assert(DeclareKeyboard(L"Internal") == "Internal" && DeclareKeyboard(L"External") == "External");
+static_assert(DeclareLayout(L"US") == "US" && DeclareLayout(L"JIS") == "JIS");
+static_assert(DeclareKeyboard(L"US") == "Unknown" && DeclareLayout(L"External") == "Unknown");
+static_assert(DeclareKeyboard(resident::TrayDeclarations {}.keyboard) == "Unknown" &&
+	DeclareLayout(resident::TrayDeclarations {}.layout) == "Unknown");
+
+struct DeclaredInput {
+	std::string_view keyboard {"Unknown"};
+	std::string_view layout {"Unknown"};
+};
+
 void Check(bool succeeded, std::string_view operation) {
 	if (!succeeded) {
 		throw std::runtime_error(std::string(operation));
 	}
+}
+
+struct EtwError : std::runtime_error {
+	EtwError(std::uint32_t status, std::string_view operation, bool canRetry = true)
+		: std::runtime_error(std::format("{} (status {})", operation, status)), code(status), retryable(canRetry) {}
+	std::uint32_t code;
+	bool retryable;
+};
+
+void CheckEtw(std::uint32_t status, std::string_view operation, bool canRetry = true) {
+	if (status != ERROR_SUCCESS) {
+		throw EtwError(status, operation, canRetry);
+	}
+}
+
+bool IsElevated() {
+	HANDLE token {};
+	Check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token), "process token");
+	TOKEN_ELEVATION elevation {};
+	DWORD size {};
+	const BOOL read = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size);
+	CloseHandle(token);
+	Check(read, "token elevation");
+	return elevation.TokenIsElevated != 0;
 }
 
 std::string Now() {
@@ -148,7 +209,8 @@ struct Target {
 	}
 };
 
-void Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop) {
+void Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop,
+	DeclaredInput declared) {
 	std::vector<std::string> lines {};
 	for (const auto &row : history.rows) {
 		lines.push_back(row.second);
@@ -173,10 +235,16 @@ void Export(const fs::path &captureDir, const resident::History &history, TraceC
 		return std::string_view(line).substr(0, kTimestampLength);
 	});
 	const auto [tip, tsf] = resident::LimitToMarkedTargets(lines);
+	unsigned tsfUi {};
 	std::ofstream timeline(staging / "timeline.csv");
 	timeline << "utc,pid,tid,source,event_id,event,details\n";
 	for (const auto &line : lines) {
 		timeline << line << '\n';
+		std::string_view row = line;
+		resident::NextField(row); // UTC
+		resident::NextField(row); // PID
+		resident::NextField(row); // TID
+		tsfUi += resident::NextField(row) == "windows-tsf-ui";
 	}
 	timeline.close();
 	const auto evidence = resident::CollectEvidence(lines);
@@ -184,6 +252,7 @@ void Export(const fs::path &captureDir, const resident::History &history, TraceC
 	constexpr auto reportPattern =
 		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
 		R"("eventsLost":{},"buffersLost":{},"traceLossKnown":{},"historyTruncated":{},)"
+		R"("keyboard":"{}","layout":"{}","events":{{"mozkey":{},"windowsTsf":{},"windowsTsfUi":{}}},)"
 		R"("tipObserved":{},"evidence":{}}})";
 	report << std::format(
 		reportPattern,
@@ -195,6 +264,11 @@ void Export(const fs::path &captureDir, const resident::History &history, TraceC
 		std::max<std::uint64_t>(summary->buffers_lost, stop.log_buffers_lost),
 		stop.status == ERROR_SUCCESS,
 		history.truncated,
+		declared.keyboard,
+		declared.layout,
+		tip,
+		tsf - tsfUi,
+		tsfUi,
 		tip > 0,
 		resident::EvidenceJson(evidence)
 	);
@@ -224,26 +298,40 @@ std::string ToggleDetails(const resident::ToggleKey &key, unsigned flags, std::s
 }
 
 struct Recorder {
+	enum class State { Observing, Saving, Closing, Retry, Finished };
+
 	NOTIFYICONDATAW icon {sizeof(NOTIFYICONDATAW)};
 	fs::path captureDir {};
 	TraceSessionHandle traceHandle {};
+	std::unique_ptr<resident::EtwBroker> broker {};
+	std::optional<TraceControlResult> stopped {};
+	DeclaredInput declared {};
 	resident::History history {};
 	resident::ToggleFilter toggle {};
 	resident::Comparison comparison {};
 	std::future<void> pending {};
 	Target last {};
 	ULONGLONG lastSampleMs {};
+	DWORD sessionId {};
 	bool locked {};
+	bool needsStop {};
+	bool rawInputRegistered {};
+	const std::atomic_bool *cancelled {};
+	bool exitRequested {};
+	State saveState {State::Observing};
+	std::future<void> saving {};
 
-	void Notify(const wchar_t *message) {
-		icon.uFlags = NIF_INFO;
-		wcscpy_s(icon.szInfoTitle, L"Mozkey Diagnostics");
-		wcscpy_s(icon.szInfo, message);
-		icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-		Shell_NotifyIconW(NIM_MODIFY, &icon);
+	void Notify(const wchar_t *message) const {
+		auto notice = icon;
+		notice.uFlags = NIF_INFO;
+		wcscpy_s(notice.szInfoTitle, L"Mozkey Diagnostics");
+		wcscpy_s(notice.szInfo, message);
+		notice.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+		Shell_NotifyIconW(NIM_MODIFY, &notice);
 	}
 
 	void Start() {
+		stopped.reset();
 		GUID id {};
 		Check(SUCCEEDED(CoCreateGuid(&id)), "GUID");
 		wchar_t guid[sizeof("{00000000-0000-0000-0000-000000000000}")] {};
@@ -257,21 +345,41 @@ struct Recorder {
 		fs::create_directory(storage);
 		Check((GetFileAttributesW(storage.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0, "private directory");
 		Check(fs::create_directory(staging), "trace directory");
-		const auto start = StartTraceSession(L"Mozkey472-" + suffix, staging / "events.etl");
-		traceHandle = start.handle;
-		Check(start.ExitStatus() == ERROR_SUCCESS,
-			std::format("ETW start/provider (status {})", start.ExitStatus()));
+		resident::BrokerStartResult start {};
+		if (broker) {
+			start = broker->Start();
+		} else {
+			start.trace = StartTraceSession(L"Mozkey472-" + suffix, staging / "events.etl");
+			traceHandle = start.trace.handle;
+			start.stop_required = traceHandle != 0;
+		}
+		needsStop = start.stop_required;
+		CheckEtw(start.transport_status, "ETW connection", false);
+		CheckEtw(start.trace.ExitStatus(), "ETW start/provider");
 		lastSampleMs = 0;
 	}
 
 	TraceControlResult Stop() {
-		if (!traceHandle) {
+		if (stopped) {
+			return *stopped;
+		}
+		if (!needsStop) {
 			return {.status = ERROR_WMI_INSTANCE_NOT_FOUND};
 		}
-		const auto stop = StopTraceSession(traceHandle);
-		Check(stop.Stopped(), std::format("ETW stop (status {})", stop.status));
+		resident::BrokerStopResult stop {};
+		if (broker) {
+			stop = broker->Stop();
+		} else {
+			stop.trace = StopTraceSession(traceHandle);
+		}
+		CheckEtw(stop.transport_status, "ETW connection", false);
+		if (!stop.trace.Stopped()) {
+			throw EtwError(stop.trace.status, "ETW stop");
+		}
+		needsStop = false;
 		traceHandle = 0;
-		return stop;
+		stopped = stop.trace;
+		return *stopped;
 	}
 
 	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
@@ -297,23 +405,84 @@ struct Recorder {
 	}
 
 	void Save(bool resumeRecording) {
+		FinishExport();
 		const auto stop = Stop();
-		const auto completedDir = captureDir;
+		if (!history.deadlineMs) {
+			if (!captureDir.empty()) {
+				const auto staging = PrivateDirectory(captureDir);
+				fs::remove(staging / "events.etl");
+				fs::remove(staging);
+				fs::remove(captureDir);
+				captureDir.clear();
+			}
+			return;
+		}
+		if (broker) {
+			const auto transfer = broker->CopyTrace(PrivateDirectory(captureDir) / "events.etl");
+			const bool canRetry = transfer != ERROR_BROKEN_PIPE && transfer != ERROR_PIPE_NOT_CONNECTED &&
+				transfer != ERROR_TIMEOUT;
+			CheckEtw(transfer, "ETL transfer", canRetry);
+		}
+		auto completedDir = std::move(captureDir);
+		captureDir.clear();
 		auto batch = std::move(history);
 		history.Reset();
 		if (resumeRecording) {
 			try {
 				Start();
 			} catch (...) {
-				Export(completedDir, batch, stop);
+				Export(completedDir, batch, stop, declared);
 				throw;
 			}
 		}
 		// Do not block the window thread on decoding or compression.
-		FinishExport();
-		pending = std::async(std::launch::async, Export, completedDir, std::move(batch), stop);
+		pending = std::async(std::launch::async, Export, completedDir, std::move(batch), stop, declared);
 		if (!resumeRecording) {
 			FinishExport();
+		}
+	}
+
+	void RequestSave(bool resumeRecording) {
+		exitRequested = exitRequested || !resumeRecording;
+		if (saving.valid() || saveState == State::Finished) {
+			return;
+		}
+		saveState = resumeRecording ? State::Saving : State::Closing;
+		toggle = {};
+		saving = std::async(std::launch::async, [this, resumeRecording] { Save(resumeRecording); });
+	}
+
+	void ReportSaveFailure(const std::exception &error) {
+		saveState = State::Retry;
+		std::fprintf(stderr, "%s\n", error.what());
+		Notify(L"停止または保存に失敗しました。Ctrl+Shift+F11 で再試行できます。");
+	}
+
+	void FinishSave() {
+		if (saving.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+			return;
+		}
+		try {
+			saving.get();
+		} catch (const EtwError &error) {
+			if (!error.retryable) {
+				saveState = State::Finished;
+				PostQuitMessage(static_cast<int>(error.code));
+			} else {
+				ReportSaveFailure(error);
+			}
+			return;
+		} catch (const std::exception &error) {
+			ReportSaveFailure(error);
+			return;
+		}
+		if (saveState == State::Closing) {
+			saveState = State::Finished;
+			PostQuitMessage(0);
+		} else if (exitRequested) {
+			RequestSave(false);
+		} else {
+			saveState = State::Observing;
 		}
 	}
 
@@ -361,12 +530,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 	}
 	auto &recorderState = *recorder;
 	const auto tickMs = GetTickCount64();
+	const bool observing = recorderState.saveState == Recorder::State::Observing;
 	try {
 		switch (message) {
 		case WM_HOTKEY:
 			if (wParam == kStopHotkey) {
 				PostMessageW(window, WM_CLOSE, 0, 0);
-			} else if (!recorderState.locked && wParam >= VK_F8 && wParam <= VK_F10) {
+			} else if (observing && !recorderState.locked && wParam >= VK_F8 && wParam <= VK_F10) {
 				const auto marker = kMarkers[wParam - VK_F8];
 				recorderState.Mark(marker, tickMs, Target::Read());
 				const bool recovered = marker == Marker::Works;
@@ -374,22 +544,32 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			}
 			return 0;
 		case WM_TIMER:
+			if (recorderState.cancelled && recorderState.cancelled->load() && !recorderState.exitRequested) {
+				recorderState.RequestSave(false);
+			}
+			if (recorderState.saving.valid()) {
+				recorderState.FinishSave();
+				return 0;
+			}
+			if (!observing) {
+				return 0;
+			}
 			recorderState.Sample(tickMs);
 			if (recorderState.ExportReady()) {
 				recorderState.FinishExport();
 			}
 			if (recorderState.history.Due(tickMs)) {
-				recorderState.Save(true);
+				recorderState.RequestSave(true);
 			}
 			return 0;
 		case WM_WTSSESSION_CHANGE:
-			if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK) {
+			if (static_cast<DWORD>(lParam) == recorderState.sessionId &&
+				(wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK)) {
 				recorderState.locked = wParam == WTS_SESSION_LOCK;
 				recorderState.toggle = {};
-				recorderState.history.Add(
-					tickMs,
-					Target {}.Line(recorderState.locked ? "lock" : "unlock")
-				);
+				if (observing) {
+					recorderState.history.Add(tickMs, Target {}.Line(recorderState.locked ? "lock" : "unlock"));
+				}
 			}
 			return 0;
 		case WM_INPUT_DEVICE_CHANGE:
@@ -398,7 +578,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			}
 			return 0;
 		case WM_INPUT:
-			recorderState.Input(lParam, tickMs);
+			if (observing) {
+				recorderState.Input(lParam, tickMs);
+			}
 			break;
 		case kTray:
 			if (lParam == WM_RBUTTONUP) {
@@ -423,23 +605,27 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			}
 			return 0;
 		case WM_ENDSESSION:
-			if (!wParam) {
-				return 0;
+			if (wParam) {
+				PostQuitMessage(0);
 			}
-			[[fallthrough]];
+			return 0;
 		case WM_CLOSE:
-			PostQuitMessage(0);
+			if (observing) {
+				recorderState.Sample(tickMs);
+			}
+			recorderState.RequestSave(false);
 			return 0;
 		}
 	} catch (const std::exception &error) {
 		PostQuitMessage(1);
-		MessageBoxA(nullptr, error.what(), "Mozkey Diagnostics", MB_ICONERROR);
+		std::fprintf(stderr, "%s\n", error.what());
 		return 0;
 	}
 	return DefWindowProcW(window, message, wParam, lParam);
 }
 
 void Monitor(HWND window, Recorder &recorderState) {
+	Check(ProcessIdToSessionId(GetCurrentProcessId(), &recorderState.sessionId), "Windows session");
 	for (int hotkey = VK_F8; hotkey <= kStopHotkey; ++hotkey) {
 		Check(
 			RegisterHotKey(window, hotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, hotkey),
@@ -449,6 +635,7 @@ void Monitor(HWND window, Recorder &recorderState) {
 	constexpr DWORD flags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
 	const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage, flags, window};
 	Check(RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard)), "Raw Input");
+	recorderState.rawInputRegistered = true;
 	Check(WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION), "WTS");
 	recorderState.icon.hWnd = window;
 	recorderState.icon.uID = 1;
@@ -461,6 +648,9 @@ void Monitor(HWND window, Recorder &recorderState) {
 	);
 	Check(Shell_NotifyIconW(NIM_ADD, &recorderState.icon), "tray icon");
 	Check(SetTimer(window, kTimer, kSampleIntervalMs, nullptr) != 0, "timer");
+	if (recorderState.cancelled && recorderState.cancelled->load()) {
+		return;
+	}
 	recorderState.Start();
 	SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&recorderState));
 	recorderState.Sample(GetTickCount64());
@@ -471,11 +661,18 @@ void Monitor(HWND window, Recorder &recorderState) {
 		DispatchMessageW(&message);
 	}
 	SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-	if (status < 0 || message.wParam != 0) {
+	if (recorderState.saving.valid()) {
+		recorderState.saving.get();
+	}
+	if (status < 0) {
 		throw std::runtime_error("Recording interrupted. Check LocalAppData/MozkeyDiagnostics.");
 	}
-	recorderState.Sample(GetTickCount64());
-	recorderState.Save(false);
+	if (message.wParam != 0) {
+		throw EtwError(static_cast<std::uint32_t>(message.wParam), "Recording interrupted");
+	}
+	if (recorderState.saveState != Recorder::State::Finished && recorderState.saveState != Recorder::State::Closing) {
+		recorderState.Save(false);
+	}
 }
 
 // Exercise the real ETW transport with a synthetic callback from another
@@ -541,10 +738,14 @@ void ExtractTip(HINSTANCE instance) {
 }
 } // namespace
 
-int RunMonitor(std::wstring_view command) {
+int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, resident::TrayDeclarations declarations) {
 	const auto instance = GetModuleHandleW(nullptr);
 	Recorder recorderState {};
+	recorderState.cancelled = cancelled;
+	recorderState.declared = {DeclareKeyboard(declarations.keyboard), DeclareLayout(declarations.layout)};
 	HWND window {};
+	const wchar_t *const windowName = L"MozkeyDiagnosticMonitor";
+	bool windowClassRegistered {};
 	int result = 0;
 	try {
 		if (command == L"--self-test") {
@@ -556,17 +757,36 @@ int RunMonitor(std::wstring_view command) {
 			recorderState.Save(true);
 			TestCapture(recorderState, {target.pid, target.tid, 0x04110411, true}, Marker::Works);
 			recorderState.Save(false);
+			recorderState.Start();
+			const auto unmarked = recorderState.captureDir;
+			recorderState.history.Add(GetTickCount64(), target.Line("state"));
+			recorderState.Save(false);
+			Check(!fs::exists(unmarked) && !fs::exists(PrivateDirectory(unmarked)), "unmarked capture published");
 			return 0;
 		}
 		if (command == L"--export-tip") {
 			ExtractTip(instance);
 			return 0;
 		}
+		if (cancelled && cancelled->load()) {
+			return ERROR_CANCELLED;
+		}
+		if (!IsElevated()) {
+			const auto status = resident::EtwBroker::Launch(recorderState.broker);
+			if (status == ERROR_CANCELLED) {
+				return ERROR_CANCELLED;
+			}
+			CheckEtw(status, "ETW permissions");
+		}
+		if (cancelled && cancelled->load()) {
+			return ERROR_CANCELLED;
+		}
 		WNDCLASSW windowClass {};
 		windowClass.lpfnWndProc = WindowProc;
 		windowClass.hInstance = instance;
-		windowClass.lpszClassName = L"MozkeyDiagnosticMonitor";
+		windowClass.lpszClassName = windowName;
 		Check(RegisterClassW(&windowClass) != 0, "window class");
+		windowClassRegistered = true;
 		window = CreateWindowW(
 			windowClass.lpszClassName,
 			L"Mozkey Diagnostics",
@@ -582,20 +802,40 @@ int RunMonitor(std::wstring_view command) {
 		);
 		Check(window != nullptr, "window");
 		Monitor(window, recorderState);
+	} catch (const EtwError &error) {
+		result = 1;
+		if (command.empty()) {
+			std::fprintf(stderr, "%s\n", error.what());
+			result = static_cast<int>(error.code);
+		}
 	} catch (const std::exception &error) {
-		if (recorderState.traceHandle) {
-			(void)StopTraceSession(recorderState.traceHandle);
+		if (command.empty()) {
+			std::fprintf(stderr, "%s\n", error.what());
 		}
 		result = 1;
-		if (!command.empty()) {
-			return result;
+	}
+	for (int attempt = 0; recorderState.traceHandle && attempt < 3; ++attempt) {
+		if (StopTraceSession(recorderState.traceHandle).Stopped()) {
+			recorderState.traceHandle = 0;
+		} else {
+			Sleep(100);
 		}
-		MessageBoxA(nullptr, error.what(), "Mozkey Diagnostics", MB_ICONERROR);
 	}
 	if (window) {
+		KillTimer(window, kTimer);
+		for (int hotkey = VK_F8; hotkey <= kStopHotkey; ++hotkey) {
+			UnregisterHotKey(window, hotkey);
+		}
+		if (recorderState.rawInputRegistered) {
+			const RAWINPUTDEVICE keyboard {kGenericDesktopPage, kKeyboardUsage, RIDEV_REMOVE, nullptr};
+			RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard));
+		}
 		Shell_NotifyIconW(NIM_DELETE, &recorderState.icon);
 		WTSUnRegisterSessionNotification(window);
 		DestroyWindow(window);
+	}
+	if (windowClassRegistered) {
+		UnregisterClassW(windowName, instance);
 	}
 	return result;
 }

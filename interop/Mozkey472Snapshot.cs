@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Text;
 
 [SuppressMessage("Design", "CA1050:Declare types in namespaces", Justification = "PowerShell resolves this Add-Type class by its existing global name.")]
 public static class Mozkey472Snapshot
@@ -60,6 +61,28 @@ public static class Mozkey472Snapshot
     public static bool QueryUnbiasedInterruptTime(out ulong time)
     {
         return NativeMethods.QueryUnbiasedInterruptTime(out time);
+    }
+
+    public static bool IsTaskbarWindow(IntPtr window)
+    {
+        const uint rootOwner = 3;
+        var topLevel = NativeMethods.GetAncestor(window, rootOwner);
+        var name = ReadClassName(topLevel == IntPtr.Zero ? window : topLevel);
+        return name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd";
+    }
+
+    public static bool IsPasswordEdit(IntPtr window)
+    {
+        const int windowStyle = -16;
+        const int passwordStyle = 0x20;
+        return string.Equals(ReadClassName(window), "Edit", StringComparison.OrdinalIgnoreCase) &&
+            (NativeMethods.GetWindowLongW(window, windowStyle) & passwordStyle) != 0;
+    }
+
+    private static string ReadClassName(IntPtr window)
+    {
+        var name = new StringBuilder(256);
+        return NativeMethods.GetClassNameW(window, name, name.Capacity) > 0 ? name.ToString() : string.Empty;
     }
 
     public static string RequestTipSnapshot(IntPtr expectedForegroundWindow, uint focusProcess, uint focusThread)
@@ -136,6 +159,18 @@ public static class Mozkey472Snapshot
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", ExactSpelling = true)]
         internal static extern IntPtr GetKeyboardLayout(uint thread);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        internal static extern int GetClassNameW(IntPtr window, StringBuilder className, int capacity);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true)]
+        internal static extern int GetWindowLongW(IntPtr window, int index);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("user32.dll", ExactSpelling = true)]
+        internal static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
