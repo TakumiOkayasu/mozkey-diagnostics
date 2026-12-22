@@ -1,6 +1,5 @@
 #include "EtwTraceSession.hpp"
 #include "EtwEventCatalog.hpp"
-#include "../PrintLine.hpp"
 #include <string>
 
 #define WIN32_LEAN_AND_MEAN
@@ -13,7 +12,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstdio>
 #include <cstring>
 #include <type_traits>
 
@@ -79,28 +77,34 @@ ULONG EnableFiltered(TRACEHANDLE session, const GUID& provider, const std::array
 	return EnableTraceEx2(session, &provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, keywords, 0, 2000, &parameters);
 }
 
-int ControlTraceSession(const std::wstring& name, ULONG command)
+TraceControlResult ControlTraceSession(TraceSessionHandle handle, const wchar_t* name, ULONG command)
 {
 	TraceProperties trace {};
-	const ULONG status = ControlTraceW(0, name.c_str(), &trace.properties, command);
-
-	PrintLine(stdout, "control_status={}", status);
-
-	if (status == ERROR_SUCCESS) {
-		PrintLine(stdout, "events_lost={}\tlog_buffers_lost={}", trace.properties.EventsLost, trace.properties.LogBuffersLost);
-	}
-
-	return static_cast<int>(status);
+	const ULONG status = ControlTraceW(handle, name, &trace.properties, command);
+	return {status, trace.properties.EventsLost, trace.properties.LogBuffersLost};
 }
 
 } // namespace
 
-int StartTraceSession(const std::wstring& name, const std::filesystem::path& path, bool require_all)
+std::uint32_t TraceStartResult::ExitStatus() const
+{
+	const std::array statuses {start_status, mozkey_enable, windows_tsf_enable, windows_tsf_ui_enable};
+	const auto failed = std::ranges::find_if(statuses, [](auto status) {
+		return status != ERROR_SUCCESS;
+	});
+	return failed == statuses.end() ? ERROR_SUCCESS : *failed;
+}
+
+bool TraceControlResult::Stopped() const
+{
+	return status == ERROR_SUCCESS || status == ERROR_MORE_DATA || status == ERROR_WMI_INSTANCE_NOT_FOUND;
+}
+
+TraceStartResult StartTraceSession(const std::wstring& name, const std::filesystem::path& path)
 {
 	const auto& file_name = path.native();
-
 	if (!(file_name.size() <= kMaxTracePathLength)) {
-		return ERROR_FILENAME_EXCED_RANGE;
+		return {.start_status = ERROR_FILENAME_EXCED_RANGE};
 	}
 
 	TraceProperties trace {};
@@ -114,46 +118,38 @@ int StartTraceSession(const std::wstring& name, const std::filesystem::path& pat
 	trace.properties.FlushTimer = 2;
 
 	TRACEHANDLE session {};
-	const ULONG start = StartTraceW(&session, name.c_str(), &trace.properties);
-
-	PrintLine(stdout, "start_status={}", start);
-
-	if (start != ERROR_SUCCESS) {
-		return static_cast<int>(start);
+	TraceStartResult result {.start_status = StartTraceW(&session, name.c_str(), &trace.properties)};
+	if (result.start_status != ERROR_SUCCESS) {
+		return result;
 	}
 
-	const ULONG mozkey = EnableTraceEx2(session, &kMozkeyProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0x1, 0, 2000, nullptr);
-	const ULONG tsf = EnableFiltered(session, kWindowsTsfProvider, kTsfEventIds, 0x03120000);
-	const ULONG tsf_ui = EnableFiltered(session, kWindowsTsfUiProvider, kTsfUiEventIds, 0x00010000);
-
-	PrintLine(stdout, "mozkey_enable={}\nwindows_tsf_enable={}\nwindows_tsf_ui_enable={}", mozkey, tsf, tsf_ui);
-
-	const std::array provider_statuses {mozkey, tsf, tsf_ui};
-	const bool any_provider_enabled = std::ranges::contains(provider_statuses, static_cast<ULONG>(ERROR_SUCCESS));
-
-	const auto first_error = std::ranges::find_if(provider_statuses, [](ULONG status) {
-		return status != ERROR_SUCCESS;
-	});
-	if (first_error != provider_statuses.end() && (require_all || !any_provider_enabled)) {
-		TraceProperties stop_trace {};
-		const ULONG stop = ControlTraceW(session, nullptr, &stop_trace.properties, EVENT_TRACE_CONTROL_STOP);
-
-		PrintLine(stdout, "stop_status={}", stop);
-
-		return static_cast<int>(*first_error);
+	result.handle = session;
+	result.mozkey_enable = EnableTraceEx2(session, &kMozkeyProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0x1, 0, 2000, nullptr);
+	result.windows_tsf_enable = EnableFiltered(session, kWindowsTsfProvider, kTsfEventIds, 0x03120000);
+	result.windows_tsf_ui_enable = EnableFiltered(session, kWindowsTsfUiProvider, kTsfUiEventIds, 0x00010000);
+	if (result.ExitStatus() != ERROR_SUCCESS) {
+		const auto rollback = StopTraceSession(session);
+		result.rollback_status = rollback.status;
+		if (rollback.Stopped()) {
+			result.handle = 0;
+		}
 	}
-
-	return ERROR_SUCCESS;
+	return result;
 }
 
-int StopTraceSession(const std::wstring& name)
+TraceControlResult StopTraceSession(TraceSessionHandle handle)
 {
-	return ControlTraceSession(name, EVENT_TRACE_CONTROL_STOP);
+	return ControlTraceSession(handle, nullptr, EVENT_TRACE_CONTROL_STOP);
 }
 
-int QueryTraceSession(const std::wstring& name)
+TraceControlResult StopTraceSession(const std::wstring& name)
 {
-	return ControlTraceSession(name, EVENT_TRACE_CONTROL_QUERY);
+	return ControlTraceSession(0, name.c_str(), EVENT_TRACE_CONTROL_STOP);
+}
+
+TraceControlResult QueryTraceSession(const std::wstring& name)
+{
+	return ControlTraceSession(0, name.c_str(), EVENT_TRACE_CONTROL_QUERY);
 }
 
 } // namespace mozkey::trace

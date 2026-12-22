@@ -148,7 +148,7 @@ struct Target {
 	}
 };
 
-void Export(const fs::path &captureDir, const resident::History &history) {
+void Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop) {
 	std::vector<std::string> lines {};
 	for (const auto &row : history.rows) {
 		lines.push_back(row.second);
@@ -183,7 +183,7 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 	std::ofstream report(staging / "report.json");
 	constexpr auto reportPattern =
 		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
-		R"("eventsLost":{},"buffersLost":{},"historyTruncated":{},)"
+		R"("eventsLost":{},"buffersLost":{},"traceLossKnown":{},"historyTruncated":{},)"
 		R"("tipObserved":{},"evidence":{}}})";
 	report << std::format(
 		reportPattern,
@@ -191,8 +191,9 @@ void Export(const fs::path &captureDir, const resident::History &history) {
 		tsf,
 		tip,
 		rejected,
-		summary->events_lost,
-		summary->buffers_lost,
+		std::max<std::uint64_t>(summary->events_lost, stop.events_lost),
+		std::max<std::uint64_t>(summary->buffers_lost, stop.log_buffers_lost),
+		stop.status == ERROR_SUCCESS,
 		history.truncated,
 		tip > 0,
 		resident::EvidenceJson(evidence)
@@ -225,14 +226,13 @@ std::string ToggleDetails(const resident::ToggleKey &key, unsigned flags, std::s
 struct Recorder {
 	NOTIFYICONDATAW icon {sizeof(NOTIFYICONDATAW)};
 	fs::path captureDir {};
-	std::wstring session {};
+	TraceSessionHandle traceHandle {};
 	resident::History history {};
 	resident::ToggleFilter toggle {};
 	resident::Comparison comparison {};
 	std::future<void> pending {};
 	Target last {};
 	ULONGLONG lastSampleMs {};
-	bool running {};
 	bool locked {};
 
 	void Notify(const wchar_t *message) {
@@ -250,7 +250,6 @@ struct Recorder {
 		Check(StringFromGUID2(id, guid, static_cast<int>(std::size(guid))) != 0, "Format GUID");
 		std::wstring suffix(guid);
 		std::erase_if(suffix, [](wchar_t ch) { return ch == L'{' || ch == L'}' || ch == L'-'; });
-		session = L"Mozkey472-" + suffix;
 		captureDir = Root() / suffix;
 		Check(fs::create_directory(captureDir), "capture directory");
 		const auto staging = PrivateDirectory(captureDir);
@@ -258,17 +257,21 @@ struct Recorder {
 		fs::create_directory(storage);
 		Check((GetFileAttributesW(storage.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0, "private directory");
 		Check(fs::create_directory(staging), "trace directory");
-		const int status = StartTraceSession(session, staging / "events.etl", true);
-		Check(status == 0, "ETW start/provider (run as administrator)");
-		running = true;
+		const auto start = StartTraceSession(L"Mozkey472-" + suffix, staging / "events.etl");
+		traceHandle = start.handle;
+		Check(start.ExitStatus() == ERROR_SUCCESS,
+			std::format("ETW start/provider (status {})", start.ExitStatus()));
 		lastSampleMs = 0;
 	}
 
-	void Stop() {
-		if (running) {
-			Check(StopTraceSession(session) == 0, "ETW stop");
-			running = false;
+	TraceControlResult Stop() {
+		if (!traceHandle) {
+			return {.status = ERROR_WMI_INSTANCE_NOT_FOUND};
 		}
+		const auto stop = StopTraceSession(traceHandle);
+		Check(stop.Stopped(), std::format("ETW stop (status {})", stop.status));
+		traceHandle = 0;
+		return stop;
 	}
 
 	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
@@ -294,7 +297,7 @@ struct Recorder {
 	}
 
 	void Save(bool resumeRecording) {
-		Stop();
+		const auto stop = Stop();
 		const auto completedDir = captureDir;
 		auto batch = std::move(history);
 		history.Reset();
@@ -302,13 +305,13 @@ struct Recorder {
 			try {
 				Start();
 			} catch (...) {
-				Export(completedDir, batch);
+				Export(completedDir, batch, stop);
 				throw;
 			}
 		}
 		// Do not block the window thread on decoding or compression.
 		FinishExport();
-		pending = std::async(std::launch::async, Export, completedDir, std::move(batch));
+		pending = std::async(std::launch::async, Export, completedDir, std::move(batch), stop);
 		if (!resumeRecording) {
 			FinishExport();
 		}
@@ -580,8 +583,8 @@ int RunMonitor(std::wstring_view command) {
 		Check(window != nullptr, "window");
 		Monitor(window, recorderState);
 	} catch (const std::exception &error) {
-		if (recorderState.running) {
-			(void)StopTraceSession(recorderState.session);
+		if (recorderState.traceHandle) {
+			(void)StopTraceSession(recorderState.traceHandle);
 		}
 		result = 1;
 		if (!command.empty()) {
