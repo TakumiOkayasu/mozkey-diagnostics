@@ -1,16 +1,63 @@
 # Mozkey のロック解除後の入力を調べる
 
-「A」から「あ」に切り替わらない、または IME に「×」が出る場合は、まず同じ入力欄でロックの有無を比べます。
-[診断用 EXE を準備](README.md#exe-1本で診断する-windows-x64) し、EXE のフォルダーで PowerShell を開きます。
+IME の不調は、まず同じ入力欄でロックの有無を比べます。
+[診断用 EXE を準備](README.md#exe-1本で診断する-windows-x64) し、引数なしで起動します。
 
 | 目的 | 手順 |
 | --- | --- |
-| メモ帳で再現する | [ロック解除の前後を記録する](#ロック解除の前後を記録する) |
-| 症状がいつ出るか分からない | [症状が出るまで待つ](#症状が出るまで待つ) |
-| キーと IME ボタンの動きを比べる | [キーとクリックを記録する](#キーとクリックを記録する) |
+| 画面の案内で再現する | [診断画面で比較する](#診断画面で比較する) |
+| 症状がいつ出るか分からない | [常駐で記録する](README.md#症状が出るまで待つ) |
+| コマンドを使って記録条件を指定する | [CLI を使う](#cli-を使う) |
 | 保存した ZIP を調べる | [ログの読み方](#ログの読み方) |
 | [Mozkey #545](https://github.com/koyasi777/mozkey/pull/545) の効果を比べる | [診断版の導入と復元](#診断版-mozkey-を導入する) |
 | ソースから検証する | [開発用の一式を準備する](#開発用の一式を準備する) |
+
+## 診断画面で比較する
+
+1. 「今すぐ試す」で症状、キーボード、Windows の配列設定、入力先を選びます。
+   キーボードと配列設定は申告値です。配列が分からなくても、実際に試した方法を後で選べます。
+2. 「診断を開始」を押し、Windows の権限確認に応じます。必要な昇格は ETW の制御だけで、
+   診断画面は通常権限のままです。権限確認は診断 1 回につき原則 1 回です。
+3. 診断画面の空欄、またはメモ帳や Zed の空欄で Mozkey を選びます。
+   ロックなしの試行を行い、観測が終わったら結果を選びます。
+4. 同じ欄と開始状態に戻り、案内が出たら入力欄にフォーカスを置いたまま Win+L を押します。
+   **解除後は次の案内までキーやマウスに触れないでください。**
+   解除直後の状態を取得してから、ロックなしのときと同じ操作を行います。
+
+| 症状 | 操作 |
+| --- | --- |
+| 切り替わらない | IME を「A」に戻す。US は左 Alt と「1」の左のキーを Shift なしで、JIS は半角/全角を 1 回押して離す |
+| 「×」が出る | キーやマウスを操作せず 10 秒間見る |
+| IME ボタンが反応しない | 左クリック、数秒のホバー、右クリックを別々の試行で行う。開いたメニューは Esc で閉じる |
+
+症状を複数選ぶと、操作ごとに試行を分けます。IME ボタンにポインターを移す試行も、
+ロックの前後で同じ入力欄を使います。元の欄に戻るよう案内されたら 10 秒以内に戻ってください。
+案内後に戻った試行は、案内前に復帰した場合と分けて比較します。
+
+通常診断は Mozkey、Windows TSF、Windows TSF UI の 3 系統すべての ETW を有効にして開始します。
+権限確認を取り消した場合や他の記録と競合した場合は、画面の理由を確認してください。
+停止失敗、欠落件数が不明、イベントやバッファの欠落がある場合は、完全な記録として扱いません。
+有効な系統で 0 件だった場合は、イベント件数と利用者が選んだ結果を別々に確認できます。
+通常版 Mozkey で実行でき、診断版を導入している場合は対応する応答も調べます。
+
+## CLI を使う
+
+EXE のフォルダーで PowerShell を開きます。CLI で使える引数は `--help` で確認できます。
+常駐を直接起動するには `.\MozkeyDiagnostics.exe --tray` を実行します。
+必要なときだけ Windows の権限確認が表示されます。
+
+「今すぐ試す」、CLI の手動診断、ZIP の暗号化には PowerShell 7.5 以降 (x64) が必要です。
+EXE は `%ProgramFiles%\PowerShell\7\pwsh.exe` を優先し、なければ登録済みの x64 MSIX 版を探します。
+診断画面の表示と常駐は PowerShell なしで使えます。
+
+CLI の通常記録も ETW が必須です。`-RequireEtw` は既存コマンドとの互換用に受け付けます。
+`-SnapshotsOnly` と単発の `-Action Snapshot` は、入力先の状態だけを調べたいときに使います。
+
+`sudo` で始まるコマンドは [Sudo for Windows] を有効にして実行します (Windows 11 24H2 以降)。
+対話入力には既定の「新しいウィンドウ」を使ってください。
+`sudo` が使えない場合は、管理者として PowerShell を開き、先頭の `sudo` を外します。
+
+[Sudo for Windows]: https://learn.microsoft.com/ja-jp/windows/advanced-settings/sudo/
 
 ## ロック解除の前後を記録する
 
@@ -66,7 +113,8 @@ Windows の配列設定は
 | `.\MozkeyDiagnostics.exe -Action WatchImeX -SnapshotsOnly` | 「×」なしは F8、ありは F9。何度でも記録可能 | F11 で保存 |
 
 `-Minutes 20` で待機を 20 分に制限できます。ロック中も時間に含み、スリープ・休止中は除きます。
-引数なしで起動した場合のキー割り当ては [常駐時の操作](README.md#作業中の異常と復旧を記録する-windows-x64) を参照してください。
+診断画面で「症状が出るまで待つ」を選んだ場合や `--tray` のキー割り当ては、
+[常駐時の操作](README.md#症状が出るまで待つ)を参照してください。
 
 - その場で 1 回だけ保存するには `-Action Snapshot` を使います。ZIP の中身は `snapshot-*.json` 1 件です。
 - 質問に答えながら ETW も記録するには `sudo .\MozkeyDiagnostics.exe -Action Guided` を実行します。
@@ -75,8 +123,6 @@ Windows の配列設定は
 ## キーとクリックを記録する
 
 操作する前の状態も必要なら、先に [ロック解除の前後を記録](#ロック解除の前後を記録する) してください。
-
-`-RequireEtw` を指定すると、ETW の開始や Mozkey プロバイダーの有効化に失敗した時点で終了します。
 
 ### 4 項目をまとめて比較する
 
@@ -113,19 +159,54 @@ sudo .\MozkeyDiagnostics.exe -Action Record -FocusSafe -RequireEtw -TipSnapshot 
 
 ## 記録を止める
 
-停止キーが効かない場合は、同じ EXE のフォルダーで別の PowerShell を開きます。
+診断画面では「中止」、常駐では Ctrl+Shift+F11 を使います。
+診断画面で ZIP の保存に失敗した場合は、画面の案内から停止済みの記録を再保存できます。
+
+CLI で停止キーが効かない場合は、同じ EXE のフォルダーで別の PowerShell を開きます。
 
 - ETW を記録中なら `sudo .\MozkeyDiagnostics.exe -Action Stop`
 - `-SnapshotsOnly` で開始した場合は `.\MozkeyDiagnostics.exe -Action Stop`
 
 保存結果は記録を開始した画面で確認します。
 画面が閉じた場合は `.\MozkeyDiagnostics.exe -Action Status` で保存先を確認してください。
-ZIP の保存に失敗したら、[次の記録を始める前に再保存](README.md#ログを確認する)してください。
+CLI で ZIP の保存に失敗した場合は、次の記録を始める前に `-Action Stop` で再保存してください。
+既存の ZIP、`-KeepFiles`、単発の `Snapshot` は再保存の対象外です。
+
+## ZIP を暗号化する
+
+診断画面では「診断 ZIP を暗号化する」を選びます。CLI で保存と同時に暗号化するには、
+記録開始コマンドに `-Encrypt` を付けます。`-KeepFiles` とは併用できません。
+保存済みの `diagnostics.zip` は `-ProtectZip` で暗号化できます。
+
+```powershell
+.\MozkeyDiagnostics.exe -ProtectZip .\diagnostics.zip
+```
+
+保存先の `diagnostics.zip` を指定し、12 文字以上のパスワードを 2 回入力します。
+`-ProtectZip` は元の ZIP を残します。共有するなら、同じフォルダーに作った
+`diagnostics.encrypted.zip` を選んでください。展開には AES 対応の ZIP ソフトが必要です。
+ファイル名は暗号化されず、作業用のログは端末に平文で残る場合があります。
 
 ## ログの読み方
 
-`captures\capture-*` の `diagnostics.zip` を別のフォルダーに展開します。
-[暗号化した ZIP](README.md#共有用-zip-にパスワードを設定する) には AES 対応のソフトが必要です。
+`diagnostics.zip` を別のフォルダーに展開します。[暗号化した ZIP](#zip-を暗号化する)には
+AES 対応のソフトが必要です。
+
+診断画面の「今すぐ試す」で保存した ZIP は、`capture.json` に申告値、症状、試行 ID、
+ロックの有無、利用者の回答、観測の状況を収めています。同じ `pairId` の試行を比較し、
+試行 ID に対応する `trial-<ID>` 内の `win32.csv`、`events.csv`、`timeline.csv` を確認します。
+`events` の各系統の値が `0` なら、対象に絞り込んだ記録でそのイベントを観測していません。
+`events` が `null` の場合は `eventsUnavailableReason` を確認します。`NotAttempted` は未実施です。
+`traceComplete` が `false` の場合は、通常どおり終了した記録として扱えません。
+
+常駐の ZIP は `report.json` と `timeline.csv` で構成します。合図とイベントの関連を
+比較するには、常駐で記録した異常時と復旧時の ZIP を指定します。
+
+```powershell
+.\MozkeyDiagnostics.exe -Action Compare -FailureZip .\stuck\diagnostics.zip -RecoveryZip .\recovered\diagnostics.zip
+```
+
+CLI の各試行では、次のファイルから調べます。
 
 | 見たいこと | 最初に開くファイル |
 | --- | --- |
@@ -139,7 +220,8 @@ ZIP の保存に失敗したら、[次の記録を始める前に再保存](READ
 
 共有 ZIP からはアプリ名、入力サービス一覧、電源履歴を除きます。対象のプロセス ID (PID)・スレッド ID (TID)、時刻、指定したステップ名は残ります。
 ETW の行は比較開始時か合図の時点で安定していた入力先の PID・TID に絞ります。
-対象を特定できない場合、`events.csv` はヘッダーだけです。
+診断画面の ZIP は該当試行の観測時間でも絞ります。
+対象を特定できない試行の `events.csv` は省略されます。CLI の場合はヘッダーだけです。
 診断版はセキュアモードやパスワード・PIN などの入力スコープに応じてイベントを抑えます。
 
 ### 入力先に戻れないとき
@@ -226,7 +308,7 @@ F8 の記録は `ime-x-absent`、F9 は `ime-x-present` です。
 
 1. 正常時に同じ操作でイベントが残るか。`service=MozcCompatible` だけでは DLL のバージョンは分かりません。
 2. `events.csv` に操作時刻の行が残っているか。16 MB の循環ログは欠落件数が 0 でも古い行を上書きします。
-3. `etw-start.txt`、`etw-stop.txt`、`decoder.txt` に開始・停止・変換エラーや欠落がないか。
+3. CLI では `etw-start.txt`、`etw-stop.txt`、`decoder.txt` に開始・停止・変換エラーや欠落がないか。
    `mozkey_enable=0` は ETW が設定を受理したことだけを示します。
 
 ## 診断版 Mozkey を導入する
