@@ -1,4 +1,5 @@
 #include "EtwBroker.hpp"
+#include "GuiWorker.hpp"
 #include "PowerShell.hpp"
 #include "Resource.h"
 #include "Tray.hpp"
@@ -50,14 +51,21 @@ resident::PackageLocation FindPackage(const wchar_t* family) {
 	return {name, path.c_str()};
 }
 
-int RunCollector(int argc, wchar_t **argv) {
+} // namespace
+
+std::filesystem::path resident::FindInstalledPowerShell() {
 	PWSTR programs {};
 	if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs))) {
-		return 1;
+		return {};
 	}
 	const std::filesystem::path programFiles(programs);
 	CoTaskMemFree(programs);
-	const auto pwsh = resident::FindPowerShell(programFiles, FindPackage);
+	return FindPowerShell(programFiles, FindPackage);
+}
+
+namespace {
+int RunCollector(int argc, wchar_t **argv) {
+	const auto pwsh = resident::FindInstalledPowerShell();
 	if (pwsh.empty()) {
 		std::fputs("PowerShell 7.5+ (x64) not found. Check the PowerShell 7 or MSIX installation in Program Files.\n", stderr);
 		return 1;
@@ -111,6 +119,13 @@ int wmain(int argc, wchar_t **argv) {
 		return RunMonitor({});
 	}
 	const std::wstring_view command {argv[1]};
+	if (argc == 2 && command == L"--gui") {
+		FreeConsole();
+		return resident::RunDiagnosticDialog();
+	}
+	if (argc == 2 && command == L"--dialog-self-test") {
+		return resident::RunDiagnosticDialog(true);
+	}
 	if (argc == 4 && command == L"--etw-worker") {
 		return resident::RunEtwBroker(argv[2], argv[3]);
 	}
