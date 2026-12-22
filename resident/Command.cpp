@@ -116,7 +116,7 @@ int RunCollector(int argc, wchar_t **argv) {
 int wmain(int argc, wchar_t **argv) {
 	if (argc == 1) {
 		FreeConsole();
-		return RunMonitor({});
+		return resident::RunDiagnosticDialog();
 	}
 	const std::wstring_view command {argv[1]};
 	if (argc == 2 && command == L"--gui") {
@@ -136,7 +136,8 @@ int wmain(int argc, wchar_t **argv) {
 	if (argc == 2 && (command == L"--help" || command == L"-h")) {
 		std::puts(
 			"MozkeyDiagnostics.exe -Action Compare -FailureZip FILE -RecoveryZip FILE\n"
-			"MozkeyDiagnostics.exe                 Tray monitor (administrator)\n"
+			"MozkeyDiagnostics.exe                 Launch the diagnostic settings\n"
+			"MozkeyDiagnostics.exe --tray          Start the tray monitor explicitly\n"
 			"MozkeyDiagnostics.exe -ProtectZip PATH   Encrypt a saved diagnostics.zip\n"
 			"Add -Encrypt to a manual capture to prompt for a ZIP password on save.\n"
 			"MozkeyDiagnostics.exe -Action Watch -SnapshotsOnly\n"

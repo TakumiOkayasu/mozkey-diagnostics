@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using System.Text;
 
 [SuppressMessage("Design", "CA1050:Declare types in namespaces", Justification = "PowerShell resolves this Add-Type class by its existing global name.")]
 public static class Mozkey472Snapshot
@@ -81,8 +80,9 @@ public static class Mozkey472Snapshot
 
     private static string ReadClassName(IntPtr window)
     {
-        var name = new StringBuilder(256);
-        return NativeMethods.GetClassNameW(window, name, name.Capacity) > 0 ? name.ToString() : string.Empty;
+        var name = new char[256];
+        var length = NativeMethods.GetClassNameW(window, name, name.Length);
+        return length > 0 ? new string(name, 0, length) : string.Empty;
     }
 
     public static string RequestTipSnapshot(IntPtr expectedForegroundWindow, uint focusProcess, uint focusThread)
@@ -162,7 +162,7 @@ public static class Mozkey472Snapshot
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-        internal static extern int GetClassNameW(IntPtr window, StringBuilder className, int capacity);
+        internal static extern int GetClassNameW(IntPtr window, [Out] char[] className, int capacity);
 
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("user32.dll", ExactSpelling = true)]

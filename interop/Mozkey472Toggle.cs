@@ -95,7 +95,10 @@ public sealed class Mozkey472Toggle : IDisposable
             get;
         }
 
-        public int Source { get; }
+        public int Source
+        {
+            get;
+        }
         public string Model { get; internal set; } = "unknown";
 
         internal Transition(bool down, ushort virtualKey, ushort scanCode, ushort flags, DateTime utc, int source)

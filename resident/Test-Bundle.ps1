@@ -99,7 +99,9 @@ try {
   }
 
   $help = & $exe --help
-  if ($LASTEXITCODE -or !$help) { throw 'Missing standalone usage.' }
+  if ($LASTEXITCODE -or ("$help" -notmatch 'Launch the diagnostic settings') -or ("$help" -notmatch '--tray')) {
+    throw 'The standalone usage does not describe default GUI startup and explicit tray mode.'
+  }
   $short = & $exe -h
   if ($LASTEXITCODE -or "$short" -cne "$help") { throw 'Help aliases differ.' }
 
@@ -120,7 +122,7 @@ try {
   # Reject invalid invocations before creating a capture or starting the tray.
   $PSNativeCommandUseErrorActionPreference = $false
   $invalid = @(
-    @('Unknown'), @('--help','extra'), @('--decode'), @('-Unknown'),
+    @('Unknown'), @('--help','extra'), @('--tray','extra'), @('--gui','extra'), @('--decode'), @('-Unknown'),
     @('-Action','Unknown'), @('-Action','Status','-Minutes'), @('-Minutes','0'), @('-Minutes','241'),
     @('-Action','Diagnose','-DelaySeconds','0'), @('-DelaySeconds','31'), @('-Symptom','Z'),
     @('-Keyboard','USB'), @('-HardwareLayout','UK'), @('-TargetProcess','C:\Program Files\editor.exe'),
