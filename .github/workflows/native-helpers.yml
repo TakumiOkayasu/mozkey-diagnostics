@@ -54,6 +54,8 @@ jobs:
         run: pwsh -NoProfile -File .\tests\Test-CollectMozkeyTrace.ps1
       - name: Test immediate diagnosis progression without locking the desktop
         run: pwsh -NoProfile -File .\tests\Test-ImmediateDiagnosis.ps1
+      - name: Verify immediate diagnosis ZIP filtering and encryption
+        run: pwsh -NoProfile -File .\tests\Test-ImmediateArchive.ps1 -Binary .\MozkeyDiagnostics.exe
       - name: Test isolated-result interpretation
         run: pwsh -NoProfile -File .\tests\Test-Mozkey472Emulation.ps1
       - name: Test draft release guards without credentials

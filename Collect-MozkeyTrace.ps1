@@ -154,20 +154,26 @@ function Get-CurrentCapture {
   return [pscustomobject]@{ Path = $path; Manifest = [pscustomobject]$manifest }
 }
 
+function ConvertTo-TraceTimestamp([string] $Timestamp) {
+  return [DateTimeOffset]::Parse($Timestamp, [Globalization.CultureInfo]::InvariantCulture)
+}
+
 # Only stable observations authorize ETW rows in a shared archive.
-function Get-SharedFiles($Files, $Stage) {
+function Get-SharedFiles($Files, $Stage, $Trial) {
   $targets = @{}
+  $trialTarget = if ($Trial) { "$($Trial.ProcessId),$($Trial.ThreadId)" }
   foreach ($file in $Files) {
     if ($file.Name -eq 'win32.csv') {
       $first = Import-Csv -LiteralPath $file.FullName | Select-Object -First 1
       if ($first -and $first.event -eq 'baseline' -and $first.details -match '(^| )stable=True( |$)' -and $first.pid -match '^[1-9]\d*$' -and $first.tid -match '^[1-9]\d*$') {
-        $targets["$($first.pid),$($first.tid)"] = $true
+        $key = "$($first.pid),$($first.tid)"
+        if (!$Trial -or $key -eq $trialTarget) { $targets[$key] = $true }
       }
     }
     if ($file.Extension -ne '.json') { continue }
     $data = [IO.File]::ReadAllText($file.FullName)
     $mark = $data | ConvertFrom-Json -AsHashtable
-    if ($file.Name -like 'marks-*' -and $mark['ForegroundStableDuringRead'] -is [bool] -and $mark['ForegroundStableDuringRead'] -and
+    if (!$Trial -and $file.Name -like 'marks-*' -and $mark['ForegroundStableDuringRead'] -is [bool] -and $mark['ForegroundStableDuringRead'] -and
         $mark['ForegroundProcessId'] -match '^[1-9]\d*$' -and $mark['FocusThreadId'] -match '^[1-9]\d*$') {
       $targets["$($mark['ForegroundProcessId']),$($mark['FocusThreadId'])"] = $true
     }
@@ -183,6 +189,8 @@ function Get-SharedFiles($Files, $Stage) {
     } finally { $document.Dispose() }
   }
   foreach ($file in $Files) {
+    $trialEvents = $Trial -and $file.Name -eq 'events.csv'
+    if ($trialEvents -and !$targets.Count) { continue }
     $out = Join-Path $Stage $file.Name
     if ($file.Extension -eq '.csv') {
       # Both writers produce a fixed first four columns, with optional CSV quotes.
@@ -197,7 +205,12 @@ function Get-SharedFiles($Files, $Stage) {
             $parts = $row.Split(',', 5)
             if ($parts.Length -ne 5) { throw 'Incomplete diagnostic row.' }
             $key = $parts[1].Trim('"') + ',' + $parts[2].Trim('"')
-            if ($targets.ContainsKey($key)) { $writer.WriteLine($row) }
+            if ($trialEvents) {
+              # A trace can span several trials on the exact same PID/TID.
+              if (!$targets.ContainsKey($key) -or $parts[3].Trim('"') -cnotin 'mozkey','windows-tsf-msctf','windows-tsf-ui') { continue }
+              $utc = ConvertTo-TraceTimestamp ($parts[0].Trim('"'))
+              if ($utc -ge $Trial.StartUtc -and $utc -lt $Trial.EndUtc) { $writer.WriteLine($row) }
+            } elseif ($targets.ContainsKey($key)) { $writer.WriteLine($row) }
             elseif ($parts[3].Trim('"') -eq 'win32') {
               $writer.WriteLine("$($parts[0]),,,win32,$($parts[4])")
             }
@@ -676,8 +689,16 @@ function Write-KeyObservation($Details) {
   Write-Information "Mozkey のキー通知 (操作前後の問い合わせ間)  $route ($toggle)"
 }
 
-function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, [switch] $SkipEvents) {
+function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, [switch] $SkipEvents, [switch] $Structured) {
   $samples = @(Import-Csv -LiteralPath (Join-Path $Path 'win32.csv'))
+  $timeColumn = 'utc'
+  if ($Structured) {
+    # Compare instants while preserving the timestamp text in the exported CSV.
+    $timeColumn = 'TimelineInstant'
+    foreach ($sample in $samples) {
+      $sample | Add-Member -Name $timeColumn -Value (ConvertTo-TraceTimestamp $sample.utc) -MemberType NoteProperty
+    }
+  }
   $target = $samples[0]
   $events = Join-Path $Path 'events.csv'
   $contextThreads = @{}
@@ -693,8 +714,11 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
   $context = [Collections.Generic.List[object]]::new()
   $matching = if (!$SkipEvents -and [IO.File]::Exists($events)) {
     Import-Csv -LiteralPath $events | ForEach-Object {
+      if ($Structured) {
+        $_ | Add-Member -Name $timeColumn -Value (ConvertTo-TraceTimestamp $_.utc) -MemberType NoteProperty
+      }
       if ($_.PSObject.Properties['pid'] -and $_.PSObject.Properties['tid'] -and
-          $_.utc -ge $target.utc -and $_.utc -le $samples[-1].utc) {
+          $_.$timeColumn -ge $target.$timeColumn -and $_.$timeColumn -le $samples[-1].$timeColumn) {
         if ($_.pid -eq $target.pid -and $_.tid -eq $target.tid) {
           $_
         } elseif ($contextThreads.ContainsKey("$($_.pid)/$($_.tid)") -and $_.source -in 'windows-tsf-msctf','windows-tsf-ui') {
@@ -704,7 +728,7 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
       }
     }
   }
-  @($samples; $matching; $context) | Sort-Object utc -Stable | Select-Object utc, pid, tid, source, event, details |
+  @($samples; $matching; $context) | Sort-Object $timeColumn -Stable | Select-Object utc, pid, tid, source, event, details |
     Export-Csv -LiteralPath (Join-Path $Path 'timeline.csv') -Encoding utf8
   $validPhases = @()
   $builds = @()
@@ -719,14 +743,14 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
         $start.pid -ne $target.pid -or $start.tid -ne $target.tid -or
         $reply.pid -ne $target.pid -or $reply.tid -ne $target.tid) { continue }
     $responses = @($matching | Where-Object {
-      $_ -and $_.source -eq 'mozkey' -and $_.utc -ge $start.utc -and $_.utc -le $reply.utc
+      $_ -and $_.source -eq 'mozkey' -and $_.$timeColumn -ge $start.$timeColumn -and $_.$timeColumn -le $reply.$timeColumn
     })
     $snapshots = @($responses | Where-Object event -eq 'tip.focus.snapshot')
     if ($snapshots.Count -ne 1) {
-      Write-Warning "$($start.event) に対応する tip.focus.snapshot を特定できません。内部状態の比較はできません。"
+      if (!$Structured) { Write-Warning "$($start.event) に対応する tip.focus.snapshot を特定できません。内部状態の比較はできません。" }
     } elseif (-not (Test-FocusSnapshot $snapshots[0].details)) {
-      Write-Warning "$($start.event) の内部状態を比較できません。timeline.csv で tip.focus.snapshot の取得結果を確認してください。"
-    } elseif (!$previousSnapshot -or $previousSnapshot.utc -lt $snapshots[0].utc) {
+      if (!$Structured) { Write-Warning "$($start.event) の内部状態を比較できません。timeline.csv で tip.focus.snapshot の取得結果を確認してください。" }
+    } elseif (!$previousSnapshot -or $previousSnapshot.$timeColumn -lt $snapshots[0].$timeColumn) {
       $previousSnapshot = $snapshots[0]
       $validPhases += $start.event
       if ($CheckTip -and !(Test-FocusSnapshot $previousSnapshot.details -RequireContext)) { $hasContext = $false }
@@ -739,6 +763,18 @@ function Export-InputTimeline($Path, [switch] $ObserveKeys, [switch] $CheckTip, 
     }
   }
   $paired = ($validPhases -join ',') -eq 'before,after' -and @($samples | Where-Object event -eq 'tip.reply').Count -eq 2
+  if ($Structured) {
+    $replies = @($samples | Where-Object event -eq 'tip.reply' | ForEach-Object details)
+    if ($paired -and $hasContext) { return 'Paired' }
+    if ($paired) { return 'ContextUnconfirmed' }
+    if (!$replies.Count) { return 'NotRequested' }
+    if ($replies -contains 'Acknowledged') {
+      if ($SkipEvents) { return 'TraceUnavailable' }
+      return 'Unmatched'
+    }
+    if ($replies -cne 'TaskWindowUnavailable') { return 'NoReply' }
+    return 'Unavailable'
+  }
   if ($CheckTip) {
     if (!$paired) { Write-Information '診断 TIP の稼働は未確認です。操作前後の応答と ETW 記録を照合できません。' }
     elseif ($hasContext) { Write-Information '診断 TIP の応答と入力欄を確認しました。' }
@@ -789,16 +825,22 @@ function Get-ArchivePassword {
   } finally { if ($first) { $first.Dispose() } }
 }
 
-function Write-EncryptedZip($Files, $Temporary) {
+function Get-CaptureZipEntryName($File, [string] $Stage) {
+  if (!$Stage) { return $File.Name }
+  return [IO.Path]::GetRelativePath($Stage, $File.FullName).Replace('\', '/')
+}
+
+function Write-EncryptedZip($Files, $Temporary, [string] $Stage, [scriptblock] $ReadPassword = { Get-ArchivePassword }) {
+  $password = & $ReadPassword
+  if ($password -isnot [string] -or $password.Length -lt 12) { throw 'ZIP の暗号化を中止しました。' }
   Import-ArchiveLibrary
-  $password = Get-ArchivePassword
   $output = [IO.File]::Open($Temporary, 'CreateNew')
   try {
     $writer = [ICSharpCode.SharpZipLib.Zip.ZipOutputStream]::new($output)
     try {
       $writer.Password = $password
       foreach ($file in $Files) {
-        $entry = [ICSharpCode.SharpZipLib.Zip.ZipEntry]::new($file.Name)
+        $entry = [ICSharpCode.SharpZipLib.Zip.ZipEntry]::new((Get-CaptureZipEntryName $file $Stage))
         $entry.AESKeySize = 256
         $writer.PutNextEntry($entry)
         $inputFile = $file.OpenRead()
@@ -814,13 +856,36 @@ function Write-EncryptedZip($Files, $Temporary) {
     $zip.Password = $password
     if ($zip.Count -ne $Files.Count) { throw 'Incomplete encrypted archive.' }
     foreach ($file in $Files) {
-      $entry = $zip.GetEntry($file.Name)
+      $entry = $zip.GetEntry((Get-CaptureZipEntryName $file $Stage))
       if (!$entry -or $entry.AESKeySize -ne 256) { throw 'Missing encrypted entry.' }
       $stream = $zip.GetInputStream($entry)
       try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
       if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw 'Archive verification failed.' }
     }
   } finally { $zip.Close() }
+}
+
+function Write-CaptureZip($Files, $Temporary, [string] $Stage, [switch] $Encrypt, [scriptblock] $ReadPassword = { Get-ArchivePassword }) {
+  if ($Encrypt) {
+    Write-EncryptedZip $Files $Temporary $Stage $ReadPassword
+    return
+  }
+  $archive = [IO.Compression.ZipFile]::Open($Temporary, 'Create')
+  try {
+    foreach ($file in $Files) {
+      $name = Get-CaptureZipEntryName $file $Stage
+      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $name)
+    }
+  } finally { $archive.Dispose() }
+  $check = [IO.Compression.ZipFile]::OpenRead($Temporary)
+  try {
+    foreach ($file in $Files) {
+      $name = Get-CaptureZipEntryName $file $Stage
+      $stream = $check.GetEntry($name).Open()
+      try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+      if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $name" }
+    }
+  } finally { $check.Dispose() }
 }
 
 function Protect-DiagnosticZip([string] $Path) {
@@ -864,24 +929,7 @@ function Compress-Capture($Path, [string] $Snapshot, [switch] $Encrypt) {
     foreach ($name in $required) {
       if ($name -notin $files.Name) { throw "Missing $name" }
     }
-    if ($Encrypt) {
-      Write-EncryptedZip $files $temp
-    } else {
-      $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
-      try {
-        foreach ($file in $files) {
-          [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $file.Name)
-        }
-      } finally { $archive.Dispose() }
-      $check = [IO.Compression.ZipFile]::OpenRead($temp)
-      try {
-        foreach ($file in $files) {
-          $stream = $check.GetEntry($file.Name).Open()
-          try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
-          if ($hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Changed: $($file.Name)" }
-        }
-      } finally { $check.Dispose() }
-    }
+    Write-CaptureZip $files $temp -Encrypt:$Encrypt
     if ($Snapshot) {
       [IO.File]::Move($temp, $zip)
       [IO.File]::Delete($Snapshot)
@@ -949,6 +997,130 @@ function Save-CaptureBundle($Capture) {
   catch {
     Write-Warning '記録は停止しました。ZIP がない場合は次の記録を始める前に -Action Stop で再保存してください。ZIP がある場合は記録先と private を確認してください。' -WarningAction Continue
     throw
+  }
+}
+
+function Convert-ImmediateTrial([Collections.IDictionary] $Trial) {
+  $operation = $Trial['Operation']
+  $answers = switch -CaseSensitive ($operation) {
+    'Toggle' { 'A','Hiragana','X','Other' }
+    'ObserveX' { 'Appeared','Absent' }
+    'ClickLeft' { 'Switched','NoChange' }
+    'Hover' { 'Shown','NotShown' }
+    'ClickRight' { 'Opened','NotOpened' }
+  }
+  $status = $Trial['Status']
+  $answer = $Trial['Answer']
+  if (!$answer) { $answer = if ($status -ceq 'NotAttempted') { 'NotAttempted' } else { 'Unknown' } }
+  if (!$answers -or $Trial['Id'] -notmatch '^[1-9][0-9]{0,3}$' -or $Trial['Locked'] -isnot [bool] -or
+    $status -cnotin 'Recorded','Unavailable','NotAttempted','Cancelled' -or $answer -cnotin ($answers + 'Unknown' + 'NotAttempted')) {
+    throw 'Invalid diagnostic trial.'
+  }
+  $reason = $Trial['MissingReason']
+  if ($reason -and $reason -cnotin 'ForegroundUnstable','GuiQueryFailed','FocusMissing','FocusProcessMismatch','ProcessChanged',
+    'FocusThreadChanged','WindowChanged','FocusWindowChanged','TargetUnavailable','LockNotObserved','WrongSession','Cancelled',
+    'ObservationIncomplete','ObservationInterrupted','TipNotInstalled','TipNoReply','TipUnmatched') {
+    throw 'Invalid diagnostic trial reason.'
+  }
+  $method = $Trial['Method']
+  if ($method -and ($operation -cne 'Toggle' -or $method -cnotin 'US','JIS','Unknown')) { throw 'Invalid toggle method.' }
+  $pairId = $Trial['PairId']
+  if ($null -ne $pairId -and $pairId -notmatch '^[1-9][0-9]{0,3}$') { throw 'Invalid diagnostic trial pair ID.' }
+
+  $target = @{ ProcessId = 0; ThreadId = 0; StartUtc = $null; EndUtc = $null }
+  if ($Trial['ProcessId'] -match '^[1-9][0-9]{0,9}$' -and $Trial['ThreadId'] -match '^[1-9][0-9]{0,9}$' -and
+    $Trial['StartUtc'] -and $Trial['EndUtc']) {
+    try {
+      $start = [DateTimeOffset] $Trial['StartUtc']
+      $end = [DateTimeOffset] $Trial['EndUtc']
+      $target = @{ ProcessId = [uint32] $Trial['ProcessId']; ThreadId = [uint32] $Trial['ThreadId']; StartUtc = $start; EndUtc = $end }
+    } catch { throw 'Invalid diagnostic trial target or window.' }
+    if ($start -ge $end) { throw 'Invalid diagnostic trial window.' }
+  } elseif ($status -ceq 'Recorded') { throw 'Missing diagnostic trial target or window.' }
+
+  $symptom = switch ($operation) {
+    'Toggle' { 'Toggle' }
+    'ObserveX' { 'ImeX' }
+    default { 'ImeButton' }
+  }
+  return @{
+    Report = [ordered]@{
+      id = [int] $Trial['Id']; pairId = if ($null -ne $pairId) { [int] $pairId }
+      symptom = $symptom; operation = $operation; locked = $Trial['Locked']; status = $status
+      answer = $answer; method = $method; missingReason = $reason; win32Available = $false
+      events = $null; eventsUnavailableReason = if ($status -ceq 'NotAttempted') { 'NotAttempted' } else { 'Win32Unavailable' }
+      tip = 'NotRequested'
+    }
+    Target = $target
+  }
+}
+
+function Get-ImmediateCaptureItem($Path, [switch] $Directory) {
+  if (!(Test-Path -LiteralPath $Path)) { return }
+  $item = Get-Item -LiteralPath $Path -Force
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint -or $item.PSIsContainer -ne $Directory.IsPresent) {
+    throw 'Invalid diagnostic capture source.'
+  }
+  return $item
+}
+
+function Add-ImmediateTrialArchive($Trial, $Path, $Stage, $Trace) {
+  if ($Trial.Report.status -ceq 'NotAttempted') { return }
+  $name = "trial-$($Trial.Report.id)"
+  $trialFolder = Get-ImmediateCaptureItem (Join-Path $Path $name) -Directory
+  $samples = if ($trialFolder) { Get-ImmediateCaptureItem (Join-Path $trialFolder.FullName 'win32.csv') }
+  if (!$samples -or !(Import-Csv -LiteralPath $samples.FullName | Select-Object -First 1)) { return }
+
+  $staging = New-Item -ItemType Directory -Path (Join-Path $Stage $name)
+  $sources = @($samples)
+  if ($Trace -and $Trial.Target.ProcessId) { $sources += $Trace }
+  $null = Get-SharedFiles $sources $staging.FullName $Trial.Target
+  $Trial.Report.win32Available = $true
+  $eventPath = Join-Path $staging.FullName 'events.csv'
+  $hasEvents = [IO.File]::Exists($eventPath)
+  $Trial.Report.eventsUnavailableReason = if (!$Trace) { 'TraceUnavailable' } elseif (!$hasEvents) { 'TargetUnconfirmed' }
+  if ($hasEvents) {
+    $names = @{ mozkey = 'mozkey'; 'windows-tsf-msctf' = 'windowsTsf'; 'windows-tsf-ui' = 'windowsTsfUi' }
+    $counts = [ordered]@{ mozkey = 0; windowsTsf = 0; windowsTsfUi = 0 }
+    Import-Csv -LiteralPath $eventPath | ForEach-Object { $counts[$names[$_.source]]++ }
+    $Trial.Report.events = $counts
+    Get-Item -LiteralPath $eventPath
+  }
+  $Trial.Report.tip = Export-InputTimeline $staging.FullName -CheckTip -Structured -SkipEvents:(!$hasEvents)
+  Get-Item -LiteralPath (Join-Path $staging.FullName 'win32.csv'), (Join-Path $staging.FullName 'timeline.csv')
+}
+
+function Save-ImmediateDiagnosis($Path, [Collections.IDictionary] $Diagnosis, [scriptblock] $ReadPassword) {
+  $folder = Get-ImmediateCaptureItem $Path -Directory
+  if (!$folder -or $Diagnosis['Keyboard'] -cnotin 'Internal','External','Unknown' -or $Diagnosis['Layout'] -cnotin 'US','JIS','Unknown' -or
+    $Diagnosis['Target'] -cnotin 'Internal','External' -or $Diagnosis['Encrypt'] -isnot [bool] -or $Diagnosis['TraceComplete'] -isnot [bool]) {
+    throw 'Invalid immediate diagnosis.'
+  }
+  $trials = @($Diagnosis['Trials'] | ForEach-Object { Convert-ImmediateTrial $_ })
+  if (!$trials.Count -or @($trials.Report.id | Select-Object -Unique).Count -ne $trials.Count) { throw 'Invalid trial IDs.' }
+  $zip = Join-Path $folder.FullName 'diagnostics.zip'
+  if (Test-Path -LiteralPath $zip) { throw '診断 ZIP が既にあります。' }
+  if ($Diagnosis['Encrypt'] -and !$ReadPassword) { throw 'ZIP のパスワードを入力してください。' }
+
+  $trace = Get-ImmediateCaptureItem (Join-Path $folder.FullName 'events.csv')
+  $stage = New-Item -ItemType Directory -Path (Join-Path $folder.FullName ([IO.Path]::GetRandomFileName()))
+  $temp = Join-Path $folder.FullName ([IO.Path]::GetRandomFileName())
+  try {
+    $files = @(foreach ($trial in $trials) { Add-ImmediateTrialArchive $trial $folder.FullName $stage.FullName $trace })
+    $report = [ordered]@{
+      schema = 1; keyboard = $Diagnosis['Keyboard']; layout = $Diagnosis['Layout']; target = $Diagnosis['Target']
+      traceComplete = [bool] ($trace -and $Diagnosis['TraceComplete']); trials = @($trials.Report)
+    }
+    $index = Join-Path $stage.FullName 'capture.json'
+    [IO.File]::WriteAllText($index, ($report | ConvertTo-Json -Depth 6), $utf8)
+    $files += Get-Item -LiteralPath $index
+    $password = { try { & $ReadPassword } catch { throw 'ZIP の暗号化を中止しました。' } }.GetNewClosure()
+    Write-CaptureZip $files $temp $stage.FullName -Encrypt:$Diagnosis['Encrypt'] -ReadPassword $password
+    [IO.File]::Move($temp, $zip)
+    return @{ Path = $zip; Report = $report }
+  } finally {
+    [IO.File]::Delete($temp)
+    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
   }
 }
 
