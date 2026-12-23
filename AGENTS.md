@@ -62,15 +62,18 @@ Pass `Mark`, `Stop`, or `Status` to `-Action` in a second shell.
 
 To rebuild the diagnostic installer, use a separate Mozkey v1.4.0 checkout.
 Run `git apply --check` with the diagnostics patch,
-then follow the dependency and Bazel build steps in `README.md`.
+then follow the MSI instructions in `DIAGNOSTICS.md`.
 The `Native helpers` workflow checks patch applicability before building the EXEs.
 The separate `Diagnostic TIP` workflow runs only for relevant PR changes or a
-manual dispatch. `Build-DiagnosticTip.ps1 -MozkeyRoot <clean-checkout>` verifies
-the pinned revision, applies the patch, and uses the upstream dependency script
-and Bazel configuration to compile/link the x64 TIP and run
-`//win32/tip:tip_input_mode_manager_test`. It excludes Qt, WiX, dictionary
-generation, and installer/runtime payloads. It does not install or register the
-TIP. A failed build leaves the patch applied in that disposable checkout.
+manual dispatch. Run `python -B tests/test_diagnostic_tip.py` for failure handling.
+Use `python -B .github/scripts/verify_diagnostic_tip.py <checkout> --variant baseline`
+and repeat with `--variant recovery` in another clean v1.4.0 checkout for #545.
+Each invocation checks the pinned revision, applies its patches, and uses the
+upstream dependency script and Bazel configuration to build the x64 TIP and run
+`//win32/tip:tip_input_mode_manager_test`. It skips Qt, WiX, dictionary generation,
+packaging and TIP registration. Discard patched checkouts even on failure.
+Only the subsequent baseline bundle step and the separate MSI workflow still
+use PowerShell for these builds. See `DIAGNOSTICS.md` for local commands.
 
 ## Coding Style & Naming Conventions
 
