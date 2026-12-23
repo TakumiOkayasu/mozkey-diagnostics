@@ -86,7 +86,7 @@ using Facts = std::span<const Json>;
 
 bool Take(Facts& facts, std::string_view expected)
 {
-	if (facts.empty() || facts.front() != expected) {
+	if (facts.empty() || !Listed(facts.front(), {expected})) {
 		return false;
 	}
 	facts = facts.subspan(1);
