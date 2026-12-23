@@ -54,6 +54,7 @@ inline SharedCounts LimitToMarkedTargets(std::vector<std::string> &lines) {
 	}
 	SharedCounts counts {};
 	Target active;
+	std::string_view boundaryTime;
 	for (auto &line : lines) {
 		std::string_view row = line;
 		const auto utc = NextField(row);
@@ -64,25 +65,35 @@ inline SharedCounts LimitToMarkedTargets(std::vector<std::string> &lines) {
 		if (source == "resident") {
 			const bool boundary = event == "lock" || event == "unlock";
 			const bool share = !boundary && row.contains("focus=true") && marked.contains(target);
-			active = share ? target : Target {};
-			if (!share) {
+			if (share) {
+				boundaryTime = event == "marker" ? std::string_view {} : utc;
+				active = target;
+			} else {
+				active = {};
 				if (event == "marker") {
 					// Keep the reported symptom without attributing it to a window.
 					const auto offset = row.rfind("result=");
 					const auto result = offset == row.npos ? "result=unknown" : row.substr(offset);
 					line = std::format("{},0,0,resident,,marker,focus=false {}", utc, result);
 				} else if (event.starts_with("toggle.")) {
-					line.clear();
+					// Drop the unmarked key and its timestamp. If an interval
+					// was open, close it at the last shareable timestamp.
+					line = boundaryTime.empty() ? std::string {} :
+						std::format("{},0,0,resident,,state,focus=false", boundaryTime);
 				} else {
 					line = std::format("{},0,0,resident,,{},focus=false", utc, boundary ? event : "state");
 				}
+				boundaryTime = {};
 			}
 		} else if (active.first.empty() || target != active) {
 			line.clear();
-		} else if (source == "mozkey") {
-			++counts.tip;
 		} else {
-			++counts.tsf;
+			boundaryTime = utc;
+			if (source == "mozkey") {
+				++counts.tip;
+			} else {
+				++counts.tsf;
+			}
 		}
 	}
 	std::erase(lines, std::string {});
