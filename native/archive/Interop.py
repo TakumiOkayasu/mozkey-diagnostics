@@ -7,6 +7,21 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
+def check_encryption(path, expected):
+    # This reader is optional. The C++ tests always verify AES and the password.
+    try:
+        from pyzipper import AESZipFile
+    except ImportError:
+        return
+    with AESZipFile(path) as archive:
+        archive.setpassword("診断用の仮のパスワードです".encode())
+        if archive.namelist() != list(expected):
+            raise RuntimeError("Unexpected encrypted members")
+        for name, data in expected.items():
+            if archive.getinfo(name).wz_aes_strength != 3 or archive.read(name) != data:
+                raise RuntimeError("Invalid AES-256 member")
+
+
 def check(folder):
     expected = {
         "capture.json": b'{"schema":1}',
@@ -31,6 +46,9 @@ def check(folder):
     corrupt.write_bytes(corrupt.read_bytes().replace(b"valid", b"wrong"))
 
     subprocess.run([sys.argv[1], "--interop"], cwd=folder, check=True)
+    saved = folder / "diagnostics.zip"
+    check_encryption(saved, expected)
+    check_encryption(folder / "diagnostics.encrypted.zip", {"diagnostics.zip": saved.read_bytes()})
     with ZipFile(folder / "native.zip") as archive:
         if archive.namelist() != list(expected) or any(
             archive.read(name) != data for name, data in expected.items()

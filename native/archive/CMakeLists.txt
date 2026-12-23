@@ -38,7 +38,7 @@ target_link_libraries(mozkey_archive PRIVATE libzip::zip)
 
 if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
   add_executable(archive_test ArchiveTest.cpp)
-  target_link_libraries(archive_test PRIVATE mozkey_archive)
+  target_link_libraries(archive_test PRIVATE mozkey_archive libzip::zip)
   if(MSVC)
     target_compile_options(archive_test PRIVATE /utf-8)
   endif()
