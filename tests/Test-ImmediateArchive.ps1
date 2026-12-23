@@ -93,6 +93,53 @@ try {
   } finally { $zip.Dispose() }
   Assert-True (($result | ConvertTo-Json -Depth 10) -notmatch 'PRIVATE_INPUT_CANARY') 'Included private data in the returned result.'
 
+  # The same thread also produced events while locked and during manual recovery.
+  # Only automatic focus recovery between unlock and the retry prompt belongs in the ZIP.
+  $resume = Join-Path $root 'resume'
+  $trial = Add-TrialSamples $resume 2 '2026-01-01T00:00:00.000Z' '2026-01-01T00:00:02.000Z'
+  [IO.File]::WriteAllLines((Join-Path $trial 'win32.csv'), @(
+    'utc,pid,tid,source,event,details'
+    '2026-01-01T00:00:00.000Z,1,2,win32,baseline,stable=True focus=True'
+    '2026-01-01T00:00:00.100Z,,,win32,session.lock,'
+    '2026-01-01T00:00:00.400Z,,,win32,session.unlock,'
+    '2026-01-01T00:00:00.800Z,1,2,win32,target.retry,reason=FocusMissing'
+    '2026-01-01T00:00:01.000Z,1,2,win32,before,stable=True focus=True'
+    '2026-01-01T00:00:02.000Z,1,2,win32,after,stable=True focus=True'
+  ))
+  [IO.File]::WriteAllLines((Join-Path $resume 'events.csv'), @(
+    'utc,pid,tid,source,event_id,event,details,jst'
+    '2026-01-01T00:00:00.399Z,1,2,mozkey,2,tip.focus.document,document=1,'
+    '2026-01-01T00:00:00.400Z,1,2,mozkey,2,tip.focus.thread_return,hr=0 document=1,'
+    '2026-01-01T00:00:00.500Z,1,3,mozkey,2,tip.focus.document,document=1,'
+    '2026-01-01T00:00:00.600Z,1,2,mozkey,2,tip.keyboard.down,key=25,'
+    '2026-01-01T00:00:00.601Z,1,2,mozkey,2,tip.focus.document,document=1 key=25,'
+    '2026-01-01T00:00:00.650Z,1,2,mozkey,2,tip.context.registered,source=1 edit=1 layout=1,'
+    '2026-01-01T00:00:00.799Z,1,2,windows-tsf-msctf,52,thread_focus.gain.start,,'
+    '2026-01-01T00:00:00.800Z,1,2,mozkey,2,tip.focus.document,document=1,'
+    '2026-01-01T00:00:01.000Z,1,2,mozkey,2,tip.keyboard.down,key=192,'
+  ))
+  $single = $diagnosis.Clone()
+  $single.Trials = @($diagnosis.Trials[1])
+  $archive = Save-ImmediateDiagnosis $resume $single
+  $zip = [IO.Compression.ZipFile]::OpenRead($archive.Path)
+  try {
+    $events = (Read-Entry $zip 'trial-2/events.csv') | ConvertFrom-Csv
+    Assert-True (($events.event -join ',') -ceq 'tip.focus.thread_return,tip.context.registered,thread_focus.gain.start,tip.keyboard.down' -and
+      $events[-1].details -ceq 'key=192') 'Missing unlock context or expanded the privacy boundary.'
+    $timeline = (Read-Entry $zip 'trial-2/timeline.csv') | ConvertFrom-Csv
+    Assert-True (($timeline.event -join ',') -match 'session.unlock,tip.focus.thread_return,tip.context.registered,thread_focus.gain.start,target.retry') 'Lost focus recovery ordering.'
+  } finally { $zip.Dispose() }
+
+  $samplePath = Join-Path $trial 'win32.csv'
+  $rows = @(Import-Csv -LiteralPath $samplePath | Where-Object event -ne 'target.retry')
+  $rows[3].utc = '2026-01-01T00:00:07.000Z'
+  $rows | Export-Csv -LiteralPath $samplePath
+  $window = Get-ResumeWindow $samplePath ([DateTimeOffset]$rows[3].utc)
+  Assert-True ($window.End -eq $window.Unlock.AddSeconds(5)) 'Extended automatic recovery beyond five seconds.'
+  $rows[2].event = 'unavailable'
+  $rows | Export-Csv -LiteralPath $samplePath
+  Assert-True ($null -eq (Get-ResumeWindow $samplePath ([DateTimeOffset]$rows[3].utc))) 'Accepted recovery without an unlock.'
+
   $original = (Get-FileHash -LiteralPath $destination).Hash
   $failure = try { Save-ImmediateDiagnosis $root $diagnosis } catch { $_ }
   Assert-True ($failure -is [Management.Automation.ErrorRecord] -and (Get-FileHash -LiteralPath $destination).Hash -eq $original) 'Replaced a completed archive.'

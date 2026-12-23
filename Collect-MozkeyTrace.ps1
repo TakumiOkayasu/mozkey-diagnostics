@@ -158,6 +158,40 @@ function ConvertTo-TraceTimestamp([string] $Timestamp) {
   return [DateTimeOffset]::Parse($Timestamp, [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function Get-ResumeWindow($Samples, $Start) {
+  $bounds = @(Import-Csv -LiteralPath $Samples | Where-Object event -cin 'baseline','session.lock','session.unlock','target.retry','before')
+  if ($bounds.Count -notin 4,5 -or ($bounds.event -join ',') -cnotmatch '^baseline,session\.lock,session\.unlock,(target\.retry,)?before$') { return }
+  $baseline = ConvertTo-TraceTimestamp $bounds[0].utc
+  $lock = ConvertTo-TraceTimestamp $bounds[1].utc
+  $unlock = ConvertTo-TraceTimestamp $bounds[2].utc
+  $end = ConvertTo-TraceTimestamp $bounds[3].utc
+  if ($baseline -gt $lock -or $lock -gt $unlock -or $unlock -ge $Start -or $unlock -ge $end) { return }
+  # Limit automatic recovery to the same five seconds as Wait-InputReturn.
+  if ($end -gt $unlock.AddSeconds(5)) { $end = $unlock.AddSeconds(5) }
+  return @{ Unlock = $unlock; End = $end }
+}
+
+# Never include keyboard, menu or snapshot payloads before the observation prompt.
+function Test-ResumeEvent($Source, $Fields) {
+  $columns = $Fields.Split(',', 4)
+  if ($columns.Length -ne 4 -or $columns[3].Contains(',')) { return $false }
+  $event = $columns[1]
+  $details = $columns[2]
+  if ($Source -ceq 'windows-tsf-msctf') {
+    return !$details -and $event -cmatch '^(thread_input_focus|thread_focus\.(gain|lose)|document_focus\.set)\.(start|stop)$|^document_focus\.change$'
+  }
+  if ($Source -cne 'mozkey') { return $false }
+  switch -CaseSensitive ($event) {
+    'tip.focus.thread_return' { return $details -cmatch '^hr=-?[0-9]+ document=[01]$' }
+    'tip.focus.thread_lost' { return !$details }
+    'tip.focus.document' { return $details -cmatch '^document=[01]$' }
+    'tip.focus.document_top' { return $details -cmatch '^hr=-?[0-9]+ context=[01]$' }
+    'tip.focus.key_sink' { return $details -cmatch '^foreground=[01]$' }
+    'tip.context.registered' { return $details -cmatch '^(source=0 edit=0 layout=0|source=1 edit=[01] layout=[01])$' }
+    default { return $false }
+  }
+}
+
 # Only stable observations authorize ETW rows in a shared archive.
 function Get-SharedFiles($Files, $Stage, $Trial) {
   $targets = @{}
@@ -209,7 +243,12 @@ function Get-SharedFiles($Files, $Stage, $Trial) {
               # A trace can span several trials on the exact same PID/TID.
               if (!$targets.ContainsKey($key) -or $parts[3].Trim('"') -cnotin 'mozkey','windows-tsf-msctf','windows-tsf-ui') { continue }
               $utc = ConvertTo-TraceTimestamp ($parts[0].Trim('"'))
-              if ($utc -ge $Trial.StartUtc -and $utc -lt $Trial.EndUtc) { $writer.WriteLine($row) }
+              if ($utc -ge $Trial.StartUtc -and $utc -lt $Trial.EndUtc) {
+                $writer.WriteLine($row)
+              } elseif ($Trial['Resume'] -and $utc -ge $Trial.Resume.Unlock -and $utc -lt $Trial.Resume.End -and
+                $utc -lt $Trial.StartUtc -and (Test-ResumeEvent $parts[3] $parts[4])) {
+                $writer.WriteLine($row)
+              }
             } elseif ($targets.ContainsKey($key)) { $writer.WriteLine($row) }
             elseif ($parts[3].Trim('"') -eq 'win32') {
               $writer.WriteLine("$($parts[0]),,,win32,$($parts[4])")
@@ -1073,7 +1112,12 @@ function Add-ImmediateTrialArchive($Trial, $Path, $Stage, $Trace) {
 
   $staging = New-Item -ItemType Directory -Path (Join-Path $Stage $name)
   $sources = @($samples)
-  if ($Trace -and $Trial.Target.ProcessId) { $sources += $Trace }
+  if ($Trace -and $Trial.Target.ProcessId) {
+    $sources += $Trace
+    if ($Trial.Report.locked -and $Trial.Report.status -ceq 'Recorded') {
+      $Trial.Target.Resume = Get-ResumeWindow $samples.FullName $Trial.Target.StartUtc
+    }
+  }
   $null = Get-SharedFiles $sources $staging.FullName $Trial.Target
   $Trial.Report.win32Available = $true
   $eventPath = Join-Path $staging.FullName 'events.csv'
