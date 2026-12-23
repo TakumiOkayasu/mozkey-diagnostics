@@ -5,6 +5,7 @@
 #include "../protection/Protection.hpp"
 #include "../analysis/Analysis.hpp"
 #include "../manual/Manual.hpp"
+#include "../guided/Guided.hpp"
 #include "../../resident/EtwBroker.hpp"
 #include "../../resident/Tray.hpp"
 
@@ -379,6 +380,9 @@ int wmain(int argc, wchar_t **argv) try {
 	}
 	const auto root = fs::current_path() / "captures";
 	if (args.size() >= 2 && args[0] == L"-Action" && args[1] != L"Diagnose") {
+		if (args[1] == L"Guided" || (args[1] == L"Record" && std::ranges::contains(args, L"-FocusSafe"))) {
+			return guided::Run(args, root);
+		}
 		return manual::Run(args, root);
 	}
 	const auto options = app::Parse(args);
