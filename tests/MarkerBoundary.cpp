@@ -27,4 +27,24 @@ int main()
 		assert(evidence[0].markerLine == 8 && evidence[0].keyboard == LineNumbers {7});
 		assert(evidence[1].markerLine == 9 && evidence[1].keyboard.empty());
 	}
+
+	// Removing the only row that witnessed a focus change must not rejoin
+	// the earlier callbacks to a later marker on the same thread.
+	for (const auto *boundary : {"private,11,33,resident,,toggle.down,focus=true vk=secret",
+		"private,11,22,resident,,toggle.up,focus=false vk=secret"}) {
+		std::vector<std::string> lines {
+			state, "t,11,22,resident,,toggle.down,focus=true",
+			"t,11,22,mozkey,0,tip.keyboard.down,key=25", boundary, boundary,
+			state, "u,11,22,mozkey,0,tip.keyboard.up,key=25", marker,
+		};
+		LimitToMarkedTargets(lines);
+		const auto evidence = CollectEvidence(lines);
+		assert(evidence.size() == 1 && evidence.front().raw.empty());
+		assert(evidence.front().keyboard == LineNumbers {7});
+		assert(evidence.front().markerLine == 8);
+		assert(lines.at(3) == "t,0,0,resident,,state,focus=false");
+		for (const auto &line : lines) {
+			assert(!line.contains("private") && !line.contains("secret"));
+		}
+	}
 }
