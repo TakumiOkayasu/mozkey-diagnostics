@@ -2,6 +2,7 @@
 #include "Options.hpp"
 #include "Resource.h"
 #include "../protection/Protection.hpp"
+#include "../analysis/Analysis.hpp"
 #include "../../resident/EtwBroker.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -316,6 +317,9 @@ int wmain(int argc, wchar_t **argv) try {
 		return FindResourceW(nullptr, MAKEINTRESOURCEW(IDD_START), MAKEINTRESOURCEW(5)) &&
 			FindResourceW(nullptr, MAKEINTRESOURCEW(IDD_OBSERVE), MAKEINTRESOURCEW(5)) &&
 			FindResourceW(nullptr, MAKEINTRESOURCEW(IDD_ANSWER), MAKEINTRESOURCEW(5)) ? 0 : 1;
+	}
+	if (args.size() >= 2 && args[0] == L"-Action" && args[1] == L"Compare") {
+		return analysis::Run(args);
 	}
 	const auto options = app::Parse(args);
 	if (!options) {
