@@ -31,6 +31,8 @@ struct Desktop {
 	int prompts {};
 	int cleanup {};
 	int queries {};
+	int cancels {};
+	std::optional<Reply> end;
 
 	auto Now() const { return elapsed; }
 	mozkey::trace::Timestamp Utc() const { return elapsed + 1s; }
@@ -70,10 +72,11 @@ struct Desktop {
 			registered = false;
 		}
 	}
-	Reply Request(const Focus &, bool) {
+	void CancelProbe(const Target &) { ++cancels; }
+	Reply Request(const Focus &, bool begin) {
 		++queries;
 		elapsed += 1ms;
-		return response;
+		return begin ? response : end.value_or(response);
 	}
 	Prompts Instructions() {
 		return {[this] { requested = true; }, [this] { ++retries; }, [this] {
@@ -129,6 +132,21 @@ void TestInterruption() {
 	Check(probe.Run({false, TipRequest::Recovery}) == std::unexpected(Failure::TipNoReply),
 		"unsupported recovery protocol must stop the trial");
 	Check(!probe.prompts && !probe.registered && probe.queries == 1, "no v2 retry after rejected v3");
+	const Options recovery {false, TipRequest::Recovery};
+	Check(!probe.cancels, "rejected begin must not cancel a different trial");
+	Desktop notStarted;
+	Check(!notStarted.Run(recovery, [] { return true; }) && !notStarted.cancels, "cancel before begin");
+	Desktop timeout;
+	timeout.response = Reply::NoReply;
+	Check(!timeout.Run(recovery) && timeout.cancels == 1, "timed-out begin may have been delivered");
+	Desktop interrupted;
+	interrupted.conflict = true;
+	Check(!interrupted.Run(recovery) && interrupted.cancels == 1, "release acknowledged begin on conflict");
+	Desktop noEnd;
+	noEnd.end = Reply::NoReply;
+	Check(noEnd.Run(recovery) && noEnd.cancels == 1, "unconfirmed end requires cleanup");
+	Desktop finished;
+	Check(finished.Run(recovery) && !finished.cancels, "do not send cancel after acknowledged end");
 	Desktop gui;
 	gui.response = Reply::Unavailable;
 	const auto result = gui.Run();

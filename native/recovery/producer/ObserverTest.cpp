@@ -30,6 +30,16 @@ int main() {
 
 	begin();
 	test();
+	window.Cancel(token + 1);
+	press();
+	assert(finish());
+	begin();
+	test();
+	window.Cancel(token);
+	press();
+	assert(!finish());
+	begin();
+	test();
 	press();
 	assert(finish());
 	assert(!finish());

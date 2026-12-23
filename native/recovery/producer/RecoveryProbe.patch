@@ -1,7 +1,7 @@
 diff --git a/src/win32/tip/tip_diagnostic_trace.h b/src/win32/tip/tip_diagnostic_trace.h
 --- a/src/win32/tip/tip_diagnostic_trace.h
 +++ b/src/win32/tip/tip_diagnostic_trace.h
-@@ -71,6 +71,97 @@
+@@ -71,6 +71,102 @@
    Result result_;
  };
 
@@ -24,6 +24,11 @@ diff --git a/src/win32/tip/tip_diagnostic_trace.h b/src/win32/tip/tip_diagnostic
 +
 +  bool active() const { return phase_ != Phase::Idle; }
 +  void Cancel() { *this = {}; }
++  void Cancel(LPARAM token) {
++    if (token > 0 && token == token_) {
++      Cancel();
++    }
++  }
 +
 +  void Test(uintptr_t target, WPARAM key) {
 +    if (phase_ != Phase::AwaitTest || target != target_) {
@@ -330,7 +335,7 @@ diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.
        static const UINT snapshot_message = ::RegisterWindowMessageW(
            L"Mozkey.472.FocusSnapshot.v2.{D6229DFA-F7EE-4D79-A935-73E69D63799B}");
        if (snapshot_message != 0 && message == snapshot_message) {
-@@ -1939,11 +1980,15 @@
+@@ -1939,11 +1980,19 @@
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
 
@@ -339,6 +344,10 @@ diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.
      // Phase zero is the original passive snapshot protocol.
      constexpr WPARAM kBegin = 1;
      constexpr WPARAM kEnd = 2;
++    if (recovery && phase == 0) {
++      recovery_window_.Cancel(token);
++      return false;
++    }
 +    if (!recovery) {
 +      recovery_window_.Cancel();
 +    }
@@ -347,7 +356,7 @@ diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.
        key_observation_.Cancel();
        return false;
      }
-@@ -1960,7 +2005,24 @@
+@@ -1960,7 +2009,24 @@
      // TSF calls can reenter the service. Check the input scope again.
      if (!CanTraceInputDiagnostic()) {
        key_observation_.Cancel();
@@ -372,7 +381,7 @@ diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.
      }
      // Inspect the compiled interface without calling the mutating recovery method.
      constexpr auto has_recovery = [](auto* service) {
-@@ -2191,6 +2253,7 @@
+@@ -2191,6 +2257,7 @@
                            std::unique_ptr<PrivateContextWrapper>,
                            ComPtrHash<ITfContext>>;
    TipKeyObservation key_observation_;

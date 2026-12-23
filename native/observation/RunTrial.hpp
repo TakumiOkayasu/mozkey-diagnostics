@@ -82,6 +82,18 @@ std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &tar
 		}
 		return ConfirmTarget(desktop, target);
 	};
+	struct Probe {
+		Desktop &desktop;
+		const Target &target;
+		bool pending {};
+		~Probe() {
+			if constexpr (mode == Interaction::Toggle) {
+				if (pending) {
+					desktop.CancelProbe(target);
+				}
+			}
+		}
+	} probe {desktop, target};
 	const auto inquire = [&](Inquiry &query, bool begin) -> std::expected<void, Failure> {
 		auto focus = verify();
 		if (!focus) {
@@ -91,6 +103,11 @@ std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &tar
 		if (options.tip != TipRequest::Disabled) {
 			if constexpr (mode == Interaction::Toggle) {
 				query.reply = desktop.Request(*focus, begin);
+				if (options.tip == TipRequest::Recovery) {
+					// A timed-out begin may still reach the TIP.
+					probe.pending = begin ? query.Acknowledged() || query.reply == Reply::NoReply
+						: !query.Acknowledged();
+				}
 			} else {
 				query.reply = desktop.Snapshot(*focus);
 			}

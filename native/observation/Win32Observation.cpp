@@ -205,16 +205,13 @@ public:
 		return QueryTip(target, begin ? 1 : 2, token_, recovery_);
 	}
 
-	void FinishProbe(const Target &target, std::expected<Observation, Failure> &result) const {
-		if (!recovery_) {
-			return;
+	void AttachProbe(Observation &result) const {
+		if (recovery_) {
+			result.recovery_ticket = token_;
 		}
-		if (result) {
-			result->recovery_ticket = token_;
-			if (result->after.Acknowledged()) {
-				return;
-			}
-		}
+	}
+
+	void CancelProbe(const Target &target) const {
 		// Only a verified, non-sensitive target may receive a cancellation.
 		const auto focus = ReadFocus();
 		if (focus && focus->Matches(target)) {
@@ -401,7 +398,9 @@ static std::expected<Observation, Failure> ObserveInteraction(detail::Interactio
 	switch (mode) {
 	case Toggle: {
 		auto result = detail::RunTrial<Toggle>(desktop, target, options, prompts, cancelled);
-		desktop.FinishProbe(target, result);
+		if (result) {
+			desktop.AttachProbe(*result);
+		}
 		return result;
 	}
 	case Visual: return detail::RunTrial<Visual>(desktop, target, options, prompts, cancelled);
