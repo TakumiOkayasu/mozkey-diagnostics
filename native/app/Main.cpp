@@ -35,6 +35,9 @@ std::wstring UniqueName() {
 INT_PTR CALLBACK Choose(HWND dialog, UINT message, WPARAM command, LPARAM param) {
 	if (message == WM_INITDIALOG) {
 		SetWindowLongPtrW(dialog, DWLP_USER, param);
+		if (param && reinterpret_cast<app::Options *>(param)->observation.locked) {
+			CheckDlgButton(dialog, IDC_LOCK, BST_CHECKED);
+		}
 		return TRUE;
 	}
 	if (message == WM_COMMAND && HIWORD(command) == BN_CLICKED) {
@@ -46,7 +49,7 @@ INT_PTR CALLBACK Choose(HWND dialog, UINT message, WPARAM command, LPARAM param)
 			}
 			options->encrypt = IsDlgButtonChecked(dialog, IDC_ENCRYPT) == BST_CHECKED;
 			options->observation.locked = IsDlgButtonChecked(dialog, IDC_LOCK) == BST_CHECKED;
-		} else if (id != IDCANCEL && (id < IDC_STUCK || id > IDC_OTHER)) {
+		} else if (id != IDCANCEL && (id < IDC_STUCK || id > IDC_UNSURE)) {
 			return FALSE;
 		}
 		EndDialog(dialog, id);
@@ -55,14 +58,16 @@ INT_PTR CALLBACK Choose(HWND dialog, UINT message, WPARAM command, LPARAM param)
 	return FALSE;
 }
 
-diagnosis::Answer Ask() {
+std::optional<diagnosis::Answer> Ask() {
 	using enum diagnosis::Answer;
 	switch (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_ANSWER), nullptr, Choose, 0)) {
 	case IDC_STUCK: return Stuck;
 	case IDC_SWITCHED: return Switched;
 	case IDC_X: return ImeX;
 	case IDC_OTHER: return Other;
-	default: return Unanswered;
+	case IDC_UNSURE: return Unanswered;
+	case -1: throw std::runtime_error("Cannot open answer dialog");
+	default: return {};
 	}
 }
 
@@ -104,6 +109,10 @@ public:
 
 	bool Decode(diagnosis::Interval &interval) {
 		const auto end = trace::ReadTrace(trace_, [] {}, [&](const auto &event) { interval.Visit(event); });
+		std::error_code error;
+		fs::remove(trace_, error);
+		copied_ = bool(error);
+		broker_.reset();
 		return end && !loss_ && !end->events_lost && !end->buffers_lost;
 	}
 
@@ -123,6 +132,7 @@ public:
 
 struct Window {
 	std::atomic_bool cancelled {};
+	std::atomic_bool done {};
 	std::jthread worker;
 	std::expected<Observation, Failure> result {std::unexpected(Failure::Cancelled)};
 	const app::Options &options;
@@ -147,6 +157,7 @@ struct Window {
 			} catch (...) {
 				result = std::unexpected(Failure::ObservationInterrupted);
 			}
+			done = true;
 			PostMessageW(dialog, kDone, 0, 0);
 		});
 	}
@@ -159,6 +170,10 @@ INT_PTR CALLBACK Progress(HWND dialog, UINT message, WPARAM command, LPARAM para
 		SetWindowPos(dialog, HWND_TOPMOST, 12, 12, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
 		SetDlgItemTextW(dialog, IDC_HINT, L"10 秒以内にメモ帳の空欄に移動し、IME を A にしてください。");
 		try {
+			if (!SetTimer(dialog, 1, 250, nullptr)) {
+				EndDialog(dialog, -1);
+				return TRUE;
+			}
 			reinterpret_cast<Window *>(param)->Start(dialog);
 		} catch (...) {
 			EndDialog(dialog, -1);
@@ -184,7 +199,8 @@ INT_PTR CALLBACK Progress(HWND dialog, UINT message, WPARAM command, LPARAM para
 		}
 		return TRUE;
 	}
-	if (message == kDone && state->worker.joinable()) {
+	if ((message == kDone || message == WM_TIMER) && state->done && state->worker.joinable()) {
+		KillTimer(dialog, 1);
 		state->worker.join();
 		EndDialog(dialog, state->cancelled ? IDCANCEL : IDOK);
 		return TRUE;
@@ -235,6 +251,8 @@ int Diagnose(app::Options options, const fs::path &root) {
 	bool cancelled {};
 	auto save = [&](const archive::Entries &entries) {
 		std::optional<std::string> password;
+		fs::path path;
+		bool created {};
 		try {
 			if (options.encrypt) {
 				password = protection::Prompt();
@@ -244,10 +262,11 @@ int Diagnose(app::Options options, const fs::path &root) {
 				}
 			}
 			fs::create_directories(root);
-			const auto path = root / UniqueName();
+			path = root / UniqueName();
 			if (!fs::create_directory(path)) {
 				throw std::runtime_error("Output already exists");
 			}
+			created = true;
 			saved = path / "diagnostics.zip";
 			if (password) {
 				archive::SaveEncrypted(saved, entries, *password);
@@ -257,6 +276,10 @@ int Diagnose(app::Options options, const fs::path &root) {
 			}
 			return true;
 		} catch (...) {
+			if (created) {
+				std::error_code ignored;
+				fs::remove(path, ignored);
+			}
 			if (password) {
 				SecureZeroMemory(password->data(), password->size());
 			}
@@ -264,7 +287,12 @@ int Diagnose(app::Options options, const fs::path &root) {
 		}
 	};
 	auto retry = [&](app::Retry stage) { return !cancelled && Retry(stage); };
-	if (!app::Complete(*window.result, Ask, recording, retry, save)) {
+	const auto ask = [&] {
+		const auto answer = Ask();
+		cancelled = !answer;
+		return answer;
+	};
+	if (!app::Complete(*window.result, ask, recording, retry, save)) {
 		return cancelled ? 2 : 1;
 	}
 	std::wprintf(L"%ls\n", saved.c_str());

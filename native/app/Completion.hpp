@@ -24,7 +24,11 @@ enum class Retry { Stop, Copy, Save };
 		copied = recording.Copy();
 	} while (!copied && retry(Retry::Copy));
 	const bool complete = copied && recording.Decode(interval);
-	const auto entries = Render(observation, interval.Finish(ask(), complete), complete);
+	const auto answer = ask();
+	if (!answer) {
+		return false;
+	}
+	const auto entries = Render(observation, interval.Finish(*answer, complete), complete);
 	do {
 		if (save(entries)) {
 			return true;

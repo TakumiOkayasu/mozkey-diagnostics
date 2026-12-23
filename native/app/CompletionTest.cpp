@@ -20,7 +20,7 @@ int main() {
 	Capture capture;
 	int saves {};
 	std::string first;
-	const bool saved = app::Complete(observed, [&] { assert(capture.stops == 1); return diagnosis::Answer::Stuck; }, capture,
+	const bool saved = app::Complete(observed, [&] { assert(capture.stops == 1); return std::optional {diagnosis::Answer::Stuck}; }, capture,
 		[](app::Retry) { return true; }, [&](const archive::Entries &entries) {
 			assert(entries.size() == 1 && entries[0].name == "capture.json");
 			const auto &data = entries[0].data;
@@ -40,7 +40,13 @@ int main() {
 	assert(trial.at("return") == "Manual" && trial.at("keys") == "AltToggle");
 	assert(trial.at("facts").back() == "IncompleteTrace");
 	Capture cancel;
-	assert(!app::Complete(observed, [] { return diagnosis::Answer::Unanswered; }, cancel,
+	assert(!app::Complete(observed, [] { return std::optional {diagnosis::Answer::Unanswered}; }, cancel,
 		[](app::Retry) { return false; }, [](const auto &) { return false; }));
 	assert(cancel.stops == 1 && cancel.copies == 1 && !cancel.decodes);
+
+	Capture abandoned;
+	bool attempted {};
+	assert(!app::Complete(observed, [] { return std::optional<diagnosis::Answer> {}; }, abandoned,
+		[](app::Retry) { return true; }, [&](const auto &) { attempted = true; return true; }));
+	assert(!attempted && abandoned.stops == 1);
 }

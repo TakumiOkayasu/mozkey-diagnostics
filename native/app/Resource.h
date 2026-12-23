@@ -9,3 +9,4 @@
 #define IDC_SWITCHED 7307
 #define IDC_X 7308
 #define IDC_OTHER 7309
+#define IDC_UNSURE 7310
