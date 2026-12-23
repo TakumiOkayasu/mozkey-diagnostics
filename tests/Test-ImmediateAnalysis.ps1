@@ -98,6 +98,13 @@ try {
   Assert-True $retry.manualReturn 'Confused manual return with automatic recovery.'
   # A click being scheduled is not evidence that the server accepted it.
   foreach ($case in @(
+    @('tip.mode.context','hr=-1 context=0 managed=0','ContextQueryFailed'),
+    @('tip.mode.context','hr=0 context=0 managed=0','ContextUnconfirmed'),
+    @('tip.mode.context','hr=0 context=1 managed=0','UnmanagedMode'),
+    @('tip.keyboard.test_down_result','key=25 hr=-1 eaten=0 open=0','TestKeyError'),
+    @('tip.keyboard.observation','tested=0 down=0 preserved=0 toggle=0','NoCallbackObserved'),
+    @('tip.keyboard.observation','tested=1 down=0 preserved=0 toggle=0','OtherCallback'),
+    @('tip.mode.edit_result','hr=-2147467259','EditFailed'),
     @('tip.mode.server_command','sent=0','SendFailed'),
     @('tip.mode.edit_request','hr=0 session_hr=-1 open=1','EditRequestFailed'),
     @('tip.context.recovery','document=0 managed=0','DocumentUnconfirmed'),
