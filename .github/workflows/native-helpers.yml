@@ -41,6 +41,10 @@ jobs:
             /src/base/strings/unicode.h
             /src/base/win32/com.h
             /src/renderer/renderer_client.h
+            /tools/dictionary/*.py
+            /tools/dictionary/locks/daily_sources.json
+            /src/data/dictionary_oss/BUILD.bazel
+            /src/data/dictionary_koyasi/BUILD.bazel
           persist-credentials: false
       - name: Verify the diagnostic patch against Mozkey v1.4.0
         run: git -C .upstream-mozkey apply --check "$env:GITHUB_WORKSPACE/Mozkey-v1.4.0-diagnostics.patch"
