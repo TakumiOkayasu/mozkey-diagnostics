@@ -321,6 +321,9 @@ int wmain(int argc, wchar_t **argv) try {
 	if (args.size() >= 2 && args[0] == L"-Action" && args[1] == L"Compare") {
 		return analysis::Run(args);
 	}
+	if (!args.empty() && args[0] == L"-AnalyzeZip") {
+		return analysis::Run(args);
+	}
 	const auto options = app::Parse(args);
 	if (!options) {
 		std::fputs("Unsupported arguments. Use -Action Diagnose -Symptom A or -ProtectZip FILE.\n", stderr);

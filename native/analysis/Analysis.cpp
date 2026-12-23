@@ -1,5 +1,5 @@
 #include "Analysis.hpp"
-#include "Input.hpp"
+#include "Immediate.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -47,6 +47,15 @@ Instant Timestamp(std::string_view text)
 int Run(std::span<const std::wstring_view> args)
 {
 	try {
+		if (args.size() == 2 && args[0] == L"-AnalyzeZip" && !args[1].empty()) {
+			std::cout << Analyze(args[1], {}).dump(2) << '\n';
+			return 0;
+		}
+		if (args.size() == 4 && args[0] == L"-AnalyzeZip" && !args[1].empty() &&
+			args[2] == L"-RecoveryZip" && !args[3].empty()) {
+			std::cout << Analyze(args[1], args[3]).dump(2) << '\n';
+			return 0;
+		}
 		if (args.size() == 6 && args[0] == L"-Action" && args[1] == L"Compare" &&
 			args[2] == L"-FailureZip" && args[4] == L"-RecoveryZip") {
 			std::cout << CompareResident(args[3], args[5]);
