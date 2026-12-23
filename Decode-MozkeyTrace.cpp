@@ -39,6 +39,8 @@ constexpr auto kMozkeyEvents = std::to_array<std::string_view>({
 	"tip.lifecycle.key_sink",
 	"tip.lifecycle.langbar",
 	"tip.lifecycle.preserved_key",
+	"tip.context.registered",
+	"tip.context.recovery",
 	"tip.focus.document",
 	"tip.focus.document_top",
 	"tip.focus.key_sink",
@@ -254,6 +256,16 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 		if (details != "version=10400 recovery=0" && details != "version=10400 recovery=1") {
 			return invalid_payload;
 		}
+	} else if (*event == "tip.context.registered") {
+		if (details != "source=0 edit=0 layout=0" && details != "source=1 edit=0 layout=0" &&
+			details != "source=1 edit=0 layout=1" && details != "source=1 edit=1 layout=0" &&
+			details != "source=1 edit=1 layout=1") {
+			return invalid_payload;
+		}
+	} else if (*event == "tip.context.recovery") {
+		if (details != "document=0 managed=0" && details != "document=1 managed=0" && details != "document=1 managed=1") {
+			return invalid_payload;
+		}
 	} else if (*event == "tip.keyboard.observation") {
 		if (!IsKeyboardObservation(details)) {
 			return invalid_payload;
@@ -400,6 +412,23 @@ int SelfTest()
 		const auto row = DecodeEvent(record);
 		return !row && row.error() == DecodeError::kInvalidMozkeyPayload;
 	};
+
+	// Registering without sinks still creates a context. Recovery also requires an attached document.
+	const auto fallback = std::to_array(u"tip.context.registered source=0 edit=0 layout=0");
+	const auto partial = std::to_array(u"tip.context.registered source=1 edit=0 layout=1");
+	const auto detached = std::to_array(u"tip.context.recovery document=0 managed=0");
+	const auto restored = std::to_array(u"tip.context.recovery document=1 managed=1");
+	if (!matches_row(TestRecord(fallback), "mozkey", "tip.context.registered", "source=0 edit=0 layout=0") ||
+		!matches_row(TestRecord(partial), "mozkey", "tip.context.registered", "source=1 edit=0 layout=1") ||
+		!matches_row(TestRecord(detached), "mozkey", "tip.context.recovery", "document=0 managed=0") ||
+		!matches_row(TestRecord(restored), "mozkey", "tip.context.recovery", "document=1 managed=1") ||
+		!rejects_payload(TestRecord(std::to_array(u"tip.context.registered source=0 edit=1 layout=0"))) ||
+		!rejects_payload(TestRecord(std::to_array(u"tip.context.recovery document=0 managed=1"))) ||
+		!rejects_payload(TestRecord(std::to_array(u"tip.context.recovery document=1 managed=1 key=25"))) ||
+		!rejects_payload(TestRecord(std::to_array(u"tip.context.registered")))) {
+		std::cerr << "Context outcome payload test failed.\n";
+		return 1;
+	}
 
 	auto good = std::to_array(u"tip.keyboard.preserved_result hr=-2147467259 eaten=0 open=1");
 	auto no_fields = std::to_array(u"tip.keyboard.down");

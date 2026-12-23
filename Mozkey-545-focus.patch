@@ -36,7 +36,7 @@ diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
-@@ -1066,6 +1066,22 @@ class TipTextServiceImpl
+@@ -1066,6 +1066,28 @@ class TipTextServiceImpl
      }
      return it->second->get();
    }
@@ -50,11 +50,17 @@ diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.
 +    // A context created before activation may receive input before we get a
 +    // document focus or push notification. Only initialize attached contexts.
 +    wil::com_ptr_nothrow<ITfDocumentMgr> document_mgr;
-+    if (context->GetDocumentMgr(&document_mgr) != S_OK || !document_mgr) {
-+      return nullptr;
++    const bool attached =
++        context->GetDocumentMgr(&document_mgr) == S_OK && document_mgr;
++    if (attached) {
++      EnsurePrivateContextExists(context);
 +    }
-+    EnsurePrivateContextExists(context);
-+    return GetPrivateContext(context);
++    auto* recovered = attached ? GetPrivateContext(context) : nullptr;
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.context.recovery",
++                         {{L"document", attached}, {L"managed", recovered != nullptr}});
++    }
++    return recovered;
 +  }
    TipThreadContext* GetThreadContext() override {
      return thread_context_.get();

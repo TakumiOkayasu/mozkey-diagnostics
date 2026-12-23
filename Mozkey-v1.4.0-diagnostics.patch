@@ -807,7 +807,7 @@ index 0be7a975..d8b97212 100644
 
   private:
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
-index caf8fb49..11bd3c6c 100644
+index caf8fb49..ff633bd1 100644
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
 @@ -44,6 +44,7 @@
@@ -1127,7 +1127,7 @@ index caf8fb49..11bd3c6c 100644
        ::KillTimer(task_window_handle_, kFocusIndicatorMouseTimerId);
 @@ -1348,10 +1473,19 @@ class TipTextServiceImpl
    }
- 
+
    HRESULT OnDocumentMgrChanged(ITfDocumentMgr* document_mgr) {
 +    if (CanTraceInputDiagnostic()) {
 +      TraceTipDiagnostic(L"tip.focus.document",
@@ -1146,7 +1146,31 @@ index caf8fb49..11bd3c6c 100644
        EnsurePrivateContextExists(context.get());
      }
      PrepareFocusIndicator(document_mgr);
-@@ -1567,6 +1701,11 @@ class TipTextServiceImpl
+@@ -1377,6 +1511,10 @@ class TipTextServiceImpl
+       // Register private context without sink-cleanup callback.
+       private_context_map_.emplace(
+           context, std::make_unique<PrivateContextWrapper>([]() {}));
++      if (CanTraceInputDiagnostic()) {
++        TraceTipDiagnostic(L"tip.context.registered",
++                           {{L"source", 0}, {L"edit", 0}, {L"layout", 0}});
++      }
+       return;
+     }
+
+@@ -1406,6 +1544,12 @@ class TipTextServiceImpl
+                          source->UnadviseSink(text_layout_sink_cookie);
+                        }
+                      }));
++    if (CanTraceInputDiagnostic()) {
++      TraceTipDiagnostic(L"tip.context.registered",
++                         {{L"source", 1},
++                          {L"edit", text_edit_sink_cookie != TF_INVALID_COOKIE},
++                          {L"layout", text_layout_sink_cookie != TF_INVALID_COOKIE}});
++    }
+   }
+
+   void RemovePrivateContextIfExists(ITfContext* context) {
+@@ -1567,6 +1711,11 @@ class TipTextServiceImpl
        // Register a hot key to the keystroke manager.
        result = keystroke->PreserveKey(client_id_, item.guid, &item.key,
                                        item.description, item.length);
@@ -1158,7 +1182,7 @@ index caf8fb49..11bd3c6c 100644
        if (SUCCEEDED(result)) {
          preserved_key_map_[item.guid] = item.mapped_vkey;
        }
-@@ -1761,6 +1900,11 @@ class TipTextServiceImpl
+@@ -1761,6 +1910,11 @@ class TipTextServiceImpl
      }
  
      if (window_handle == self->task_window_handle_) {
@@ -1170,7 +1194,7 @@ index caf8fb49..11bd3c6c 100644
        if (message == kUpdateUIMessage) {
          self->OnUpdateUI();
          return 0;
-@@ -1779,6 +1923,60 @@ class TipTextServiceImpl
+@@ -1779,6 +1933,60 @@ class TipTextServiceImpl
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
  
@@ -1231,7 +1255,7 @@ index caf8fb49..11bd3c6c 100644
    void OnFocusIndicatorMouseTimer() {
      // KillTimer does not remove an already queued WM_TIMER. Ignore it when
      // the current request no longer owns this timer.
-@@ -1976,6 +2174,7 @@ class TipTextServiceImpl
+@@ -1976,6 +2184,7 @@ class TipTextServiceImpl
        absl::flat_hash_map<wil::com_ptr_nothrow<ITfContext>,
                            std::unique_ptr<PrivateContextWrapper>,
                            ComPtrHash<ITfContext>>;
@@ -1239,7 +1263,7 @@ index caf8fb49..11bd3c6c 100644
    PrivateContextMap private_context_map_;
    PreservedKeyMap preserved_key_map_;
    std::unique_ptr<TipThreadContext> thread_context_;
-@@ -2007,11 +2206,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
+@@ -2007,11 +2216,13 @@ bool TipTextServiceFactory::OnDllProcessAttach(HINSTANCE module_handle,
    if (!TipTextServiceImpl::OnDllProcessAttach(module_handle)) {
      return false;
    }
