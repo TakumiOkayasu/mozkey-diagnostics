@@ -1,4 +1,5 @@
 #include "RunTrial.hpp"
+#include "../../resident/Toggle.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -146,14 +147,11 @@ detail::Key Classify(const RAWKEYBOARD &packet) {
 	if ((packet.VKey == VK_MENU || packet.VKey == VK_LMENU) && packet.MakeCode == 0x38) {
 		return detail::Key::Alt;
 	}
-	if (packet.VKey == VK_OEM_3 && packet.MakeCode == 0x29) {
-		return detail::Key::Backquote;
+	const resident::ToggleKey candidate {packet.VKey, packet.MakeCode};
+	if (!candidate.IsCandidate()) {
+		return detail::Key::Other;
 	}
-	const bool ime = packet.VKey == VK_KANJI || packet.VKey == VK_DBE_DBCSCHAR || packet.VKey == VK_DBE_SBCSCHAR;
-	if ((ime && packet.MakeCode == 0x29) || (packet.VKey == VK_KANJI && packet.MakeCode == 0x1a)) {
-		return detail::Key::Ime;
-	}
-	return detail::Key::Other;
+	return packet.VKey == VK_OEM_3 ? detail::Key::Backquote : detail::Key::Ime;
 }
 
 class Desktop {
