@@ -1,5 +1,8 @@
 // This probe only writes synthetic observations. It does not register a TIP.
 #include "Summary.hpp"
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+#include "../../tray/RotationTest.hpp"
+#endif
 #include "../../../interop/EtwTraceReader.hpp"
 #include "../../../interop/EtwTraceSession.hpp"
 
@@ -79,15 +82,7 @@ void WriteToggle(std::uint8_t version, std::uint32_t ticket, std::uint8_t recove
 		TraceLoggingUInt8(reused, "ReusedOnPress"));
 }
 
-bool Record(const std::wstring& name, const fs::path& file) {
-	const auto start = trace::StartTraceSession(name, file);
-	if (start.ExitStatus()) {
-		if (start.handle) {
-			(void)trace::StopTraceSession(start.handle);
-		}
-		std::cerr << "ETW startup failed: " << start.ExitStatus() << '\n';
-		return false;
-	}
+void WriteSamples() {
 	WriteToggle(1, 1234, 1, 1);
 	WriteToggle(1, 4321, 0, 0);
 	WriteToggle(1, 4321, 0, 0);
@@ -115,6 +110,18 @@ bool Record(const std::wstring& name, const fs::path& file) {
 	TraceLoggingWrite(provider, "MozkeyToggle", TraceLoggingLevel(4), TraceLoggingKeyword(1),
 		TraceLoggingWideString(L"123", "Text"));
 	TraceLoggingWrite(provider, "MozkeyToggle", TraceLoggingLevel(4), TraceLoggingKeyword(1));
+}
+
+bool Record(const std::wstring& name, const fs::path& file) {
+	const auto start = trace::StartTraceSession(name, file);
+	if (start.ExitStatus()) {
+		if (start.handle) {
+			(void)trace::StopTraceSession(start.handle);
+		}
+		std::cerr << "ETW startup failed: " << start.ExitStatus() << '\n';
+		return false;
+	}
+	WriteSamples();
 	const auto stopped = trace::StopTraceSession(start.handle);
 	return !stopped.status && !stopped.events_lost && !stopped.log_buffers_lost;
 }
@@ -127,14 +134,32 @@ int main() {
 		return 1;
 	}
 	const auto name = std::wstring {L"MozkeyProbe"} + suffix;
-	const auto file = fs::temp_directory_path() / (name + L".etl");
 	if (FAILED(TraceLoggingRegister(provider))) {
 		return 1;
 	}
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+	const auto scratch = fs::temp_directory_path() / name;
+	std::error_code error;
+	const bool created = fs::create_directory(scratch, error);
+	bool verified {};
+	if (created) {
+		try {
+			mozkey::tray::test::Rotate(scratch, WriteSamples, Verify);
+			verified = true;
+		} catch (const std::exception &failure) {
+			std::cerr << failure.what() << '\n';
+		}
+		fs::remove_all(scratch, error);
+	}
+	TraceLoggingUnregister(provider);
+	return verified && !error ? 0 : 1;
+#else
+	const auto file = fs::temp_directory_path() / (name + L".etl");
 	const bool recorded = Record(name, file);
 	TraceLoggingUnregister(provider);
 	const bool verified = recorded && Verify(file);
 	std::error_code error;
 	fs::remove(file, error);
 	return verified && !error ? 0 : 1;
+#endif
 }

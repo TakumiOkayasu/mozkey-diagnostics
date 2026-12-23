@@ -9,6 +9,9 @@
 #ifdef MOZKEY_NATIVE_TRAY
 #include "../native/tray/Field.hpp"
 #include "../native/tray/Save.hpp"
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+#include "../native/tray/RotationTest.hpp"
+#endif
 #else
 #include "Resource.h"
 #endif
@@ -122,6 +125,10 @@ std::string Now() {
 	return std::string(std::string_view {*stamp});
 }
 
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+fs::path testRoot;
+fs::path Root() { return testRoot; }
+#else
 fs::path Root() {
 	PWSTR local {};
 	Check(
@@ -133,6 +140,7 @@ fs::path Root() {
 	fs::create_directories(captureDir);
 	return captureDir;
 }
+#endif
 
 fs::path PrivateDirectory(const fs::path &captureDir) {
 	return captureDir.parent_path() / "private" / captureDir.filename();
@@ -934,3 +942,48 @@ int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, res
 	}
 	return result;
 }
+
+
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+void mozkey::tray::test::Rotate(const fs::path &root, void (*emit)(), bool (*verify)(const fs::path &)) {
+	testRoot = root;
+	Recorder recorder {};
+	const Target target {GetCurrentProcessId(), GetCurrentThreadId(), 0x04090409, true};
+	const auto record = [&](Marker marker, bool resume) {
+		const auto folder = recorder.captureDir;
+		recorder.history.Add(GetTickCount64(), target.Line("state"));
+		emit();
+		recorder.history.Mark(GetTickCount64(), marker, target.Line("marker") + "result=");
+		recorder.Save(resume);
+		return folder;
+	};
+	try {
+		recorder.Start();
+		const auto failure = record(Marker::Stuck, true);
+		const auto recovery = record(Marker::Works, false);
+		Check(failure != recovery, "Reused tray directory");
+		for (const auto &folder : {failure, recovery}) {
+			Check(verify(PrivateDirectory(folder) / "events.etl"), "Unexpected structured events");
+			const auto zip = archive::Read(folder / "diagnostics.zip");
+			Check(zip.size() == 2 && zip[0].name == "report.json" && zip[1].name == "timeline.csv",
+				"Unexpected tray archive");
+			const bool stuck = folder == failure;
+			Check(zip[0].data.contains(R"("markers":1,)") &&
+				zip[1].data.contains("result=stuck") == stuck && zip[1].data.contains("result=works") != stuck,
+				"Crossed markers");
+			Check(!zip[1].data.contains("MozkeyToggle") && !zip[1].data.contains("ReusedOnPress"),
+				"Private structured query was exported");
+		}
+		recorder.Start();
+		const auto unmarked = recorder.captureDir;
+		recorder.history.Add(GetTickCount64(), target.Line("state"));
+		recorder.Save(false);
+		Check(!fs::exists(unmarked) && !fs::exists(PrivateDirectory(unmarked)), "Unmarked recording published");
+	} catch (...) {
+		if (recorder.traceHandle) {
+			(void)StopTraceSession(recorder.traceHandle);
+		}
+		throw;
+	}
+}
+#endif
