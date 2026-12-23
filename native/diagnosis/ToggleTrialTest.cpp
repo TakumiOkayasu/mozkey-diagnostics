@@ -59,6 +59,7 @@ int main()
 
 	ToggleTrial same;
 	same.AcknowledgeBoth();
+	same.ConfirmRecoveryBuild();
 	same.ToggleInInterval();
 	same.RecoveredDuringTest();
 	same.ReusedOnPress();
@@ -90,5 +91,20 @@ int main()
 	unknown.ToggleInInterval();
 	Report unrecognized;
 	unknown.Finish(Answer::Stuck).ReportTo(unrecognized);
-	assert((unrecognized.facts == std::vector {ReportedStuck, BothAnswered, UnknownBuild}));
+	assert((unrecognized.facts == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval, UnknownBuild}));
+
+	ToggleTrial unsigned_trial;
+	unsigned_trial.AcknowledgeBoth();
+	unsigned_trial.ToggleInInterval();
+	unsigned_trial.RecoveredDuringTest();
+	Report uncertain;
+	unsigned_trial.Finish(Answer::Stuck).ReportTo(uncertain);
+	assert(uncertain.facts == unrecognized.facts);
+
+	ToggleTrial tested;
+	tested.AcknowledgeBoth();
+	tested.OtherCallbacksInInterval();
+	Report non_toggle;
+	tested.Finish(Answer::Stuck).ReportTo(non_toggle);
+	assert((non_toggle.facts == std::vector {ReportedStuck, BothAnswered, OtherCallbacksObserved}));
 }

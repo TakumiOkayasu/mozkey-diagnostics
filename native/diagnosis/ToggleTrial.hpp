@@ -11,7 +11,7 @@ enum class Answer { Stuck, Switched, ImeX, Other, Unanswered };
 enum class Fact {
 	ReportedStuck, ReportedSwitched, ReportedX, OtherAnswer, NoAnswer,
 	BothAnswered, UnmatchedInquiry, MissingSummary, IncompleteTrace, UnknownBuild,
-	ConflictingSummaries, AmbiguousOperation, NoCallbackObserved, ToggleWithinInterval,
+	ConflictingSummaries, AmbiguousOperation, NoCallbackObserved, OtherCallbacksObserved, ToggleWithinInterval,
 	RecoveredDuringTest, ReusedOnPress
 };
 
@@ -29,7 +29,7 @@ public:
 };
 
 class ToggleTrial {
-	enum class Interval { Missing, Quiet, Toggle, Conflict };
+	enum class Interval { Missing, Quiet, Other, Toggle, Conflict };
 	enum class Recovery { None, Recovered, Reused, Ambiguous };
 
 	Interval interval_ = Interval::Missing;
@@ -37,6 +37,7 @@ class ToggleTrial {
 	bool answered_ {};
 	bool interrupted_ {};
 	bool unknown_ {};
+	bool confirmed_ {};
 
 	void Summarize(Interval value) {
 		interval_ = interval_ == Interval::Missing ? value : Interval::Conflict;
@@ -58,18 +59,13 @@ class ToggleTrial {
 		if (interrupted_) {
 			return IncompleteTrace;
 		}
-		if (unknown_) {
-			return UnknownBuild;
-		}
-		if (interval_ == Interval::Conflict) {
-			return ConflictingSummaries;
-		}
-		if (recovery_ == Recovery::Ambiguous ||
-			(recovery_ != Recovery::None && interval_ != Interval::Toggle)) {
+		if (interval_ != Interval::Conflict && (recovery_ == Recovery::Ambiguous ||
+			(recovery_ != Recovery::None && interval_ != Interval::Toggle))) {
 			return AmbiguousOperation;
 		}
 		switch (interval_) {
 		case Interval::Missing: return MissingSummary;
+		case Interval::Other: return OtherCallbacksObserved;
 		case Interval::Quiet: return NoCallbackObserved;
 		case Interval::Toggle: return ToggleWithinInterval;
 		case Interval::Conflict: return ConflictingSummaries;
@@ -80,8 +76,10 @@ class ToggleTrial {
 public:
 	void AcknowledgeBoth() { answered_ = true; }
 	void ToggleInInterval() { Summarize(Interval::Toggle); }
+	void OtherCallbacksInInterval() { Summarize(Interval::Other); }
 	void NoCallbacksInInterval() { Summarize(Interval::Quiet); }
 	void Interrupt() { interrupted_ = true; }
+	void ConfirmRecoveryBuild() { confirmed_ = true; }
 	void UnknownVersion() { unknown_ = true; }
 	void LoseAssociation() { recovery_ = Recovery::Ambiguous; }
 	void RecoveredDuringTest() {
@@ -96,7 +94,10 @@ public:
 		if (answered_) {
 			const auto finding = Assessment();
 			facts.push_back(finding);
-			if (finding == Fact::ToggleWithinInterval && recovery_ != Recovery::None) {
+			const bool has_recovery = finding == Fact::ToggleWithinInterval && recovery_ != Recovery::None;
+			if (unknown_ || (has_recovery && !confirmed_)) {
+				facts.push_back(Fact::UnknownBuild);
+			} else if (has_recovery) {
 				facts.push_back(Fact::RecoveredDuringTest);
 				if (recovery_ == Recovery::Reused) {
 					facts.push_back(Fact::ReusedOnPress);
