@@ -40,7 +40,7 @@ std::optional<Provider> IdentifyProvider(const GUID& id)
 #ifdef MOZKEY_STRUCTURED
 // Validate the event name, number, order and scalar type of every field before
 // using the packed payload. Reject malformed metadata without copying strings.
-bool HasRecoverySchema(EVENT_RECORD* record) noexcept
+void ReadRecoverySummary(EVENT_RECORD* record, Event& event) noexcept
 {
 	alignas(TRACE_EVENT_INFO) std::byte data[4096] {};
 	auto* info = reinterpret_cast<TRACE_EVENT_INFO*>(data);
@@ -49,11 +49,9 @@ bool HasRecoverySchema(EVENT_RECORD* record) noexcept
 	constexpr std::array<std::wstring_view, 5> fields {
 		L"Version", L"Trial", L"RecoveryBuild", L"RecoveredDuringTest", L"ReusedOnPress"
 	};
-	constexpr auto header = offsetof(TRACE_EVENT_INFO, EventPropertyInfoArray) + fields.size() * sizeof(EVENT_PROPERTY_INFO);
-	if (status != ERROR_SUCCESS || size > sizeof(data) || size < header ||
-		info->DecodingSource != DecodingSourceTlg ||
-		info->PropertyCount != fields.size() || info->TopLevelPropertyCount != fields.size()) {
-		return false;
+	constexpr auto header = offsetof(TRACE_EVENT_INFO, EventPropertyInfoArray);
+	if (status != ERROR_SUCCESS || size > sizeof(data) || size < header || info->DecodingSource != DecodingSourceTlg) {
+		return;
 	}
 	auto matches = [&](ULONG offset, std::wstring_view name) {
 		const auto bytes = (name.size() + 1) * sizeof(wchar_t);
@@ -61,32 +59,31 @@ bool HasRecoverySchema(EVENT_RECORD* record) noexcept
 			std::memcmp(data + offset, name.data(), bytes) == 0;
 	};
 	if (!matches(info->EventNameOffset, L"MozkeyToggle")) {
-		return false;
+		return;
+	}
+	// A damaged toggle from the target cannot silently confirm another event.
+	event.malformed_recovery_summary = true;
+	if (size < header + fields.size() * sizeof(EVENT_PROPERTY_INFO) ||
+		info->PropertyCount != fields.size() || info->TopLevelPropertyCount != fields.size() ||
+		!record->UserData || record->UserDataLength != 8) {
+		return;
 	}
 	for (std::size_t i = 0; i < fields.size(); ++i) {
 		const auto& property = info->EventPropertyInfoArray[i];
 		const auto type = i == 1 ? TDH_INTYPE_UINT32 : TDH_INTYPE_UINT8;
 		if (property.Flags || property.count != 1 || property.nonStructType.InType != type ||
 			!matches(property.NameOffset, fields[i])) {
-			return false;
+			return;
 		}
-	}
-	return true;
-}
-
-std::span<const std::uint8_t> ReadRecoverySummary(EVENT_RECORD* record) noexcept
-{
-	if (!record->UserData || record->UserDataLength != 8 || !HasRecoverySchema(record)) {
-		return {};
 	}
 	const std::span<const std::uint8_t> bytes {
 		static_cast<const std::uint8_t*>(record->UserData), record->UserDataLength
 	};
-	const auto fields = recovery::detail::Decode(bytes);
-	if (!fields || !fields->Valid()) {
-		return {};
+	const auto decoded = recovery::detail::Decode(bytes);
+	if (decoded && decoded->Valid()) {
+		event.recovery_summary = bytes;
+		event.malformed_recovery_summary = false;
 	}
-	return bytes;
 }
 #endif
 
@@ -130,7 +127,7 @@ void WINAPI OnTraceEvent(EVENT_RECORD* record) noexcept
 			}
 #ifdef MOZKEY_STRUCTURED
 			else {
-				event.recovery_summary = ReadRecoverySummary(record);
+				ReadRecoverySummary(record, event);
 			}
 #endif
 		} else if (!is_string_only) {

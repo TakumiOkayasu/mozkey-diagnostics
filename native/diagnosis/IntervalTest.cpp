@@ -91,6 +91,15 @@ int main() {
 	probe.Visit(record);
 	assert((Facts(probe) == std::vector {ReportedStuck, BothAnswered, PairedContext, ToggleWithinInterval,
 		RecoveredDuringTest, ReusedOnPress}));
+	auto damaged = record;
+	damaged.recovery_summary = {};
+	damaged.malformed_recovery_summary = true;
+	auto invalid = probe;
+	invalid.Visit(damaged);
+	assert((Facts(invalid) == std::vector {ReportedStuck, BothAnswered, AmbiguousOperation}));
+	damaged.thread_id = 53;
+	probe.Visit(damaged);
+	assert(Facts(probe).back() == ReusedOnPress);
 	probe.Visit(record);
 	assert(Facts(probe).back() == ConflictingSummaries);
 	v3.keys = observation::KeyEvidence::AltOnly;

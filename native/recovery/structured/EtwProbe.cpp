@@ -39,6 +39,7 @@ bool Verify(const fs::path& file) {
 	recovery::Summary third {missing, pid, tid, 7654};
 	unsigned accepted {};
 	unsigned rejected {};
+	unsigned malformed {};
 	bool exposed {};
 	const auto result = trace::ReadTrace(file, [] {}, [&](const trace::Event& event) {
 		if (event.provider != trace::Provider::kMozkey || event.process_id != pid) {
@@ -48,6 +49,7 @@ bool Verify(const fs::path& file) {
 		exposed |= !event.mozkey_payload.empty();
 		if (event.recovery_summary.empty()) {
 			++rejected;
+			malformed += event.malformed_recovery_summary;
 			return;
 		}
 		++accepted;
@@ -55,8 +57,8 @@ bool Verify(const fs::path& file) {
 			summary->Read(event.process_id, event.thread_id, event.recovery_summary);
 		}
 	});
-	if (!result || result->events_lost || result->buffers_lost || exposed || accepted != 3 || rejected != 9) {
-		std::cerr << "Unexpected ETL result, accepted=" << accepted << " rejected=" << rejected << '\n';
+	if (!result || result->events_lost || result->buffers_lost || exposed || accepted != 3 || rejected != 9 || malformed != 8) {
+		std::cerr << "Unexpected ETL result, accepted=" << accepted << " rejected=" << rejected << " malformed=" << malformed << '\n';
 		return false;
 	}
 	diagnosis::ToggleTrial direct;

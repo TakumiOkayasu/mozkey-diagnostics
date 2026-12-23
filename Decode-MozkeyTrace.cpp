@@ -312,13 +312,18 @@ void Interval::Visit(const trace::Event &event)
 		return;
 	}
 	if (target_.recovery_ticket) {
-		if (!event.recovery_summary.empty() && target_.after.Includes(event.timestamp)) {
+		if (!target_.after.Includes(event.timestamp)) {
+			return;
+		}
+		if (event.malformed_recovery_summary) {
+			trial_.LoseAssociation();
+		} else if (!event.recovery_summary.empty()) {
 			recovery::Summary receiver {trial_, target_.process_id, target_.thread_id, target_.recovery_ticket};
 			receiver.Read(event.process_id, event.thread_id, event.recovery_summary);
 		}
 		return;
 	}
-	if (!event.recovery_summary.empty()) {
+	if (!event.recovery_summary.empty() || event.malformed_recovery_summary) {
 		return;
 	}
 	const auto row = ReadMozkeyPayload(event.mozkey_payload);

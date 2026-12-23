@@ -38,6 +38,7 @@ struct Event
 	bool mozc_service {};
 	// Borrowed only for this visit, never populated for a string event.
 	std::span<const std::uint8_t> recovery_summary {};
+	bool malformed_recovery_summary {};
 
 	void IdentifyTextService(std::uint8_t version, std::span<const std::byte> data)
 	{
