@@ -366,6 +366,20 @@ EXE で記録しただけなら再インストールは不要です。診断版 
 ソースからビルドする場合は **Visual Studio の x64 開発者 PowerShell 7 以降**を開き、リポジトリのルートから
 `.\Build-NativeHelpers.ps1` を実行します。
 
+### #545 のコンテキスト取得を比較する
+
+C++23 のコンパイラと PowerShell 7.5 以降を使います。Windows では x64 開発者 PowerShell を開きます。
+`..\mozkey` は v1.4.0 のコミットを含む Mozkey の作業フォルダーです。
+
+```powershell
+pwsh -NoProfile -File .\tests\Test-FocusRecovery.ps1 -MozkeyRoot ..\mozkey
+```
+
+一時フォルダーに固定版のソースを取り出し、診断パッチだけの状態と #545 も適用した状態で、
+キーの事前判定、押下、IME を開く処理がそれぞれ使う取得関数を実行します。
+ドキュメントの取得とコンテキストの登録はテスト用に置き換えます。
+実際の TSF 通知順や画面の切り替えは確認できません。
+
 ### 隔離テストを実行する
 
 Windows x64 で日本語キーボードと Mozkey を選べる状態にし、通常権限の 64 ビット版 PowerShell で実行します。
