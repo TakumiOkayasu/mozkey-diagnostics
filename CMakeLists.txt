@@ -48,3 +48,4 @@ FetchContent_Declare(nlohmann_json
 FetchContent_MakeAvailable(nlohmann_json)
 add_subdirectory(native/app)
 add_subdirectory(native/recovery/structured)
+add_subdirectory(native/recovery)
