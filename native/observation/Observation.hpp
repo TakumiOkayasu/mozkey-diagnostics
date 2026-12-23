@@ -52,6 +52,9 @@ class Target {
 	std::uint32_t thread_;
 
 	explicit Target(const detail::Focus &);
+
+public:
+	bool operator==(const Target &) const = default;
 };
 
 // ETL timestamps are only used by the trace reader. A matching interval alone
@@ -93,6 +96,13 @@ struct Snapshot {
 	bool menu_owner;
 };
 
+// The opaque target can be compared locally but must never be shared.
+struct FocusedSnapshot {
+	Snapshot snapshot;
+	Target target;
+};
+
+[[nodiscard]] std::expected<FocusedSnapshot, Failure> ReadFocusedSnapshot();
 [[nodiscard]] std::expected<Snapshot, Failure> ReadSnapshot();
 
 // Both operations run synchronously on the calling worker thread.

@@ -7,6 +7,7 @@
 #include "TrayReport.hpp"
 
 #ifdef MOZKEY_NATIVE_TRAY
+#include "../native/tray/Field.hpp"
 #include "../native/tray/Save.hpp"
 #else
 #include "Resource.h"
@@ -180,9 +181,20 @@ struct Target {
 	DWORD tid {};
 	unsigned long layout {};
 	bool focus {};
+#ifdef MOZKEY_NATIVE_TRAY
+	std::optional<mozkey::observation::Target> field {};
+#endif
 	bool operator==(const Target &) const = default;
 
 	static Target Read() {
+#ifdef MOZKEY_NATIVE_TRAY
+		const auto observed = mozkey::observation::ReadFocusedSnapshot();
+		if (!observed) {
+			return {};
+		}
+		const auto &state = observed->snapshot;
+		return {state.process_id, state.thread_id, state.layout, true, observed->target};
+#else
 		Target target {};
 		const HWND window = GetForegroundWindow();
 		if (!window) {
@@ -197,6 +209,7 @@ struct Target {
 		target.layout =
 			static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(target.tid)));
 		return window == GetForegroundWindow() ? target : Target {};
+#endif
 	}
 
 	std::string Line(std::string_view eventName) const {
@@ -214,10 +227,15 @@ struct Target {
 
 auto Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop,
 	DeclaredInput declared) {
+#ifdef MOZKEY_NATIVE_TRAY
+	auto lines = mozkey::tray::MarkedFields(history);
+	Check(!lines.empty(), "No retained marker");
+#else
 	std::vector<std::string> lines {};
 	for (const auto &row : history.rows) {
-		lines.push_back(row.second);
+		lines.push_back(row.csv);
 	}
+#endif
 	const auto start = lines.front().substr(0, kTimestampLength);
 	unsigned rejected {};
 	const auto staging = PrivateDirectory(captureDir);
@@ -281,6 +299,7 @@ struct Recorder {
 	resident::ToggleFilter toggle {};
 	resident::Comparison comparison {};
 #ifdef MOZKEY_NATIVE_TRAY
+	mozkey::tray::Field field {};
 	mozkey::tray::PendingExport pending {};
 #else
 	std::future<void> pending {};
@@ -357,7 +376,35 @@ struct Recorder {
 		return *stopped;
 	}
 
+#ifdef MOZKEY_NATIVE_TRAY
+	void SelectField(const Target &state, ULONGLONG tickMs) {
+		field.Select(state.field, GetTickCount64(), toggle, comparison, [&] {
+			// The last verified observation ends the interval. Do not expose
+			// the timestamp of a key from an unverified or different field.
+			if (!history.rows.empty()) {
+				const auto utc = history.rows.back().csv.substr(0, kTimestampLength);
+				history.Add(tickMs, utc + ",0,0,resident,,state,focus=false", resident::History::Kind::Boundary);
+			}
+			last = {};
+			lastSampleMs = tickMs;
+		});
+	}
+
+	void ResetField() {
+		field.Select({}, 0, toggle, comparison, [] {});
+		last = {};
+	}
+#endif
+
 	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
+#ifdef MOZKEY_NATIVE_TRAY
+		SelectField(state, tickMs);
+		if (!field.Accept(tickMs, static_cast<DWORD>(GetMessageTime()))) {
+			ResetField();
+			history.Mark(tickMs, marker, Target {}.Line("marker") + "result=", resident::History::Kind::Boundary);
+			return;
+		}
+#endif
 		const auto change = comparison.Observe(marker, state.pid, state.tid, state.focus ? state.layout : 0);
 		auto row = state.Line("marker");
 		const auto provider = resident::Registration(state.pid);
@@ -451,7 +498,11 @@ struct Recorder {
 			return;
 		}
 		saveState = resumeRecording ? State::Saving : State::Closing;
+#ifdef MOZKEY_NATIVE_TRAY
+		ResetField();
+#else
 		toggle = {};
+#endif
 		saving = std::async(std::launch::async, [this, resumeRecording] { Save(resumeRecording); });
 	}
 
@@ -491,8 +542,11 @@ struct Recorder {
 
 	void Sample(ULONGLONG tickMs) {
 		const auto state = locked ? Target {} : Target::Read();
+#ifdef MOZKEY_NATIVE_TRAY
+		SelectField(state, tickMs);
+#endif
 		if (!lastSampleMs || state != last || tickMs - lastSampleMs >= kHeartbeatMs) {
-			history.Add(tickMs, state.Line("state"));
+			history.Add(tickMs, state.Line("state"), state.focus ? resident::History::Kind::Sample : resident::History::Kind::Boundary);
 			lastSampleMs = tickMs;
 			last = state;
 		}
@@ -511,6 +565,9 @@ struct Recorder {
 		constexpr auto keyboardBytes = sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD);
 		const bool incomplete = bytes == UINT_MAX || bytes < keyboardBytes;
 		if (locked || incomplete || raw.header.dwType != RIM_TYPEKEYBOARD) {
+#ifdef MOZKEY_NATIVE_TRAY
+			SelectField({}, tickMs);
+#endif
 			return;
 		}
 		const auto &packet = raw.data.keyboard;
@@ -521,8 +578,19 @@ struct Recorder {
 		if (event.empty()) {
 			return;
 		}
+#ifdef MOZKEY_NATIVE_TRAY
+		const auto state = Target::Read();
+		SelectField(state, tickMs);
+		if (!field.Accept(tickMs, static_cast<DWORD>(GetMessageTime()))) {
+			toggle.SuppressHeld();
+			return;
+		}
+		const auto model = DeviceModel(raw.header.hDevice);
+		history.Add(tickMs, state.Line(event) + ToggleDetails(key, packet.Flags, model));
+#else
 		const auto model = DeviceModel(raw.header.hDevice);
 		history.Add(tickMs, Target::Read().Line(event) + ToggleDetails(key, packet.Flags, model));
+#endif
 	}
 };
 
@@ -580,9 +648,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			if (static_cast<DWORD>(lParam) == recorderState.sessionId &&
 				(wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK)) {
 				recorderState.locked = wParam == WTS_SESSION_LOCK;
+#ifdef MOZKEY_NATIVE_TRAY
+				recorderState.ResetField();
+#else
 				recorderState.toggle = {};
+#endif
 				if (observing) {
-					recorderState.history.Add(tickMs, Target {}.Line(recorderState.locked ? "lock" : "unlock"));
+					recorderState.history.Add(tickMs, Target {}.Line(recorderState.locked ? "lock" : "unlock"),
+						resident::History::Kind::Boundary);
 				}
 			}
 			return 0;

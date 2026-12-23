@@ -57,6 +57,13 @@ public:
 		return recorded ? "toggle.down" : "";
 	}
 
+	// A held key must not turn into a new press or an orphaned release in another field.
+	void SuppressHeld() {
+		for (auto &press : held_) {
+			press.recorded = false;
+		}
+	}
+
 	void RemoveDevice(std::uintptr_t device) {
 		std::erase_if(held_, [device](const Press &press) { return press.key.device == device; });
 	}

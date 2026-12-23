@@ -28,14 +28,20 @@ inline constexpr std::uint64_t kMaxBatchMs = 60'000;
 inline constexpr std::size_t kMaxHistoryRows = 8192;
 
 struct History {
-	std::deque<std::pair<std::uint64_t, std::string>> rows {};
+	enum class Kind { Sample, Marker, Boundary };
+	struct Row {
+		std::uint64_t tickMs;
+		std::string csv;
+		Kind kind;
+	};
+	std::deque<Row> rows {};
 	std::uint64_t firstMarkerMs {};
 	std::uint64_t deadlineMs {};
 	bool truncated {};
 
-	void Add(std::uint64_t tickMs, std::string row) {
+	void Add(std::uint64_t tickMs, std::string row, Kind kind = Kind::Sample) {
 		if (!deadlineMs) {
-			while (!rows.empty() && tickMs - rows.front().first > kHistoryMs) {
+			while (!rows.empty() && tickMs - rows.front().tickMs > kHistoryMs) {
 				rows.pop_front();
 			}
 		}
@@ -43,12 +49,12 @@ struct History {
 			truncated = true;
 			rows.pop_front();
 		}
-		rows.emplace_back(tickMs, std::move(row));
+		rows.push_back({tickMs, std::move(row), kind});
 	}
 
-	void Mark(std::uint64_t tickMs, Marker marker, std::string rowPrefix = {}) {
+	void Mark(std::uint64_t tickMs, Marker marker, std::string rowPrefix = {}, Kind kind = Kind::Marker) {
 		rowPrefix += MarkerLabel(marker);
-		Add(tickMs, std::move(rowPrefix));
+		Add(tickMs, std::move(rowPrefix), kind);
 		if (!deadlineMs) {
 			firstMarkerMs = tickMs;
 		}

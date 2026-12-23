@@ -341,7 +341,7 @@ private:
 };
 } // namespace
 
-std::expected<Snapshot, Failure> ReadSnapshot() {
+std::expected<FocusedSnapshot, Failure> ReadFocusedSnapshot() {
 	const auto focus = ReadFocus();
 	if (!focus) {
 		return std::unexpected(focus.error());
@@ -356,8 +356,17 @@ std::expected<Snapshot, Failure> ReadSnapshot() {
 		return std::unexpected(Failure::FocusChanged);
 	}
 	const DWORD menuFlags = GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE;
-	return Snapshot {focus->process, focus->thread, static_cast<std::uint32_t>(layout),
-		state.hwndCaret != nullptr, (state.flags & menuFlags) != 0, state.hwndMenuOwner != nullptr};
+	return FocusedSnapshot {{focus->process, focus->thread, static_cast<std::uint32_t>(layout),
+		state.hwndCaret != nullptr, (state.flags & menuFlags) != 0, state.hwndMenuOwner != nullptr},
+		focus->Select()};
+}
+
+std::expected<Snapshot, Failure> ReadSnapshot() {
+	const auto result = ReadFocusedSnapshot();
+	if (!result) {
+		return std::unexpected(result.error());
+	}
+	return result->snapshot;
 }
 
 std::expected<Target, Failure> SelectTarget(const Selection &selection, const Cancelled &cancelled) {
