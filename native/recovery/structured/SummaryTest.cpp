@@ -79,7 +79,7 @@ int main() {
 	auto borrowed = kValid;
 	receiver.Read(10, 20, borrowed);
 	borrowed.fill(0);
-	assert((Explain(trial) == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval,
+	assert((Explain(trial) == std::vector {ReportedStuck, BothAnswered, PairedContext, ToggleWithinInterval,
 		RecoveredDuringTest, ReusedOnPress}));
 	receiver.Read(10, 20, kValid);
 	assert((Explain(trial) == std::vector {ReportedStuck, BothAnswered, ConflictingSummaries}));
@@ -97,5 +97,5 @@ int main() {
 	no_recovery[6] = 0;
 	assert(Decode(no_recovery) == ambiguous);
 	no_recovery[7] = 0;
-	assert((Decode(no_recovery) == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval}));
+	assert((Decode(no_recovery) == std::vector {ReportedStuck, BothAnswered, PairedContext, ToggleWithinInterval}));
 }

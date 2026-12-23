@@ -89,7 +89,7 @@ int main() {
 	other.Visit(record);
 	assert(Facts(other).back() == MissingSummary);
 	probe.Visit(record);
-	assert((Facts(probe) == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval,
+	assert((Facts(probe) == std::vector {ReportedStuck, BothAnswered, PairedContext, ToggleWithinInterval,
 		RecoveredDuringTest, ReusedOnPress}));
 	probe.Visit(record);
 	assert(Facts(probe).back() == ConflictingSummaries);

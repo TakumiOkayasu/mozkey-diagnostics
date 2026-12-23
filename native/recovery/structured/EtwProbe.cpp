@@ -61,8 +61,7 @@ bool Verify(const fs::path& file) {
 	}
 	diagnosis::ToggleTrial direct;
 	direct.AcknowledgeBoth();
-	direct.ConfirmRecoveryBuild();
-	direct.ToggleInInterval();
+	direct.AcceptProbeSummary();
 	direct.RecoveredDuringTest();
 	direct.ReusedOnPress();
 	using enum diagnosis::Fact;

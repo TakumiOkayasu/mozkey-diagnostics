@@ -13,7 +13,30 @@ struct Capture {
 	bool Decode(diagnosis::Interval &) { ++decodes; return false; }
 };
 
+void CheckProbeReport() {
+	using namespace observation;
+	using trace::Timestamp;
+	const Observation observed {31, 52, {Timestamp {10}, Timestamp {20}, Reply::Acknowledged},
+		{Timestamp {50}, Timestamp {60}, Reply::Acknowledged}, Return::NoLock, KeyEvidence::AltToggle, {}, {}, 991};
+	constexpr std::array<std::uint8_t, 8> payload {1, 223, 3, 0, 0, 1, 1, 1};
+	const trace::Event event {trace::Provider::kMozkey, 0, 31, 52, Timestamp {57}, {}, false, payload};
+	diagnosis::Interval interval {observed};
+	auto tip = [&](bool complete) {
+		const auto result = interval.Finish(diagnosis::Answer::Stuck, complete);
+		const auto report = app::Render(observed, result, complete);
+		const auto capture = nlohmann::json::parse(report.front().data);
+		return capture.at("trials").at(0).at("tip").get<std::string>();
+	};
+	assert(tip(true) == "Unmatched");
+	interval.Visit(event);
+	assert(tip(true) == "Paired");
+	assert(tip(false) == "TraceUnavailable");
+	interval.Visit(event);
+	assert(tip(true) == "Unmatched");
+}
+
 int main() {
+	CheckProbeReport();
 	using namespace observation;
 	const Observation observed {883177, 490653, {{}, {}, Reply::Acknowledged},
 		{{}, {}, Reply::Acknowledged}, Return::Manual, KeyEvidence::AltToggle, {}, {}};

@@ -38,7 +38,7 @@ class ToggleTrial {
 	bool paired_ {};
 	bool interrupted_ {};
 	bool unknown_ {};
-	bool confirmed_ {};
+	bool matched_probe_ {};
 
 	void Summarize(Interval value) {
 		interval_ = interval_ == Interval::Missing ? value : Interval::Conflict;
@@ -81,7 +81,10 @@ public:
 	void OtherCallbacksInInterval() { Summarize(Interval::Other); }
 	void NoCallbacksInInterval() { Summarize(Interval::Quiet); }
 	void Interrupt() { interrupted_ = true; }
-	void ConfirmRecoveryBuild() { confirmed_ = true; }
+	void AcceptProbeSummary() {
+		matched_probe_ = true;
+		ToggleInInterval();
+	}
 	void UnknownVersion() { unknown_ = true; }
 	void LoseAssociation() { recovery_ = Recovery::Ambiguous; }
 	void RecoveredDuringTest() {
@@ -95,12 +98,13 @@ public:
 		std::vector facts {Report(answer), answered_ ? Fact::BothAnswered : Fact::UnmatchedInquiry};
 		if (answered_) {
 			const auto finding = Assessment();
-			if (paired_ && finding != Fact::AmbiguousOperation && finding != Fact::IncompleteTrace) {
+			const bool paired_snapshots = paired_ && finding != Fact::AmbiguousOperation && finding != Fact::IncompleteTrace;
+			if (paired_snapshots || (matched_probe_ && finding == Fact::ToggleWithinInterval)) {
 				facts.push_back(Fact::PairedContext);
 			}
 			facts.push_back(finding);
 			const bool has_recovery = finding == Fact::ToggleWithinInterval && recovery_ != Recovery::None;
-			if (unknown_ || (has_recovery && !confirmed_)) {
+			if (unknown_ || (has_recovery && !matched_probe_)) {
 				facts.push_back(Fact::UnknownBuild);
 			} else if (has_recovery) {
 				facts.push_back(Fact::RecoveredDuringTest);

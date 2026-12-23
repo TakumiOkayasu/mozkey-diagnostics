@@ -31,8 +31,7 @@ public:
 			trial_.LoseAssociation();
 			return;
 		}
-		trial_.ConfirmRecoveryBuild();
-		trial_.ToggleInInterval();
+		trial_.AcceptProbeSummary();
 		if (fields->recovered) {
 			trial_.RecoveredDuringTest();
 			if (fields->reused) {

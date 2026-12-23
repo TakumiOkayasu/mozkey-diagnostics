@@ -59,14 +59,13 @@ int main()
 
 	ToggleTrial same;
 	same.AcknowledgeBoth();
-	same.ConfirmRecoveryBuild();
-	same.ToggleInInterval();
+	same.AcceptProbeSummary();
 	same.RecoveredDuringTest();
 	same.ReusedOnPress();
 	Report sequence;
 	const auto result = same.Finish(Answer::Stuck);
 	result.ReportTo(sequence);
-	assert((sequence.facts == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval,
+	assert((sequence.facts == std::vector {ReportedStuck, BothAnswered, PairedContext, ToggleWithinInterval,
 		RecoveredDuringTest, ReusedOnPress}));
 	Report retry;
 	same.LoseAssociation();
