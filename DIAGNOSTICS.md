@@ -382,7 +382,6 @@ pwsh -NoProfile -File .\Invoke-Mozkey472Emulation.ps1
 ### 診断 DLL または MSI をビルドする
 
 - Windows x64
-- PowerShell 7
 - Git
 - Python 3.12 以降
 - Bazelisk
@@ -392,25 +391,42 @@ pwsh -NoProfile -File .\Invoke-Mozkey472Emulation.ps1
 
 が必要です。
 
-MSI を作る場合は [上流のビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
- も確認してください。
+チェックアウト先には空白や日本語を含まない短いパスを使います。どの構成も診断パッチを適用するので、
+再実行するときは失敗した場合も含めて新しいチェックアウトを用意します。
 
-チェックアウト先には空白や日本語を含まない短いパスを使います。
-このリポジトリのルートで、目的に合わせて 2 行目に引数を付けて実行します。
+#### DLL のビルドと回帰テスト
 
-| 目的 | 2 行目に追加する引数 |
-| --- | --- |
-| DLL のビルドと回帰テスト | なし |
-| 従来版 MSI | `-Installer` |
-| #545 適用版 MSI | `-Installer -FocusRecovery` |
+このリポジトリのルートからコマンドプロンプトで実行します。
+Mozkey v1.4.0 の[固定コミット](https://github.com/koyasi777/mozkey/commit/1e1e7e4d25a30110789b045b2261482610417873)を使い、
+従来版と #545 適用版を別のディレクトリで検証します。
+
+```bat
+python -B tests/test_diagnostic_tip.py
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-base
+python -B .github/scripts/verify_diagnostic_tip.py ../mozkey-base --variant baseline
+git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-545
+python -B .github/scripts/verify_diagnostic_tip.py ../mozkey-545 --variant recovery
+```
+
+最初のテストは Git でパッチの適用順と失敗時の停止を確認します。
+続く 2 構成はそれぞれ Bazel で `mozc_tip64` をビルドし、`tip_input_mode_manager_test` を実行します。
+このテストだけでは、ロック解除後に #545 の補完が働いたかどうかは判定できません。
+
+[Diagnostic TIP](.github/workflows/diagnostic-tip.yml) でも両構成を検証します。
+Bazel テストまでの手順は PowerShell を呼びません。従来版のテストに成功した後だけ、
+既存の PowerShell で DLL 入りの `MozkeyDiagnostics-with-tip` を作ります。MSI は生成しません。
+
+#### MSI のビルド
+
+PowerShell 7 が必要です。[上流のビルド手順](https://github.com/koyasi777/mozkey/blob/v1.4.0/docs/build_mozc_in_windows.md)
+と Qt のライセンスを確認してください。このリポジトリのルートで次のコマンドを実行すると従来版ができます。
+#545 適用版を作る場合は 2 行目に `-FocusRecovery` を追加します。
 
 ```powershell
 git clone --branch v1.4.0 --depth 1 https://github.com/koyasi777/mozkey.git ../mozkey-1.4.0-check
-.\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-check
+.\Build-DiagnosticTip.ps1 -MozkeyRoot ../mozkey-1.4.0-check -Installer
 ```
 
-[ビルドスクリプト](Build-DiagnosticTip.ps1) が診断パッチを適用するため、再実行には新しいチェックアウトを使います。
-MSI の場合は Qt のライセンスを確認してください。
 出力先はチェックアウト先の `src\bazel-bin\win32\installer\Mozc64.msi` です。自動ではインストールしません。
 
 診断版の導入後に応答を検証するには、次を実行します。
