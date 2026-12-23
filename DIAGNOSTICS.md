@@ -227,6 +227,28 @@ ZIP は展開せず、結果を JSON で表示します。ファイルの送信�
 
 「×」や右クリックの原因は、この比較では判定しません。
 
+### Codex CLI でソースと照合する
+
+開発者向けの任意の手順です。PowerShell 7.5 以降と Git を使います。
+このリポジトリのルートで実行し、`..\mozkey` には v1.4.0 を取得済みの Mozkey リポジトリを指定します。
+
+```powershell
+$case = .\New-AnalysisWorkspace.ps1 -MozkeyRoot ..\mozkey -AnalyzeZip .\stock\diagnostics.zip -RecoveryZip .\patched\diagnostics.zip
+Get-Content -LiteralPath "$case/analysis.json"
+```
+
+1 件だけの解析では `-RecoveryZip` を省きます。ここまでの処理はローカルで完結します。
+一時フォルダーには解析結果、手順、固定版に各パッチを適用した関連ソースが入ります。ZIP や生ログはコピーしません。
+
+**外部のモデルに解析結果と参照コードを送ってよい場合だけ**、内容を確認してから次を実行します。
+[Codex CLI のオプション](https://developers.openai.com/codex/cli/reference/) が手元の版で使えるかは `codex exec --help` で確認できます。
+
+```powershell
+codex exec -C $case --sandbox read-only --ephemeral --skip-git-repo-check "INSTRUCTIONS.md に従って解析してください"
+```
+
+読み取り専用の指定はファイルの送信を防ぎません。解析後は `$case` が指す一時フォルダーを確認して削除してください。
+
 ## ログの読み方
 
 `diagnostics.zip` を別のフォルダーに展開します。[暗号化した ZIP](#zip-を暗号化する)には
