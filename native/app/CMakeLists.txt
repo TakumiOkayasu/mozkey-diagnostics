@@ -4,6 +4,9 @@ mozkey_test(completion_contracts CompletionTest.cpp)
 target_link_libraries(completion_contracts PRIVATE mozkey_completion nlohmann_json::nlohmann_json)
 mozkey_test(diagnosis_arguments OptionsTest.cpp)
 
+add_test(NAME preview_contents COMMAND "${CMAKE_COMMAND}" "-DFIXTURE=$<TARGET_FILE:helper_fixture>"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/TestPreview.cmake")
+
 if(WIN32)
   enable_language(RC)
   add_library(mozkey_trace STATIC ../../interop/EtwTraceSession.cpp ../../interop/EtwTraceReader.cpp)
@@ -23,4 +26,9 @@ if(WIN32)
 
   install(TARGETS MozkeyDiagnosticsNative RUNTIME DESTINATION . COMPONENT NativePreview)
   install(FILES ../archive/ThirdPartyNotices.txt json-license.txt DESTINATION . COMPONENT NativePreview)
+  install(CODE "
+    set(ROOT \"\${CMAKE_INSTALL_PREFIX}\")
+    set(BINARY \"$<TARGET_FILE:MozkeyDiagnosticsNative>\")
+    include(\"${CMAKE_CURRENT_SOURCE_DIR}/VerifyPreview.cmake\")
+  " COMPONENT NativePreview)
 endif()

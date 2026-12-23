@@ -47,7 +47,8 @@ jobs:
             /src/data/dictionary_koyasi/BUILD.bazel
           persist-credentials: false
       - name: Verify the diagnostic patch against Mozkey v1.4.0
-        run: git -C .upstream-mozkey apply --check "$env:GITHUB_WORKSPACE/Mozkey-v1.4.0-diagnostics.patch"
+        shell: cmd
+        run: git -C .upstream-mozkey apply --check "%GITHUB_WORKSPACE%/Mozkey-v1.4.0-diagnostics.patch"
       - name: Check native contracts without PowerShell
         shell: cmd
         run: |
