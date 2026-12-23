@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Payload.hpp"
 #include "../../diagnosis/ToggleTrial.hpp"
 
 #include <cstdint>
@@ -18,27 +19,23 @@ public:
 		if (process != process_ || thread != thread_) {
 			return;
 		}
-		if (!process || !thread || !ticket_ || bytes.size() != 8 || bytes[0] != 1) {
+		const auto fields = detail::Decode(bytes);
+		if (!process || !thread || !ticket_ || !fields) {
 			trial_.LoseAssociation();
 			return;
 		}
-		const auto ticket = std::uint32_t {bytes[1]} | (std::uint32_t {bytes[2]} << 8) |
-			(std::uint32_t {bytes[3]} << 16) | (std::uint32_t {bytes[4]} << 24);
-		if (ticket != ticket_) {
+		if (fields->trial != ticket_) {
 			return;
 		}
-		const auto recovery_build = bytes[5];
-		const auto recovered = bytes[6];
-		const auto reused = bytes[7];
-		if (recovery_build != 1 || recovered > 1 || reused > recovered) {
+		if (!fields->Valid()) {
 			trial_.LoseAssociation();
 			return;
 		}
 		trial_.ConfirmRecoveryBuild();
 		trial_.ToggleInInterval();
-		if (recovered) {
+		if (fields->recovered) {
 			trial_.RecoveredDuringTest();
-			if (reused) {
+			if (fields->reused) {
 				trial_.ReusedOnPress();
 			}
 		}

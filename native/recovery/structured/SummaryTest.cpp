@@ -1,4 +1,6 @@
 #include "Summary.hpp"
+#include "Payload.hpp"
+#include "../../../interop/EtwTraceReader.hpp"
 
 #include <array>
 #include <cassert>
@@ -27,6 +29,39 @@ std::vector<Fact> Decode(std::span<const std::uint8_t> bytes) {
 
 int main() {
 	using enum Fact;
+	mozkey::trace::Event old {mozkey::trace::Provider::kMozkey, 0};
+	old.mozkey_payload = std::as_bytes(std::span {kValid});
+	assert(old.recovery_summary.empty());
+	const auto visible = [](std::span<const std::uint8_t> bytes) {
+		const auto fields = mozkey::recovery::detail::Decode(bytes);
+		return fields && fields->Valid();
+	};
+	assert(visible(kValid));
+	auto unknownVersion = kValid;
+	unknownVersion[0] = 2;
+	assert(!visible(unknownVersion));
+	auto zeroTicket = kValid;
+	zeroTicket[1] = zeroTicket[2] = 0;
+	assert(!visible(zeroTicket));
+	auto wideTicket = kValid;
+	wideTicket[3] = 0x56;
+	wideTicket[4] = 0x80;
+	const auto fields = mozkey::recovery::detail::Decode(wideTicket);
+	assert(fields && fields->trial == 0x80561234u);
+	assert(!visible({}));
+	assert(!visible(std::span {kValid}.first(7)));
+	assert(!visible(std::array<std::uint8_t, 9> {}));
+	auto impossible = kValid;
+	impossible[6] = 0;
+	assert(!visible(impossible));
+	impossible[7] = 0;
+	assert(visible(impossible));
+	for (auto index : {5, 6, 7}) {
+		auto invalid = kValid;
+		invalid[index] = 2;
+		assert(!visible(invalid));
+	}
+
 	const auto unknown = std::vector {ReportedStuck, BothAnswered, MissingSummary};
 	const auto ambiguous = std::vector {ReportedStuck, BothAnswered, AmbiguousOperation};
 

@@ -7,6 +7,13 @@
 
 #include "EtwProviderIds.hpp"
 
+#ifdef MOZKEY_STRUCTURED
+#include <tdh.h>
+#include <cstring>
+#include <string_view>
+#include "../native/recovery/structured/Payload.hpp"
+#endif
+
 #include <bit>
 #include <cstddef>
 #include <format>
@@ -29,6 +36,59 @@ std::optional<Provider> IdentifyProvider(const GUID& id)
 	}
 	return std::nullopt;
 }
+
+#ifdef MOZKEY_STRUCTURED
+// Validate the event name, number, order and scalar type of every field before
+// using the packed payload. Reject malformed metadata without copying strings.
+bool HasRecoverySchema(EVENT_RECORD* record) noexcept
+{
+	alignas(TRACE_EVENT_INFO) std::byte data[4096] {};
+	auto* info = reinterpret_cast<TRACE_EVENT_INFO*>(data);
+	ULONG size = sizeof(data);
+	const auto status = TdhGetEventInformation(record, 0, nullptr, info, &size);
+	constexpr std::array<std::wstring_view, 5> fields {
+		L"Version", L"Trial", L"RecoveryBuild", L"RecoveredDuringTest", L"ReusedOnPress"
+	};
+	constexpr auto header = offsetof(TRACE_EVENT_INFO, EventPropertyInfoArray) + fields.size() * sizeof(EVENT_PROPERTY_INFO);
+	if (status != ERROR_SUCCESS || size > sizeof(data) || size < header ||
+		info->DecodingSource != DecodingSourceTlg ||
+		info->PropertyCount != fields.size() || info->TopLevelPropertyCount != fields.size()) {
+		return false;
+	}
+	auto matches = [&](ULONG offset, std::wstring_view name) {
+		const auto bytes = (name.size() + 1) * sizeof(wchar_t);
+		return offset >= header && offset <= size && bytes <= size - offset &&
+			std::memcmp(data + offset, name.data(), bytes) == 0;
+	};
+	if (!matches(info->EventNameOffset, L"MozkeyToggle")) {
+		return false;
+	}
+	for (std::size_t i = 0; i < fields.size(); ++i) {
+		const auto& property = info->EventPropertyInfoArray[i];
+		const auto type = i == 1 ? TDH_INTYPE_UINT32 : TDH_INTYPE_UINT8;
+		if (property.Flags || property.count != 1 || property.nonStructType.InType != type ||
+			!matches(property.NameOffset, fields[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+std::span<const std::uint8_t> ReadRecoverySummary(EVENT_RECORD* record) noexcept
+{
+	if (!record->UserData || record->UserDataLength != 8 || !HasRecoverySchema(record)) {
+		return {};
+	}
+	const std::span<const std::uint8_t> bytes {
+		static_cast<const std::uint8_t*>(record->UserData), record->UserDataLength
+	};
+	const auto fields = recovery::detail::Decode(bytes);
+	if (!fields || !fields->Valid()) {
+		return {};
+	}
+	return bytes;
+}
+#endif
 
 struct ReadContext
 {
@@ -64,8 +124,15 @@ void WINAPI OnTraceEvent(EVENT_RECORD* record) noexcept
 			.thread_id = header.ThreadId,
 			.timestamp = Timestamp {header.TimeStamp.QuadPart},
 		};
-		if (*provider == Provider::kMozkey && is_string_only) {
-			event.mozkey_payload = payload;
+		if (*provider == Provider::kMozkey) {
+			if (is_string_only) {
+				event.mozkey_payload = payload;
+			}
+#ifdef MOZKEY_STRUCTURED
+			else {
+				event.recovery_summary = ReadRecoverySummary(record);
+			}
+#endif
 		} else if (!is_string_only) {
 			event.IdentifyTextService(header.EventDescriptor.Version, payload);
 		}

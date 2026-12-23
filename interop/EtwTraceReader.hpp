@@ -36,6 +36,8 @@ struct Event
 	// Only Mozkey events can expose payload bytes. The view lasts for the visit.
 	std::span<const std::byte> mozkey_payload {};
 	bool mozc_service {};
+	// Borrowed only for this visit, never populated for a string event.
+	std::span<const std::uint8_t> recovery_summary {};
 
 	void IdentifyTextService(std::uint8_t version, std::span<const std::byte> data)
 	{
