@@ -8,6 +8,7 @@ param(
   [ValidateRange(1, 240)]
   [int] $Minutes = 20,
 
+  [string] $AnalyzeZip,
   [string] $FailureZip,
   [string] $RecoveryZip,
 
@@ -1000,7 +1001,7 @@ function Save-CaptureBundle($Capture) {
   }
 }
 
-function Convert-ImmediateTrial([Collections.IDictionary] $Trial) {
+function Get-TrialMetadata([Collections.IDictionary] $Trial) {
   $operation = $Trial['Operation']
   $answers = switch -CaseSensitive ($operation) {
     'Toggle' { 'A','Hiragana','X','Other' }
@@ -1027,6 +1028,20 @@ function Convert-ImmediateTrial([Collections.IDictionary] $Trial) {
   $pairId = $Trial['PairId']
   if ($null -ne $pairId -and $pairId -notmatch '^[1-9][0-9]{0,3}$') { throw 'Invalid diagnostic trial pair ID.' }
 
+  $symptom = switch ($operation) {
+    'Toggle' { 'Toggle' }
+    'ObserveX' { 'ImeX' }
+    default { 'ImeButton' }
+  }
+  return [ordered]@{
+    id = [int] $Trial['Id']; pairId = if ($null -ne $pairId) { [int] $pairId }
+    symptom = $symptom; operation = $operation; locked = $Trial['Locked']; status = $status
+    answer = $answer; method = $method; missingReason = $reason
+  }
+}
+
+function Convert-ImmediateTrial([Collections.IDictionary] $Trial) {
+  $report = Get-TrialMetadata $Trial
   $target = @{ ProcessId = 0; ThreadId = 0; StartUtc = $null; EndUtc = $null }
   if ($Trial['ProcessId'] -match '^[1-9][0-9]{0,9}$' -and $Trial['ThreadId'] -match '^[1-9][0-9]{0,9}$' -and
     $Trial['StartUtc'] -and $Trial['EndUtc']) {
@@ -1036,23 +1051,167 @@ function Convert-ImmediateTrial([Collections.IDictionary] $Trial) {
       $target = @{ ProcessId = [uint32] $Trial['ProcessId']; ThreadId = [uint32] $Trial['ThreadId']; StartUtc = $start; EndUtc = $end }
     } catch { throw 'Invalid diagnostic trial target or window.' }
     if ($start -ge $end) { throw 'Invalid diagnostic trial window.' }
-  } elseif ($status -ceq 'Recorded') { throw 'Missing diagnostic trial target or window.' }
+  } elseif ($report.status -ceq 'Recorded') { throw 'Missing diagnostic trial target or window.' }
 
-  $symptom = switch ($operation) {
-    'Toggle' { 'Toggle' }
-    'ObserveX' { 'ImeX' }
-    default { 'ImeButton' }
-  }
-  return @{
-    Report = [ordered]@{
-      id = [int] $Trial['Id']; pairId = if ($null -ne $pairId) { [int] $pairId }
-      symptom = $symptom; operation = $operation; locked = $Trial['Locked']; status = $status
-      answer = $answer; method = $method; missingReason = $reason; win32Available = $false
-      events = $null; eventsUnavailableReason = if ($status -ceq 'NotAttempted') { 'NotAttempted' } else { 'Win32Unavailable' }
-      tip = 'NotRequested'
+  $report.win32Available = $false
+  $report.events = $null
+  $report.eventsUnavailableReason = if ($report.status -ceq 'NotAttempted') { 'NotAttempted' } else { 'Win32Unavailable' }
+  $report.tip = 'NotRequested'
+  return @{ Report = $report; Target = $target }
+}
+
+# Only emit fixed labels and record numbers. Raw rows may include device identifiers.
+function Get-DiagnosticStage($Row) {
+  if ($Row.source -ceq 'win32') {
+    switch -CaseSensitive ($Row.event) {
+      'toggle.down' { return 'RawDown' }
+      'toggle.up' { return 'RawUp' }
     }
-    Target = $target
   }
+  if ($Row.source -cne 'mozkey') { return }
+  $fields = $Row.details.Split(' ')
+  switch -CaseSensitive ($Row.event) {
+    'tip.focus.thread_return' { return 'ThreadReturn' }
+    'tip.focus.document_top' { return 'DocumentTop' }
+    'tip.context.registered' {
+      if ($Row.details -ceq 'source=1 edit=1 layout=1') { return 'Registered' }
+      if ($Row.details -cmatch '^source=[01] edit=[01] layout=[01]$') { return 'MissingSink' }
+    }
+    'tip.context.recovery' {
+      switch -CaseSensitive ($Row.details) {
+        'document=1 managed=1' { return 'Recovered' }
+        'document=1 managed=0' { return 'RecoveryFailed' }
+        'document=0 managed=0' { return 'DocumentUnconfirmed' }
+      }
+    }
+    { $_ -cin 'tip.keyboard.test_down','tip.keyboard.down','tip.keyboard.preserved' } {
+      $unmanaged = 'context=1' -cin $fields -and 'managed=0' -cin $fields
+      if ($Row.event -ceq 'tip.keyboard.test_down') {
+        if ($unmanaged) { return 'UnmanagedTest' }
+        return 'TestCallback'
+      }
+      if ($Row.event -ceq 'tip.keyboard.preserved') {
+        if ($unmanaged) { return 'UnmanagedPreserved' }
+        return 'PreservedCallback'
+      }
+      if ($unmanaged) { return 'UnmanagedKey' }
+      return 'KeyCallback'
+    }
+    { $_ -cin 'tip.keyboard.down_result','tip.keyboard.preserved_result' } {
+      if ($Row.details -cmatch '(^| )hr=-[0-9]+ ') { return 'KeyError' }
+      if ('eaten=0' -cin $fields) { return 'NotConsumed' }
+      if ('eaten=1' -cin $fields) { return 'Consumed' }
+    }
+    'tip.keyboard.process_result' {
+      if ('succeeded=0' -cin $fields) { return 'KeyProcessingFailed' }
+      if ('server_requested=1' -cin $fields) { return 'ServerRequested' }
+    }
+    'tip.button.left' { return 'LeftClick' }
+    'tip.button.right' { return 'RightClick' }
+    'tip.button.popup_call' { return 'PopupRequested' }
+    'tip.mode.context' { if ('managed=0' -cin $fields) { return 'UnmanagedMode' } }
+    'tip.mode.edit_request' { if ($Row.details -cmatch '(^| )(session_)?hr=-[0-9]+ ') { return 'EditRequestFailed' } }
+    'tip.mode.server_command' {
+      if ('sent=0' -cin $fields) { return 'SendFailed' }
+      if ('sent=1' -cin $fields) { return 'Sent' }
+    }
+    'tip.mode.open_change' {
+      if ('open=1' -cin $fields) { return 'Open' }
+      if ('open=0' -cin $fields) { return 'Closed' }
+    }
+  }
+}
+
+function Read-TrialTimeline($Archive, $Trial, $Result) {
+  $csv = Read-ReportEntry $Archive "trial-$($Trial.id)/timeline.csv" 4MB
+  if ([regex]::Matches($csv, '\n').Count -gt 20001) { throw 'Too many rows.' }
+  $rows = @($csv | ConvertFrom-Csv -WarningAction Stop)
+  if (!$rows.Count) { throw 'Invalid timeline length.' }
+  $first = $rows[0]
+  if ($first.source -cne 'win32' -or $first.event -cne 'baseline' -or $first.details -cnotmatch '(^| )stable=True( |$)' -or
+      $first.pid -notmatch '^[1-9][0-9]*$' -or $first.tid -notmatch '^[1-9][0-9]*$') { throw 'Invalid baseline.' }
+
+  $bounds = @()
+  $edges = @()
+  $snapshots = @()
+  $builds = @()
+  $evidence = [Collections.Generic.List[object]]::new()
+  $previous = [DateTimeOffset]::MinValue
+  $line = 1
+  foreach ($row in $rows) {
+    ++$line
+    if ($bounds.Count -gt 6 -or $snapshots.Count -gt 2 -or $builds.Count -gt 2) { throw 'Ambiguous responses.' }
+    $time = ConvertTo-TraceTimestamp $row.utc
+    if ($time -lt $previous) { throw 'Unordered timeline.' }
+    $previous = $time
+    if ($row.source -ceq 'win32' -and $row.event -ceq 'target.retry') { $Result.manualReturn = $true }
+    if ($row.source -ceq 'win32' -and $row.event -cin 'session.lock','session.unlock') { $bounds += $row.event; continue }
+    if ($row.pid -cne $first.pid -or $row.tid -cne $first.tid) { continue }
+    if ($row.source -ceq 'win32' -and $row.event -cin 'before','tip.reply','after') {
+      $bounds += $row.event
+      if ($row.event -cne 'tip.reply' -or $row.details -ceq 'Acknowledged') { $edges += $time }
+    }
+    if ($row.source -ceq 'mozkey' -and $row.event -cin 'tip.focus.snapshot','tip.diagnostic.build') {
+      $sample = @{ instant = $time; details = $row.details }
+      if ($row.event -ceq 'tip.focus.snapshot') { $snapshots += $sample } else { $builds += $sample }
+    }
+    $stage = Get-DiagnosticStage $row
+    if ($stage) { $evidence.Add(@{ row = $line; stage = $stage }) }
+  }
+  $Result.evidence = $evidence
+  if ($Result.quality -cne 'Paired') { return }
+  $Result.quality = 'Unconfirmed'
+  $expected = if ($Trial.locked) { 'session.lock,session.unlock,' } else { '' }
+  if (($bounds -join ',') -cne ($expected + 'before,tip.reply,after,tip.reply') -or
+      $snapshots.Count -ne 2 -or $builds.Count -ne 2 -or $builds[0].details -cne $builds[1].details -or
+      $builds[0].details -cnotmatch '^version=10400 recovery=[01]$') { return }
+  if ($edges.Count -ne 4 -or $edges[1] -ge $edges[2]) { return }
+  foreach ($i in 0,1) {
+    $start = $edges[2*$i]
+    $end = $edges[2*$i+1]
+    if ($builds[$i].instant -lt $start -or $snapshots[$i].instant -gt $end -or
+      $builds[$i].instant -gt $snapshots[$i].instant -or !(Test-FocusSnapshot $snapshots[$i].details -RequireContext)) { return }
+  }
+  $Result.quality = 'Paired'
+  $Result.recovery = [int]($builds[0].details -ceq 'version=10400 recovery=1')
+  $Result.before = [int]($snapshots[0].details.Split(' ') -ccontains 'managed=1')
+  $Result.after = [int]($snapshots[1].details.Split(' ') -ccontains 'managed=1')
+}
+
+function Read-ImmediateReport($Path) {
+  if ([IO.FileInfo]::new($Path).Length -gt 64MB) { throw 'Archive too large.' }
+  $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+  try {
+    $report = Read-ReportEntry $archive 'capture.json' 2MB | ConvertFrom-Json -AsHashtable -Depth 8
+    if ($report.schema -isnot [long] -or $report.schema -ne 1 -or $report.traceComplete -isnot [bool] -or
+      $report.trials -isnot [array] -or !$report.trials.Count -or $report.trials.Count -gt 32 -or
+      $report.keyboard -cnotin 'Internal','External','Unknown' -or $report.layout -cnotin 'US','JIS','Unknown' -or
+      $report.target -cnotin 'Internal','External') { throw 'Invalid capture.' }
+    $seen = @{}
+    $trials = foreach ($trial in $report.trials) {
+      if ($trial -isnot [Collections.IDictionary]) { throw 'Invalid trial record.' }
+      $fields = @{}
+      foreach ($key in 'id','pairId','operation','locked','status','answer','method','missingReason') {
+        $value = $trial[$key]
+        if ($null -ne $value -and $value -isnot [string] -and $value -isnot [long] -and $value -isnot [bool]) { throw 'Invalid trial value.' }
+        $fields[$key] = $value
+      }
+      $result = Get-TrialMetadata $fields
+      if ($seen.ContainsKey($result.id)) { throw 'Duplicate trial.' }
+      $seen[$result.id] = $true
+      $result.quality = if ($result.status -cne 'Recorded') { $result.status }
+        elseif (!$report.traceComplete) { 'IncompleteTrace' }
+        elseif ($trial.tip -ceq 'Paired' -and $null -ne $trial.events) { 'Paired' }
+        else { 'Unconfirmed' }
+      $result.manualReturn = $false
+      $result.recovery = $result.before = $result.after = $null
+      $result.evidence = @()
+      if ($result.status -ceq 'Recorded') { Read-TrialTimeline $archive $trial $result }
+      $result
+    }
+    return [ordered]@{ keyboard = $report.keyboard; layout = $report.layout; target = $report.target
+      traceComplete = $report.traceComplete; trials = @($trials) }
+  } finally { $archive.Dispose() }
 }
 
 function Get-ImmediateCaptureItem($Path, [switch] $Directory) {
@@ -2012,6 +2171,13 @@ if (Get-Variable -Name immediateWorker -ValueOnly -ErrorAction Ignore) {
   [Console]::InputEncoding = $utf8
   [Console]::OutputEncoding = $utf8
   Invoke-ImmediateWorker ([Console]::In) ([Console]::Out)
+  return
+}
+
+if ($PSBoundParameters.ContainsKey('AnalyzeZip')) {
+  if (!$AnalyzeZip -or $PSBoundParameters.Count -ne 1) { throw '-AnalyzeZip には即時診断 ZIP を 1 つ指定してください。' }
+  try { Read-ImmediateReport $AnalyzeZip | ConvertTo-Json -Depth 8 }
+  catch { throw '即時診断 ZIP を解析できません。形式、暗号化、記録の重複や破損を確認してください。' }
   return
 }
 

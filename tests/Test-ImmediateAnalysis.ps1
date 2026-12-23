@@ -1,0 +1,111 @@
+﻿#Requires -Version 7.5
+param([string] $Binary)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$collector = Join-Path $PSScriptRoot '../Collect-MozkeyTrace.ps1'
+$null = . "$PSScriptRoot/Import-TestScriptFunctions.ps1" $collector
+$root = Join-Path ([IO.Path]::GetTempPath()) ("diagnosis analysis " + [guid]::NewGuid())
+$utf8 = [Text.UTF8Encoding]::new($false)
+
+function Assert-True($Condition, $Message) {
+  if (!$Condition) { throw $Message }
+}
+
+# Exercise the real ZIP writer, including target filtering and TIP reply matching.
+function New-Example([int] $Recovery = 0, [switch] $Loss, [switch] $Mismatch, [switch] $Retry,
+    [switch] $NoTip, [string] $Layout = 'US') {
+  $path = Join-Path $root ([guid]::NewGuid())
+  $diagnosis = @{
+    Keyboard = 'External'; Layout = $Layout; Target = 'External'; Encrypt = $false
+    TraceComplete = !$Loss; Trials = @()
+  }
+  $trace = @('utc,pid,tid,source,event_id,event,details,jst')
+  foreach ($id in 1,2) {
+    $locked = $id -eq 2
+    $prefix = "2026-01-01T00:00:0$id"
+    $answer = if ($locked -and !$Recovery) { 'A' } else { 'Hiragana' }
+    $diagnosis.Trials += @{
+      Id = $id; PairId = 1; Operation = 'Toggle'; Method = $Layout; Locked = $locked
+      Answer = $answer; ProcessId = 1; ThreadId = 2; Status = 'Recorded'
+      StartUtc = "$prefix.100Z"; EndUtc = "$prefix.900Z"
+    }
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $path "trial-$id"))
+    $reply = if ($NoTip) { 'TaskWindowUnavailable' } else { 'Acknowledged' }
+    $rows = @(
+      'utc,pid,tid,source,event,details'
+      "$prefix.000Z,1,2,win32,baseline,stable=True focus=True"
+      if ($locked) {
+        "$prefix.010Z,,,win32,session.lock,"
+        "$prefix.020Z,,,win32,session.unlock,"
+        if ($Retry) { "$prefix.030Z,1,2,win32,target.retry,reason=FocusMissing" }
+      }
+      "$prefix.100Z,1,2,win32,before,stable=True focus=True"
+      "$prefix.200Z,1,2,win32,tip.reply,$reply"
+      "$prefix.300Z,1,2,win32,toggle.down,device=PRIVATE_CANARY"
+      "$prefix.400Z,1,2,win32,toggle.up,"
+      "$prefix.700Z,1,2,win32,after,stable=True focus=True"
+      "$prefix.800Z,1,2,win32,tip.reply,$reply"
+    )
+    [IO.File]::WriteAllLines((Join-Path $dir.FullName 'win32.csv'), $rows)
+    if ($NoTip) { continue }
+    $managed = [int](!$locked)
+    $after = [int](!$locked -or $Recovery)
+    $build = if ($Mismatch -and $locked) { 1 - $Recovery } else { $Recovery }
+    $trace += @(
+      "$prefix.110Z,1,2,mozkey,1,tip.diagnostic.build,version=10400 recovery=$Recovery,"
+      "$prefix.120Z,1,2,mozkey,1,tip.focus.snapshot,hr=0 document=1 top_hr=0 context=1 managed=$managed,"
+      "$prefix.310Z,1,2,mozkey,1,tip.keyboard.down,key=25 context=1 managed=$managed open=0,"
+      if ($locked -and $Recovery) { "$prefix.315Z,1,2,mozkey,1,tip.context.recovery,document=1 managed=1," }
+      "$prefix.320Z,1,2,mozkey,1,tip.keyboard.down_result,hr=0 eaten=$after open=$after,"
+      "$prefix.710Z,1,2,mozkey,1,tip.diagnostic.build,version=10400 recovery=$build,"
+      "$prefix.720Z,1,2,mozkey,1,tip.focus.snapshot,hr=0 document=1 top_hr=0 context=1 managed=$after,"
+    )
+  }
+  [IO.File]::WriteAllLines((Join-Path $path 'events.csv'), $trace)
+  return (Save-ImmediateDiagnosis $path $diagnosis).Path
+}
+
+try {
+  $stock = New-Example
+  $raw = & $collector -AnalyzeZip $stock
+  $result = $raw | ConvertFrom-Json
+  $locked = $result.trials[1]
+  Assert-True ($result.trials[0].before -eq 1 -and $locked.before -eq 0 -and $locked.after -eq 0 -and
+    $locked.recovery -eq 0 -and $locked.answer -ceq 'A') 'Lost the before/after context or operator answer.'
+  Assert-True (($locked.evidence.stage -join ',') -ceq 'RawDown,UnmanagedKey,NotConsumed,RawUp' -and
+    $locked.evidence[1].row -eq 10) 'Did not identify the actual callback and result in timeline.csv.'
+  Assert-True ($raw -notmatch 'PRIVATE_CANARY|2026-01-01|key=25') 'Returned unfiltered log data.'
+  $fixed = New-Example -Recovery 1
+  $recovered = (& $collector -AnalyzeZip $fixed | ConvertFrom-Json).trials[1]
+  Assert-True ($recovered.after -eq 1 -and $recovered.evidence.stage -contains 'Recovered') 'Lost the recovery event.'
+  foreach ($example in (New-Example -Loss),(New-Example -Mismatch),(New-Example -NoTip)) {
+    $unknown = (& $collector -AnalyzeZip $example | ConvertFrom-Json).trials[1]
+    Assert-True ($null -eq $unknown.recovery -and $unknown.quality -ne 'Paired') 'Inferred a valid build from missing or contradictory evidence.'
+  }
+  $retry = (& $collector -AnalyzeZip (New-Example -Retry) | ConvertFrom-Json).trials[1]
+  Assert-True $retry.manualReturn 'Confused manual return with automatic recovery.'
+  # A click being scheduled is not evidence that the server accepted it.
+  foreach ($case in @(
+    @('tip.mode.server_command','sent=0','SendFailed'),
+    @('tip.mode.edit_request','hr=0 session_hr=-1 open=1','EditRequestFailed'),
+    @('tip.context.recovery','document=0 managed=0','DocumentUnconfirmed'),
+    @('tip.keyboard.test_down','key=25 context=1 managed=0 open=0','UnmanagedTest'),
+    @('tip.keyboard.preserved','context=1 managed=0 mapped_key=25','UnmanagedPreserved'),
+    @('tip.mode.open_change','scheduled=1 open=0','Closed')
+  )) {
+    $stage = Get-DiagnosticStage @{ source = 'mozkey'; event = $case[0]; details = $case[1] }
+    Assert-True ($stage -ceq $case[2]) "Incorrect evidence for $($case[0])."
+  }
+  if ($Binary) {
+    $output = & $Binary -AnalyzeZip $stock
+    Assert-True (!$LASTEXITCODE -and ($output | ConvertFrom-Json).trials[1].before -eq 0) 'The bundled command lost the analysis.'
+  }
+  $zip = [IO.Compression.ZipFile]::Open($stock, 'Update')
+  try { $null = $zip.CreateEntry('trial-2/timeline.csv') } finally { $zip.Dispose() }
+  $rejected = $false
+  try { & $collector -AnalyzeZip $stock } catch { $rejected = $true }
+  Assert-True $rejected 'Accepted duplicate evidence.'
+  Write-Host 'PASS offline diagnosis analysis'
+} finally {
+  if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
+}

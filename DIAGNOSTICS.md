@@ -187,6 +187,26 @@ CLI で ZIP の保存に失敗した場合は、次の記録を始める前に `
 `diagnostics.encrypted.zip` を選んでください。展開には AES 対応の ZIP ソフトが必要です。
 ファイル名は暗号化されず、作業用のログは端末に平文で残る場合があります。
 
+## 端末内で即時診断の結果を調べる
+
+PowerShell 7.5 以降 (x64) で、[今すぐ試す] の暗号化していない ZIP を指定します。管理者権限は不要です。
+
+```powershell
+.\MozkeyDiagnostics.exe -AnalyzeZip .\diagnostics.zip
+```
+
+ZIP は展開せず、結果を JSON で表示します。ファイルの送信や新しい記録は行いません。
+常駐 ZIP には従来の `-Action Compare` を使います。
+
+1. `quality` が `Paired` の試行だけ、診断版の応答と内部状態を比較できます。
+   `IncompleteTrace` は記録不完全、`Unconfirmed` は応答や版の照合ができなかった状態です。
+2. `recovery` は従来版で 0、#545 適用版で 1 です。`before` と `after` は操作前後の内部コンテキストの有無を表し、未確認は `null` です。
+3. `evidence` の `row` は `trial-<id>/timeline.csv` のヘッダーを 1 とした行番号です。
+   `UnmanagedTest` は事前判定時、`UnmanagedKey` は押下処理時に内部コンテキストがなかったことを表します。
+   `NotConsumed` はキーを消費しなかった記録です。画面表示は本人の回答 `answer` で確認します。
+
+通知の順序だけでは因果関係を確定できません。`manualReturn` が true の試行は手動復帰を案内したため、自動復帰と分けて扱います。
+
 ## ログの読み方
 
 `diagnostics.zip` を別のフォルダーに展開します。[暗号化した ZIP](#zip-を暗号化する)には
