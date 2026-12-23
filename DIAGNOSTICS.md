@@ -207,6 +207,26 @@ ZIP は展開せず、結果を JSON で表示します。ファイルの送信�
 
 通知の順序だけでは因果関係を確定できません。`manualReturn` が true の試行は手動復帰を案内したため、自動復帰と分けて扱います。
 
+### #545 の適用前後を比較する
+
+従来版と [#545](https://github.com/koyasi777/mozkey/pull/545) 適用版で、同じアプリ、配列、キーボードを使って記録します。
+各版でロックなしとありの両方が必要です。外部アプリの名前は ZIP に残らないため、同じアプリかは手元で確認してください。
+
+```powershell
+.\MozkeyDiagnostics.exe -AnalyzeZip .\stock\diagnostics.zip -RecoveryZip .\patched\diagnostics.zip
+```
+
+キー切り替えと左クリックを別々に比較します。版はファイル名から推定せず、操作前後の診断 DLL の応答で確認します。
+
+| `comparisons` の結果 | 読み方 |
+| --- | --- |
+| `RecoveryObserved` | 両版で未登録の入力先を確認し、適用版で復旧処理、内部状態の変化、利用者の回答の改善を観測 |
+| `AnswerChanged` | 回答に違いあり。復旧処理との関係は未確認 |
+| `SameAnswer` | 回答は同じ。内部状態は `stock` と `patched` で別途確認 |
+| `Inconclusive` | 版、試行の組、条件、ロックなしの成功などを確認できず比較を保留 |
+
+「×」や右クリックの原因は、この比較では判定しません。
+
 ## ログの読み方
 
 `diagnostics.zip` を別のフォルダーに展開します。[暗号化した ZIP](#zip-を暗号化する)には

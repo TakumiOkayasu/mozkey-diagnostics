@@ -13,7 +13,8 @@ function Assert-True($Condition, $Message) {
 
 # Exercise the real ZIP writer, including target filtering and TIP reply matching.
 function New-Example([int] $Recovery = 0, [switch] $Loss, [switch] $Mismatch, [switch] $Retry,
-    [switch] $NoTip, [string] $Layout = 'US') {
+    [switch] $NoTip, [string] $Layout = 'US', [switch] $BrokenPair, [switch] $FailedBaseline,
+    [switch] $NoRecoveryEvent, [switch] $LeftClick, [switch] $EarlyRecovery) {
   $path = Join-Path $root ([guid]::NewGuid())
   $diagnosis = @{
     Keyboard = 'External'; Layout = $Layout; Target = 'External'; Encrypt = $false
@@ -24,8 +25,13 @@ function New-Example([int] $Recovery = 0, [switch] $Loss, [switch] $Mismatch, [s
     $locked = $id -eq 2
     $prefix = "2026-01-01T00:00:0$id"
     $answer = if ($locked -and !$Recovery) { 'A' } else { 'Hiragana' }
+    if ($FailedBaseline -and !$locked) { $answer = 'A' }
+    if ($LeftClick) { $answer = if ($answer -eq 'A') { 'NoChange' } else { 'Switched' } }
     $diagnosis.Trials += @{
-      Id = $id; PairId = 1; Operation = 'Toggle'; Method = $Layout; Locked = $locked
+      Id = $id; PairId = if ($locked -and $BrokenPair) { 2 } else { 1 }
+      Operation = if ($LeftClick) { 'ClickLeft' } else { 'Toggle' }
+      Method = if (!$LeftClick) { $Layout }
+      Locked = $locked
       Answer = $answer; ProcessId = 1; ThreadId = 2; Status = 'Recorded'
       StartUtc = "$prefix.100Z"; EndUtc = "$prefix.900Z"
     }
@@ -54,9 +60,15 @@ function New-Example([int] $Recovery = 0, [switch] $Loss, [switch] $Mismatch, [s
     $trace += @(
       "$prefix.110Z,1,2,mozkey,1,tip.diagnostic.build,version=10400 recovery=$Recovery,"
       "$prefix.120Z,1,2,mozkey,1,tip.focus.snapshot,hr=0 document=1 top_hr=0 context=1 managed=$managed,"
-      "$prefix.310Z,1,2,mozkey,1,tip.keyboard.down,key=25 context=1 managed=$managed open=0,"
-      if ($locked -and $Recovery) { "$prefix.315Z,1,2,mozkey,1,tip.context.recovery,document=1 managed=1," }
-      "$prefix.320Z,1,2,mozkey,1,tip.keyboard.down_result,hr=0 eaten=$after open=$after,"
+      if ($LeftClick) {
+        "$prefix.305Z,1,2,mozkey,1,tip.button.left,full_context_menu_enabled=0,"
+        "$prefix.310Z,1,2,mozkey,1,tip.mode.context,hr=0 context=1 managed=$managed,"
+      } else { "$prefix.310Z,1,2,mozkey,1,tip.keyboard.down,key=25 context=1 managed=$managed open=0," }
+      if ($locked -and $Recovery -and !$NoRecoveryEvent) {
+        $at = if ($EarlyRecovery) { '250' } else { '315' }
+        "$prefix.${at}Z,1,2,mozkey,1,tip.context.recovery,document=1 managed=1,"
+      }
+      if (!$LeftClick) { "$prefix.320Z,1,2,mozkey,1,tip.keyboard.down_result,hr=0 eaten=$after open=$after," }
       "$prefix.710Z,1,2,mozkey,1,tip.diagnostic.build,version=10400 recovery=$build,"
       "$prefix.720Z,1,2,mozkey,1,tip.focus.snapshot,hr=0 document=1 top_hr=0 context=1 managed=$after,"
     )
@@ -96,7 +108,29 @@ try {
     $stage = Get-DiagnosticStage @{ source = 'mozkey'; event = $case[0]; details = $case[1] }
     Assert-True ($stage -ceq $case[2]) "Incorrect evidence for $($case[0])."
   }
+  # #545 affects key dispatch and switching via the IME button. Do not infer
+  # recovery from the user's answer unless the actual path was observed.
+  foreach ($click in $false,$true) {
+    $original = New-Example -LeftClick:$click
+    $patched = New-Example -LeftClick:$click -Recovery 1
+    $comparison = & $collector -AnalyzeZip $original -RecoveryZip $patched | ConvertFrom-Json
+    Assert-True ($comparison.comparisons.Count -eq 1 -and $comparison.comparisons[0].outcome -ceq 'RecoveryObserved') 'Missed an observed recovery.'
+  }
+  foreach ($invalid in $stock,(New-Example -Recovery 1 -Retry),(New-Example -Recovery 1 -Mismatch),
+      (New-Example -Recovery 1 -Loss),(New-Example -Recovery 1 -Layout JIS),(New-Example -Recovery 1 -BrokenPair),
+      (New-Example -Recovery 1 -FailedBaseline),(New-Example -Recovery 1 -NoTip)) {
+    $comparison = & $collector -AnalyzeZip $stock -RecoveryZip $invalid | ConvertFrom-Json
+    Assert-True ($comparison.comparisons[0].outcome -ceq 'Inconclusive') 'Unmatched conditions were compared.'
+  }
+  $unverified = & $collector -AnalyzeZip $stock -RecoveryZip (New-Example -Recovery 1 -NoRecoveryEvent) | ConvertFrom-Json
+  Assert-True ($unverified.comparisons[0].outcome -ceq 'AnswerChanged') 'Claimed recovery from an improved answer alone.'
+  $early = & $collector -AnalyzeZip $stock -RecoveryZip (New-Example -Recovery 1 -EarlyRecovery) | ConvertFrom-Json
+  Assert-True ($early.comparisons[0].outcome -ceq 'AnswerChanged') 'Borrowed a recovery event preceding the callback.'
+  $same = & $collector -AnalyzeZip $stock -RecoveryZip (New-Example -Recovery 0) | ConvertFrom-Json
+  Assert-True ($same.comparisons[0].outcome -ceq 'Inconclusive') 'Compared two stock builds.'
   if ($Binary) {
+    $contrast = & $Binary -AnalyzeZip $stock -RecoveryZip $fixed
+    Assert-True (!$LASTEXITCODE -and ($contrast | ConvertFrom-Json).comparisons[0].outcome -ceq 'RecoveryObserved') 'Lost the bundled comparison.'
     $output = & $Binary -AnalyzeZip $stock
     Assert-True (!$LASTEXITCODE -and ($output | ConvertFrom-Json).trials[1].before -eq 0) 'The bundled command lost the analysis.'
   }

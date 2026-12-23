@@ -135,7 +135,7 @@ int wmain(int argc, wchar_t **argv) {
 	}
 	if (argc == 2 && (command == L"--help" || command == L"-h")) {
 		std::puts(
-			"MozkeyDiagnostics.exe -AnalyzeZip PATH    Analyze an immediate diagnosis offline\n"
+			"MozkeyDiagnostics.exe -AnalyzeZip PATH [-RecoveryZip PATH]    Analyze offline or compare with #545\n"
 			"MozkeyDiagnostics.exe -Action Compare -FailureZip FILE -RecoveryZip FILE\n"
 			"MozkeyDiagnostics.exe                 Launch the diagnostic settings\n"
 			"MozkeyDiagnostics.exe --tray          Start the tray monitor explicitly\n"

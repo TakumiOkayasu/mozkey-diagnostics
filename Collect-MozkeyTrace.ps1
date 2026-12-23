@@ -1214,6 +1214,50 @@ function Read-ImmediateReport($Path) {
   } finally { $archive.Dispose() }
 }
 
+function Get-FocusPair($Report, $Operation, $Recovery) {
+  $trials = @($Report.trials | Where-Object { $_.operation -ceq $Operation -and $_.status -ceq 'Recorded' })
+  if ($trials.Count -ne 2) { return }
+  $baseline, $locked = $trials
+  if ($baseline.locked -or !$locked.locked -or !$baseline.pairId -or $baseline.pairId -ne $locked.pairId -or
+    $baseline.id -ge $locked.id -or $locked.manualReturn -or $baseline.manualReturn) { return }
+  foreach ($trial in $trials) {
+    if ($trial.quality -cne 'Paired' -or $trial.recovery -ne $Recovery) { return }
+    if ($Operation -ceq 'Toggle' -and $trial.method -cnotin 'US','JIS') { return }
+  }
+  $ok = if ($Operation -ceq 'Toggle') { 'Hiragana' } else { 'Switched' }
+  $failed = if ($Operation -ceq 'Toggle') { 'A' } else { 'NoChange' }
+  if ($baseline.method -cne $locked.method -or $baseline.answer -cne $ok -or $locked.answer -cnotin $ok,$failed) { return }
+  return $locked
+}
+
+function Test-RecoveryPath($Stock, $Patched) {
+  if ($Stock.before -ne 0 -or $Stock.after -ne 0 -or $Patched.before -ne 0 -or $Patched.after -ne 1) { return $false }
+  $missing = if ($Stock.operation -ceq 'Toggle') {
+    'UnmanagedTest','UnmanagedKey','UnmanagedPreserved'
+  } else { 'UnmanagedMode' }
+  $before = @($Stock.evidence | Where-Object { $_.stage -cin $missing })
+  $after = @($Patched.evidence | Where-Object { $_.stage -cin $missing })
+  $recovered = @($Patched.evidence | Where-Object stage -ceq 'Recovered')
+  return $before.Count -gt 0 -and $after.Count -gt 0 -and $recovered.Count -eq 1 -and
+    $after[0].row -lt $recovered[0].row
+}
+
+function Compare-FocusRecovery($Stock, $Patched) {
+  $sameSetup = $Stock.keyboard -cne 'Unknown' -and $Stock.keyboard -ceq $Patched.keyboard -and
+    $Stock.layout -cne 'Unknown' -and $Stock.layout -ceq $Patched.layout -and $Stock.target -ceq $Patched.target
+  $comparisons = foreach ($operation in 'Toggle','ClickLeft') {
+    if ($operation -cnotin $Stock.trials.operation -and $operation -cnotin $Patched.trials.operation) { continue }
+    $left = Get-FocusPair $Stock $operation 0
+    $right = Get-FocusPair $Patched $operation 1
+    $outcome = if (!$sameSetup -or !$left -or !$right -or $left.method -cne $right.method) { 'Inconclusive' }
+      elseif ($left.answer -ceq $right.answer) { 'SameAnswer' }
+      elseif ($left.answer -cin 'A','NoChange' -and (Test-RecoveryPath $left $right)) { 'RecoveryObserved' }
+      else { 'AnswerChanged' }
+    [ordered]@{ operation = $operation; outcome = $outcome }
+  }
+  return [ordered]@{ comparisons = @($comparisons); stock = $Stock; patched = $Patched }
+}
+
 function Get-ImmediateCaptureItem($Path, [switch] $Directory) {
   if (!(Test-Path -LiteralPath $Path)) { return }
   $item = Get-Item -LiteralPath $Path -Force
@@ -2175,8 +2219,15 @@ if (Get-Variable -Name immediateWorker -ValueOnly -ErrorAction Ignore) {
 }
 
 if ($PSBoundParameters.ContainsKey('AnalyzeZip')) {
-  if (!$AnalyzeZip -or $PSBoundParameters.Count -ne 1) { throw '-AnalyzeZip には即時診断 ZIP を 1 つ指定してください。' }
-  try { Read-ImmediateReport $AnalyzeZip | ConvertTo-Json -Depth 8 }
+  $compare = $PSBoundParameters.ContainsKey('RecoveryZip')
+  if (!$AnalyzeZip -or ($compare -and !$RecoveryZip) -or $PSBoundParameters.Count -ne (1 + [int]$compare)) {
+    throw '-AnalyzeZip に併用できるのは #545 適用版の -RecoveryZip だけです。'
+  }
+  try {
+    $report = Read-ImmediateReport $AnalyzeZip
+    if ($compare) { $report = Compare-FocusRecovery $report (Read-ImmediateReport $RecoveryZip) }
+    $report | ConvertTo-Json -Depth 8
+  }
   catch { throw '即時診断 ZIP を解析できません。形式、暗号化、記録の重複や破損を確認してください。' }
   return
 }
