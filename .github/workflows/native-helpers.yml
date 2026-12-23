@@ -57,7 +57,7 @@ jobs:
       - name: Verify immediate diagnosis ZIP filtering and encryption
         run: pwsh -NoProfile -File .\tests\Test-ImmediateArchive.ps1 -Binary .\MozkeyDiagnostics.exe
       - name: Verify offline diagnosis against generated archives
-        run: pwsh -NoProfile -File .\tests\Test-ImmediateAnalysis.ps1 -Binary .\MozkeyDiagnostics.exe
+        run: pwsh -NoProfile -File .\tests\Test-ImmediateAnalysis.ps1 -Binary .\MozkeyDiagnostics.exe -MozkeyRoot .\.upstream-mozkey
       - name: Verify the standalone dialog and embedded diagnosis worker
         run: pwsh -NoProfile -File .\tests\Test-DiagnosticDialog.ps1
       - name: Test isolated-result interpretation

@@ -1,5 +1,5 @@
 ﻿#Requires -Version 7.5
-param([string] $Binary)
+param([string] $Binary, [string] $MozkeyRoot)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $collector = Join-Path $PSScriptRoot '../Collect-MozkeyTrace.ps1'
@@ -133,6 +133,25 @@ try {
     Assert-True (!$LASTEXITCODE -and ($contrast | ConvertFrom-Json).comparisons[0].outcome -ceq 'RecoveryObserved') 'Lost the bundled comparison.'
     $output = & $Binary -AnalyzeZip $stock
     Assert-True (!$LASTEXITCODE -and ($output | ConvertFrom-Json).trials[1].before -eq 0) 'The bundled command lost the analysis.'
+  }
+  if ($MozkeyRoot) {
+    $prepare = Join-Path $PSScriptRoot '../New-AnalysisWorkspace.ps1'
+    $case = & $prepare -MozkeyRoot $MozkeyRoot -AnalyzeZip $stock -RecoveryZip $fixed
+    try {
+      $files = @(Get-ChildItem -LiteralPath $case -File -Recurse -Force)
+      $unexpected = @($files | Where-Object Extension -notin '.cc','.h','.json','.md')
+      Assert-True ($files.Count -eq 14 -and !$unexpected.Count) 'Unexpected workspace contents.'
+      $summary = Get-Content -LiteralPath "$case/analysis.json" -Raw
+      Assert-True ($summary -notmatch 'PRIVATE_CANARY|2026-01-01' -and
+        ($summary | ConvertFrom-Json).comparisons[0].outcome -eq 'RecoveryObserved') 'Unexpected summary.'
+      $source = 'src/win32/tip/tip_keyevent_handler.cc'
+      $baseCode = Get-Content -LiteralPath "$case/stock/$source" -Raw
+      $patchedCode = Get-Content -LiteralPath "$case/patched/$source" -Raw
+      Assert-True ($baseCode -notmatch 'GetOrCreatePrivateContext' -and $patchedCode -match 'GetOrCreatePrivateContext') 'Missing control or intervention.'
+      Assert-True ((Get-Content -LiteralPath "$case/INSTRUCTIONS.md" -Raw) -match '1e1e7e4d25a30110789b045b2261482610417873') 'Lost pinned source identity.'
+    } finally {
+      if ($case) { Remove-Item -LiteralPath $case -Recurse -Force }
+    }
   }
   $zip = [IO.Compression.ZipFile]::Open($stock, 'Update')
   try { $null = $zip.CreateEntry('trial-2/timeline.csv') } finally { $zip.Dispose() }
