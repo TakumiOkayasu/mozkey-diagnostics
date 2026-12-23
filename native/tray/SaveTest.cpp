@@ -31,7 +31,7 @@ int main()
 		.stop = {.status = 1, .events_lost = 1, .log_buffers_lost = 6},
 		.rejected = 7, .truncated = true, .declared = {"External", "US"}
 	};
-	tray::Save(zip, rows, report);
+	archive::Save(zip, tray::Prepare(rows, report));
 	const auto saved = archive::Read(zip);
 	assert(saved.size() == 2);
 	assert(saved[0].name == "report.json");
@@ -47,19 +47,64 @@ int main()
 
 	// Losing focus prevents assigning the previous key to a subsequent marker.
 	const auto second = folder / "next.zip";
-	tray::Save(second, {state, raw,
-		"2026-01-01T00:00:03.000Z,11,33,resident,,toggle.up,focus=true private", marker}, {});
+	archive::Save(second, tray::Prepare({state, raw,
+		"2026-01-01T00:00:03.000Z,11,33,resident,,toggle.up,focus=true private", marker}, {}));
 	const auto next = archive::Read(second);
 	assert(!next[1].data.contains("private") && !next[1].data.contains("11,33"));
 	assert(next[0].data.contains(R"("markerLine":5,"raw":[])"));
 
 	bool rejected {};
 	try {
-		tray::Save(zip, {marker}, {});
+		archive::Save(zip, tray::Prepare({marker}, {}));
 	} catch (const std::runtime_error&) {
 		rejected = true;
 	}
 	assert(rejected && archive::Read(zip) == saved);
 	assert(fs::file_size(folder / "report.json") == 5 && !fs::exists(folder / "timeline.csv"));
+	// Simulate a completed ETW batch whose output cannot be published. A new
+	// capture may start while the old batch is still being compressed.
+	tray::PendingExport pending;
+	const auto blocked = folder / "busy.zip";
+	std::ofstream {blocked} << "busy";
+	unsigned prepared {};
+	pending.Start(blocked, [&] {
+		++prepared;
+		return tray::Prepare(rows, report);
+	});
+	auto expectFailure = [&] {
+		try {
+			(void)pending.Finish();
+		} catch (const std::runtime_error&) {
+			return;
+		}
+		throw std::runtime_error("Expected publication to fail");
+	};
+	expectFailure();
+	expectFailure();
+	bool refused {};
+	try {
+		pending.Start(second, [] { return archive::Entries {}; });
+	} catch (const std::logic_error&) {
+		refused = true;
+	}
+	assert(refused);
+	assert(prepared == 1 && fs::file_size(blocked) == 4);
+	fs::remove(blocked);
+	if (!pending.Finish()) {
+		throw std::runtime_error("Retry lost the stopped capture");
+	}
+	assert(prepared == 1 && archive::Read(blocked) == saved);
+	assert(!pending.Finish() && !pending.Ready());
+	// A preparation failure needs the retained source, not an empty ZIP.
+	const auto later = folder / "later.zip";
+	pending.Start(later, [&, history = rows] {
+		if (++prepared == 2) {
+			throw std::runtime_error("Synthetic ETL read failure");
+		}
+		return tray::Prepare(history, report);
+	});
+	expectFailure();
+	assert(!fs::exists(later));
+	assert(pending.Finish() && prepared == 3 && archive::Read(later) == saved);
 	fs::remove_all(folder);
 }

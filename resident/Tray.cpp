@@ -212,7 +212,7 @@ struct Target {
 	}
 };
 
-void Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop,
+auto Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop,
 	DeclaredInput declared) {
 	std::vector<std::string> lines {};
 	for (const auto &row : history.rows) {
@@ -236,7 +236,7 @@ void Export(const fs::path &captureDir, const resident::History &history, TraceC
 	Check(summary.has_value(), "ETL decode");
 	const resident::TrayReport data {*summary, stop, rejected, history.truncated, declared};
 #ifdef MOZKEY_NATIVE_TRAY
-	mozkey::tray::Save(captureDir / "diagnostics.zip", std::move(lines), data);
+	return mozkey::tray::Prepare(std::move(lines), data);
 #else
 	std::ofstream timeline(staging / "timeline.csv", std::ios::binary);
 	std::ofstream report(staging / "report.json", std::ios::binary);
@@ -280,7 +280,11 @@ struct Recorder {
 	resident::History history {};
 	resident::ToggleFilter toggle {};
 	resident::Comparison comparison {};
+#ifdef MOZKEY_NATIVE_TRAY
+	mozkey::tray::PendingExport pending {};
+#else
 	std::future<void> pending {};
+#endif
 	Target last {};
 	ULONGLONG lastSampleMs {};
 	DWORD sessionId {};
@@ -362,22 +366,35 @@ struct Recorder {
 	}
 
 	bool ExportReady() const {
+#ifdef MOZKEY_NATIVE_TRAY
+		return pending.Ready();
+#else
 		if (!pending.valid()) {
 			return false;
 		}
 		return pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+#endif
 	}
 
 	void FinishExport() {
+#ifdef MOZKEY_NATIVE_TRAY
+		if (pending.Finish()) {
+#else
 		if (pending.valid()) {
 			pending.get();
+#endif
 			Notify(L"保存しました。%LOCALAPPDATA%\\MozkeyDiagnostics");
 		}
 	}
 
 	void Save(bool resumeRecording) {
+#ifdef MOZKEY_NATIVE_TRAY
+		const auto stop = Stop();
+		FinishExport();
+#else
 		FinishExport();
 		const auto stop = Stop();
+#endif
 		if (!history.deadlineMs) {
 			if (!captureDir.empty()) {
 				const auto staging = PrivateDirectory(captureDir);
@@ -398,6 +415,20 @@ struct Recorder {
 		captureDir.clear();
 		auto batch = std::move(history);
 		history.Reset();
+#ifdef MOZKEY_NATIVE_TRAY
+		pending.Start(completedDir / "diagnostics.zip",
+			[completedDir, batch = std::move(batch), stop, input = declared] {
+				return Export(completedDir, batch, stop, input);
+			});
+		if (resumeRecording) {
+			try {
+				Start();
+			} catch (...) {
+				FinishExport();
+				throw;
+			}
+		}
+#else
 		if (resumeRecording) {
 			try {
 				Start();
@@ -408,6 +439,7 @@ struct Recorder {
 		}
 		// Do not block the window thread on decoding or compression.
 		pending = std::async(std::launch::async, Export, completedDir, std::move(batch), stop, declared);
+#endif
 		if (!resumeRecording) {
 			FinishExport();
 		}
@@ -452,7 +484,7 @@ struct Recorder {
 			PostQuitMessage(0);
 		} else if (exitRequested) {
 			RequestSave(false);
-		} else {
+		} else if (saveState != State::Retry) {
 			saveState = State::Observing;
 		}
 	}
@@ -527,7 +559,18 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			}
 			recorderState.Sample(tickMs);
 			if (recorderState.ExportReady()) {
+#ifdef MOZKEY_NATIVE_TRAY
+				try {
+					recorderState.FinishExport();
+				} catch (const std::exception &error) {
+					recorderState.ReportSaveFailure(error);
+					// Stop the next ETW session while waiting for an explicit retry.
+					recorderState.saving = std::async(std::launch::async, [recorder] { recorder->Stop(); });
+					return 0;
+				}
+#else
 				recorderState.FinishExport();
+#endif
 			}
 			if (recorderState.history.Due(tickMs)) {
 				recorderState.RequestSave(true);
