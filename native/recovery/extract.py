@@ -73,18 +73,23 @@ def generate(source, output):
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f"Expected pinned Mozkey v1.4.0 source: {name}")
             (tip / name).write_bytes(data)
-        filters = [f"--include={TIP.as_posix()}/{name}" for name in (*PINNED, "tip_diagnostic_trace.h")]
+        files = (*PINNED, "tip_diagnostic_trace.h", "tip_diagnostic_trace.cc")
+        filters = [f"--include={TIP.as_posix()}/{name}" for name in files]
         for variant, patch in (("baseline", "Mozkey-v1.4.0-diagnostics.patch"),
-                               ("recovery", "Mozkey-545-focus.patch")):
+                               ("recovery", "Mozkey-545-focus.patch"),
+                               ("producer", "native/recovery/producer/RecoveryProbe.patch")):
             # A build may set its temp directory inside the source checkout.
             # Keep git apply rooted at the disposable tree in that case too.
             env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(Path(scratch).parent))
             subprocess.run(["git", "apply", *filters, "--", PATCHES / patch],
                            cwd=scratch, env=env, check=True)
             trace = (tip / "tip_diagnostic_trace.h").read_text(encoding="utf-8")
-            observation = section(trace, "class TipKeyObservation {", "struct TipDiagnosticField {")
+            observation = section(trace, "class TipKeyObservation {", "\n};") + "\n};\n"
             directory = output / variant
             directory.mkdir(parents=True, exist_ok=True)
+            if variant == "producer":
+                window = section(trace, "class TipRecoveryWindow {", "void TraceRecoveredToggle(")
+                (directory / "Observer.inc").write_text(window, encoding="utf-8")
             (directory / "Observation.inc").write_text(observation, encoding="utf-8")
             (directory / "Lookup.inc").write_text(probe(tip), encoding="utf-8")
 

@@ -55,6 +55,9 @@ struct PrivateContextWrapper {
 	TipPrivateContext* get() { return &context; }
 };
 #include "Observation.inc"
+#ifdef TEST_RECOVERY_WINDOW
+#include "Observer.inc"
+#endif
 
 struct TipTextService {
 	std::map<ITfContext*, std::unique_ptr<PrivateContextWrapper>> private_context_map_;
@@ -65,12 +68,14 @@ struct TipTextService {
 	int writes = 0;
 	int processed = 0;
 	TipKeyObservation key_observation_;
+#ifdef TEST_RECOVERY_WINDOW
+	TipRecoveryWindow recovery_window_;
+#endif
 
-	void EnsurePrivateContextExists(ITfContext* context) {
+	bool EnsurePrivateContextExists(ITfContext* context) {
 		++attempts;
-		if (register_context) {
-			private_context_map_.try_emplace(context, std::make_unique<PrivateContextWrapper>());
-		}
+		return register_context &&
+			private_context_map_.try_emplace(context, std::make_unique<PrivateContextWrapper>()).second;
 	}
 
 	bool CanTraceInputDiagnostic() const { return recording; }
@@ -135,6 +140,10 @@ void CheckDispatch(bool recording, bool preexisting) {
 	}
 	service.recording = recording;
 	service.key_observation_.Begin(1, GetTickCount64());
+#ifdef TEST_RECOVERY_WINDOW
+	const auto identity = reinterpret_cast<uintptr_t>(&target);
+	Check(service.recovery_window_.Begin(2, identity, GetTickCount64()));
+#endif
 	const bool managed = preexisting || kRecovery;
 	const auto dispatch = [&](auto handler, TipKeyObservation::Callback phase) {
 		BOOL eaten = -1;
@@ -153,6 +162,10 @@ void CheckDispatch(bool recording, bool preexisting) {
 	Check(service.writes == (recording ? 4 : 0));
 	const auto observed = service.key_observation_.Finish(1, GetTickCount64());
 	Check(recording ? observed && observed->tested && observed->down && observed->toggle : !observed);
+#ifdef TEST_RECOVERY_WINDOW
+	const auto complete = service.recovery_window_.Finish(2, identity, GetTickCount64());
+	Check(complete == (recording && !preexisting));
+#endif
 }
 } // namespace
 
