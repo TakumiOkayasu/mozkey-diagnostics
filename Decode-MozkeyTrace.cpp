@@ -12,6 +12,7 @@
 #include <expected>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -32,51 +33,69 @@ using mozkey::trace::WindowsEvent;
 constexpr std::size_t kMaxPayloadCharacters = 512;
 constexpr auto sizeof_c16_t = sizeof(char16_t);
 
-constexpr auto kMozkeyEvents = std::to_array<std::string_view>({
-	"tip.lifecycle.activate",
-	"tip.lifecycle.activated",
-	"tip.lifecycle.deactivate",
-	"tip.lifecycle.key_sink",
-	"tip.lifecycle.langbar",
-	"tip.lifecycle.preserved_key",
-	"tip.context.registered",
-	"tip.context.recovery",
-	"tip.focus.document",
-	"tip.focus.document_top",
-	"tip.focus.key_sink",
-	"tip.focus.langbar",
-	"tip.focus.snapshot",
-	"tip.diagnostic.build",
-	"tip.focus.thread_lost",
-	"tip.focus.thread_return",
-	"tip.langbar.icon",
-	"tip.langbar.update",
-	"tip.keyboard.down",
-	"tip.keyboard.down_result",
-	"tip.keyboard.up",
-	"tip.keyboard.up_result",
-	"tip.keyboard.test_down",
-	"tip.keyboard.test_down_result",
-	"tip.keyboard.test_up",
-	"tip.keyboard.test_up_result",
-	"tip.keyboard.preserved",
-	"tip.keyboard.preserved_result",
-	"tip.keyboard.process_result",
-	"tip.keyboard.observation",
-	"tip.button.left",
-	"tip.button.right",
-	"tip.button.popup_call",
-	"tip.button.popup_return",
-	"tip.mode.context",
-	"tip.mode.focus",
-	"tip.mode.edit_request",
-	"tip.mode.edit_session",
-	"tip.mode.edit_result",
-	"tip.mode.left_click",
-	"tip.mode.left_click_result",
-	"tip.mode.open_change",
-	"tip.mode.server_command",
+enum class PayloadKind
+{
+	kFields,
+	kFocusSnapshot,
+	kFocusLangbar,
+	kBuild,
+	kContextRegistration,
+	kContextRecovery,
+	kKeyboardObservation
+};
+
+struct MozkeyEvent
+{
+	std::string_view label;
+	PayloadKind kind = PayloadKind::kFields;
+};
+
+constexpr auto kMozkeyEvents = std::to_array<MozkeyEvent>({
+	{"tip.lifecycle.activate"},
+	{"tip.lifecycle.activated"},
+	{"tip.lifecycle.deactivate"},
+	{"tip.lifecycle.key_sink"},
+	{"tip.lifecycle.langbar"},
+	{"tip.lifecycle.preserved_key"},
+	{"tip.context.registered", PayloadKind::kContextRegistration},
+	{"tip.context.recovery", PayloadKind::kContextRecovery},
+	{"tip.focus.document"},
+	{"tip.focus.document_top"},
+	{"tip.focus.key_sink"},
+	{"tip.focus.langbar", PayloadKind::kFocusLangbar},
+	{"tip.focus.snapshot", PayloadKind::kFocusSnapshot},
+	{"tip.diagnostic.build", PayloadKind::kBuild},
+	{"tip.focus.thread_lost"},
+	{"tip.focus.thread_return"},
+	{"tip.langbar.icon"},
+	{"tip.langbar.update"},
+	{"tip.keyboard.down"},
+	{"tip.keyboard.down_result"},
+	{"tip.keyboard.up"},
+	{"tip.keyboard.up_result"},
+	{"tip.keyboard.test_down"},
+	{"tip.keyboard.test_down_result"},
+	{"tip.keyboard.test_up"},
+	{"tip.keyboard.test_up_result"},
+	{"tip.keyboard.preserved"},
+	{"tip.keyboard.preserved_result"},
+	{"tip.keyboard.process_result"},
+	{"tip.keyboard.observation", PayloadKind::kKeyboardObservation},
+	{"tip.button.left"},
+	{"tip.button.right"},
+	{"tip.button.popup_call"},
+	{"tip.button.popup_return"},
+	{"tip.mode.context"},
+	{"tip.mode.focus"},
+	{"tip.mode.edit_request"},
+	{"tip.mode.edit_session"},
+	{"tip.mode.edit_result"},
+	{"tip.mode.left_click"},
+	{"tip.mode.left_click_result"},
+	{"tip.mode.open_change"},
+	{"tip.mode.server_command"},
 });
+
 constexpr auto kMozkeyBooleanFields = std::to_array<std::string_view>({
 	"closed",
 	"context",
@@ -135,7 +154,7 @@ enum class DecodeError
 
 using DecodeResult = std::expected<Row, DecodeError>;
 
-bool IsMozkeyField(std::string_view event, std::string_view field)
+bool IsMozkeyField(PayloadKind kind, std::string_view field)
 {
 	const auto equals = field.find('=');
 
@@ -158,11 +177,11 @@ bool IsMozkeyField(std::string_view event, std::string_view field)
 		return true;
 	}
 
-	if (event == "tip.focus.snapshot" && name == "top_hr") {
+	if (kind == PayloadKind::kFocusSnapshot && name == "top_hr") {
 		return true;
 	}
 
-	if (event == "tip.focus.langbar" && (name == "compartment_hr" || name == "disabled_value")) {
+	if (kind == PayloadKind::kFocusLangbar && (name == "compartment_hr" || name == "disabled_value")) {
 		return true;
 	}
 
@@ -194,21 +213,65 @@ bool IsMozkeyField(std::string_view event, std::string_view field)
 	return (value == 0 || value == 1) && std::ranges::contains(kMozkeyBooleanFields, name);
 }
 
-bool IsKeyboardObservation(std::string_view details)
+// Fixed payloads require exactly one bit per field, in the producer's order.
+template <std::size_t Size>
+std::optional<std::array<bool, Size>> ReadFlags(std::string_view details, const std::string_view (&prefixes)[Size])
 {
-	bool callback_seen = false;
-	for (const std::string_view prefix : {"tested=", " down=", " preserved="}) {
+	std::array<bool, Size> flags {};
+	for (auto [prefix, flag] : std::views::zip(prefixes, flags)) {
 		if (!details.starts_with(prefix)) {
-			return false;
+			return std::nullopt;
 		}
 		details.remove_prefix(prefix.size());
 		if (!details.starts_with('0') && !details.starts_with('1')) {
-			return false;
+			return std::nullopt;
 		}
-		callback_seen = callback_seen || details.front() == '1';
+		flag = details.front() == '1';
 		details.remove_prefix(1);
 	}
-	return details == " toggle=0" || (callback_seen && details == " toggle=1");
+	if (!details.empty()) {
+		return std::nullopt;
+	}
+	return flags;
+}
+
+bool IsValidPayload(PayloadKind kind, std::string_view details)
+{
+	switch (kind) {
+	case PayloadKind::kBuild:
+		return ReadFlags(details, {"version=10400 recovery="}).has_value();
+	case PayloadKind::kContextRegistration: {
+		const auto flags = ReadFlags(details, {"source=", " edit=", " layout="});
+		if (!flags) {
+			return false;
+		}
+		const auto [source, edit, layout] = *flags;
+		return source || (!edit && !layout);
+	}
+	case PayloadKind::kContextRecovery: {
+		const auto flags = ReadFlags(details, {"document=", " managed="});
+		if (!flags) {
+			return false;
+		}
+		const auto [document, managed] = *flags;
+		return document || !managed;
+	}
+	case PayloadKind::kKeyboardObservation: {
+		const auto flags = ReadFlags(details, {"tested=", " down=", " preserved=", " toggle="});
+		if (!flags) {
+			return false;
+		}
+		const auto [tested, down, preserved, toggle] = *flags;
+		return !toggle || tested || down || preserved;
+	}
+	case PayloadKind::kFields:
+	case PayloadKind::kFocusSnapshot:
+	case PayloadKind::kFocusLangbar:
+		return std::ranges::all_of(std::views::split(details, ' '), [kind](auto field) {
+			return IsMozkeyField(kind, std::string_view(field));
+		});
+	}
+	return false;
 }
 
 DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
@@ -243,7 +306,7 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 
 	const std::string_view text(payload.data(), length);
 	const auto event_end = text.find(' ');
-	const auto event = std::ranges::find(kMozkeyEvents, text.substr(0, event_end));
+	const auto event = std::ranges::find(kMozkeyEvents, text.substr(0, event_end), &MozkeyEvent::label);
 
 	if (event == kMozkeyEvents.end()) {
 		return invalid_payload;
@@ -252,34 +315,12 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 	const bool has_details = event_end != std::string_view::npos;
 	const auto details = has_details ? text.substr(event_end + 1) : std::string_view {};
 
-	if (*event == "tip.diagnostic.build") {
-		if (details != "version=10400 recovery=0" && details != "version=10400 recovery=1") {
-			return invalid_payload;
-		}
-	} else if (*event == "tip.context.registered") {
-		if (details != "source=0 edit=0 layout=0" && details != "source=1 edit=0 layout=0" &&
-			details != "source=1 edit=0 layout=1" && details != "source=1 edit=1 layout=0" &&
-			details != "source=1 edit=1 layout=1") {
-			return invalid_payload;
-		}
-	} else if (*event == "tip.context.recovery") {
-		if (details != "document=0 managed=0" && details != "document=1 managed=0" && details != "document=1 managed=1") {
-			return invalid_payload;
-		}
-	} else if (*event == "tip.keyboard.observation") {
-		if (!IsKeyboardObservation(details)) {
-			return invalid_payload;
-		}
-	} else if (has_details) {
-		const bool valid = !details.empty() && std::ranges::all_of(std::views::split(details, ' '), [event](auto field) {
-			return IsMozkeyField(*event, std::string_view(field));
-		});
-		if (!valid) {
-			return invalid_payload;
-		}
+	const bool trailing_separator = has_details && details.empty();
+	if (trailing_separator || !IsValidPayload(event->kind, details)) {
+		return invalid_payload;
 	}
 
-	return Row {"mozkey", *event, std::string(details)};
+	return Row {"mozkey", event->label, std::string(details)};
 }
 
 DecodeResult ReadWindowsEvent(std::uint16_t id, std::span<const WindowsEvent> events, std::string_view source)
@@ -414,19 +455,27 @@ int SelfTest()
 	};
 
 	// Registering without sinks still creates a context. Recovery also requires an attached document.
-	const auto fallback = std::to_array(u"tip.context.registered source=0 edit=0 layout=0");
-	const auto partial = std::to_array(u"tip.context.registered source=1 edit=0 layout=1");
-	const auto detached = std::to_array(u"tip.context.recovery document=0 managed=0");
-	const auto restored = std::to_array(u"tip.context.recovery document=1 managed=1");
-	if (!matches_row(TestRecord(fallback), "mozkey", "tip.context.registered", "source=0 edit=0 layout=0") ||
-		!matches_row(TestRecord(partial), "mozkey", "tip.context.registered", "source=1 edit=0 layout=1") ||
-		!matches_row(TestRecord(detached), "mozkey", "tip.context.recovery", "document=0 managed=0") ||
-		!matches_row(TestRecord(restored), "mozkey", "tip.context.recovery", "document=1 managed=1") ||
-		!rejects_payload(TestRecord(std::to_array(u"tip.context.registered source=0 edit=1 layout=0"))) ||
-		!rejects_payload(TestRecord(std::to_array(u"tip.context.recovery document=0 managed=1"))) ||
-		!rejects_payload(TestRecord(std::to_array(u"tip.context.recovery document=1 managed=1 key=25"))) ||
-		!rejects_payload(TestRecord(std::to_array(u"tip.context.registered")))) {
-		std::cerr << "Context outcome payload test failed.\n";
+	const auto matches_outcome = [&](std::string_view event, std::string_view details) {
+		const auto text = std::format("{} {}", event, details);
+		const std::u16string message(text.begin(), text.end());
+		const Event record {
+			.provider = Provider::kMozkey,
+			.id = 0,
+			.mozkey_payload = std::as_bytes(std::span {message.c_str(), message.size() + 1}),
+		};
+		return matches_row(record, "mozkey", event, details);
+	};
+	constexpr std::string_view registered {"tip.context.registered"};
+	constexpr std::string_view recovery_event {"tip.context.recovery"};
+	if (!matches_outcome(registered, "source=0 edit=0 layout=0") ||
+		!matches_outcome(registered, "source=1 edit=0 layout=0") ||
+		!matches_outcome(registered, "source=1 edit=0 layout=1") ||
+		!matches_outcome(registered, "source=1 edit=1 layout=0") ||
+		!matches_outcome(registered, "source=1 edit=1 layout=1") ||
+		!matches_outcome(recovery_event, "document=0 managed=0") ||
+		!matches_outcome(recovery_event, "document=1 managed=0") ||
+		!matches_outcome(recovery_event, "document=1 managed=1")) {
+		std::cerr << "Context outcome lost or changed.\n";
 		return 1;
 	}
 
@@ -453,9 +502,22 @@ int SelfTest()
 		return 1;
 	}
 
-	// Only four ordered flags may cross this boundary. Even a key permitted
-	// in legacy toggle events must not be exported as part of an observation.
-	static constexpr auto invalid_observations = std::to_array<std::u16string_view>({
+	// Fixed payloads must not leak extra fields, even those allowed in legacy events.
+	static constexpr auto invalid_payloads = std::to_array<std::u16string_view>({
+		u"tip.context.registered source=0 edit=1 layout=0",
+		u"tip.context.registered source=0 edit=0 layout=1",
+		u"tip.context.registered source=0 edit=1 layout=1",
+		u"tip.context.registered source=1 layout=0 edit=1",
+		u"tip.context.registered source=1 edit=1 edit=1",
+		u"tip.context.registered source=1 edit=1",
+		u"tip.context.registered source=1 edit=2 layout=1",
+		u"tip.context.recovery document=0 managed=1",
+		u"tip.context.recovery document=1 managed=01",
+		u"tip.context.recovery document=1 managed=1 key=25",
+		u"tip.context.registered",
+		u"tip.context.recovery document=1 managed=",
+		u"tip.context.recovery document=1 managed=0 ",
+		u"tip.context.recovery",
 		u"tip.keyboard.observation",
 		u"tip.keyboard.observation tested=0 down=0 preserved=0",
 		u"tip.keyboard.observation tested=0 down=0 preserved=0 toggle=1",
@@ -467,14 +529,14 @@ int SelfTest()
 		u"tip.keyboard.observation tested=1 down=1 preserved=0 toggle=1 text=Alice",
 		u"tip.keyboard.down tested=1",
 	});
-	for (const auto payload : invalid_observations) {
+	for (const auto payload : invalid_payloads) {
 		const Event record {
 			.provider = Provider::kMozkey,
 			.id = 0,
 			.mozkey_payload = std::as_bytes(std::span {payload.data(), payload.size() + 1}),
 		};
 		if (!rejects_payload(record)) {
-			std::cerr << "Invalid keyboard observation accepted.\n";
+			std::cerr << "Invalid Mozkey payload accepted.\n";
 			return 1;
 		}
 	}
