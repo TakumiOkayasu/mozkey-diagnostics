@@ -35,6 +35,8 @@ struct TraceControlResult {
 [[nodiscard]] TraceStartResult StartTraceSession(const std::wstring& name, const std::filesystem::path& path);
 [[nodiscard]] TraceControlResult StopTraceSession(TraceSessionHandle handle);
 [[nodiscard]] TraceControlResult StopTraceSession(const std::wstring& name);
+// Recovery must never stop an unrelated session that reuses the same name.
+[[nodiscard]] TraceControlResult StopMatchingTrace(const std::wstring& name, const std::filesystem::path& trace);
 [[nodiscard]] TraceControlResult QueryTraceSession(const std::wstring& name);
 
 } // namespace mozkey::trace

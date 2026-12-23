@@ -299,6 +299,25 @@ private:
 };
 } // namespace
 
+std::expected<Snapshot, Failure> ReadSnapshot() {
+	const auto focus = ReadFocus();
+	if (!focus) {
+		return std::unexpected(focus.error());
+	}
+	GUITHREADINFO state {sizeof(GUITHREADINFO)};
+	if (!GetGUIThreadInfo(focus->thread, &state) || reinterpret_cast<std::uintptr_t>(state.hwndFocus) != focus->edit) {
+		return std::unexpected(Failure::FocusChanged);
+	}
+	const auto layout = reinterpret_cast<std::uintptr_t>(GetKeyboardLayout(focus->thread));
+	const auto confirmed = ReadFocus();
+	if (!confirmed || !confirmed->Matches(focus->Select())) {
+		return std::unexpected(Failure::FocusChanged);
+	}
+	const DWORD menuFlags = GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE;
+	return Snapshot {focus->process, focus->thread, static_cast<std::uint32_t>(layout),
+		state.hwndCaret != nullptr, (state.flags & menuFlags) != 0, state.hwndMenuOwner != nullptr};
+}
+
 std::expected<Target, Failure> SelectTarget(const Selection &selection, const Cancelled &cancelled) {
 	const auto limit = Desktop::Now() + 10s;
 	auto reason = Failure::TargetUnavailable;

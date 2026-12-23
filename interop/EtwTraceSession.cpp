@@ -147,6 +147,29 @@ TraceControlResult StopTraceSession(const std::wstring& name)
 	return ControlTraceSession(0, name.c_str(), EVENT_TRACE_CONTROL_STOP);
 }
 
+TraceControlResult StopMatchingTrace(const std::wstring& name, const std::filesystem::path& path)
+{
+	TraceProperties trace {};
+	const auto status = ControlTraceW(0, name.c_str(), &trace.properties, EVENT_TRACE_CONTROL_QUERY);
+	if (status != ERROR_SUCCESS) {
+		// ERROR_MORE_DATA is conclusive only for STOP, never for QUERY.
+		return {status == ERROR_MORE_DATA ? static_cast<ULONG>(ERROR_INVALID_DATA) : status};
+	}
+	const auto handle = trace.properties.Wnode.HistoricalContext;
+	const auto offset = trace.properties.LogFileNameOffset;
+	const auto& expected = path.native();
+	if (!handle || !path.is_absolute() || expected.size() > kMaxTracePathLength ||
+		offset < sizeof(EVENT_TRACE_PROPERTIES) || offset >= sizeof(trace) || offset % sizeof(wchar_t)) {
+		return {ERROR_INVALID_DATA};
+	}
+	const auto size = (expected.size() + 1) * sizeof(wchar_t);
+	const auto bytes = reinterpret_cast<const std::byte*>(&trace);
+	if (size > sizeof(trace) - offset || std::memcmp(bytes + offset, expected.c_str(), size) != 0) {
+		return {ERROR_INVALID_DATA};
+	}
+	return StopTraceSession(handle);
+}
+
 TraceControlResult QueryTraceSession(const std::wstring& name)
 {
 	return ControlTraceSession(0, name.c_str(), EVENT_TRACE_CONTROL_QUERY);

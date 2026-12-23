@@ -3,6 +3,7 @@
 #include "Resource.h"
 #include "../protection/Protection.hpp"
 #include "../analysis/Analysis.hpp"
+#include "../manual/Manual.hpp"
 #include "../../resident/EtwBroker.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -324,12 +325,16 @@ int wmain(int argc, wchar_t **argv) try {
 	if (!args.empty() && args[0] == L"-AnalyzeZip") {
 		return analysis::Run(args);
 	}
+	const auto root = fs::current_path() / "captures";
+	if (args.size() >= 2 && args[0] == L"-Action" && args[1] != L"Diagnose") {
+		return manual::Run(args, root);
+	}
 	const auto options = app::Parse(args);
 	if (!options) {
 		std::fputs("Unsupported arguments. Use -Action Diagnose -Symptom A or -ProtectZip FILE.\n", stderr);
 		return 2;
 	}
-	return Diagnose(*options, fs::current_path() / "captures");
+	return Diagnose(*options, root);
 } catch (const std::exception &) {
 	std::fputs("Native diagnostics failed.\n", stderr);
 	return 1;

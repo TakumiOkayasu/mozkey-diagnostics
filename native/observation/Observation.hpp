@@ -81,6 +81,18 @@ struct Observation {
 	[[nodiscard]] bool DuringReturn(const trace::Event &event) const;
 };
 
+// Metadata only. No application names, window handles or text leave the reader.
+struct Snapshot {
+	std::uint32_t process_id;
+	std::uint32_t thread_id;
+	std::uint32_t layout;
+	bool caret;
+	bool menu;
+	bool menu_owner;
+};
+
+[[nodiscard]] std::expected<Snapshot, Failure> ReadSnapshot();
+
 // Both operations run synchronously on the calling worker thread.
 [[nodiscard]] std::expected<Target, Failure> SelectTarget(const Selection &, const Cancelled &);
 [[nodiscard]] std::expected<Observation, Failure> ObserveToggle(
