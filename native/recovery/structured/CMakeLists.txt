@@ -1,0 +1,11 @@
+mozkey_test(structured_summary SummaryTest.cpp)
+if(WIN32)
+  # The actual session is opt-in because it enables system TSF providers.
+  option(MOZKEY_ETW_PROBE "Record a temporary ETL for the recovery transport test" OFF)
+  add_executable(structured_etw_probe EtwProbe.cpp ../../../interop/EtwTraceSession.cpp)
+  target_link_libraries(structured_etw_probe PRIVATE advapi32 tdh ole32)
+  if(MOZKEY_ETW_PROBE)
+    add_test(NAME structured_etw_probe COMMAND structured_etw_probe)
+    set_tests_properties(structured_etw_probe PROPERTIES RUN_SERIAL TRUE)
+  endif()
+endif()

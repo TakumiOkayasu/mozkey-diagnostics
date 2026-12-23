@@ -47,7 +47,7 @@ jobs:
       - name: Check native contracts without PowerShell
         shell: cmd
         run: |
-          cmake -S . -B "%RUNNER_TEMP%\contracts" -A x64 || exit /b 1
+          cmake -S . -B "%RUNNER_TEMP%\contracts" -A x64 -DMOZKEY_ETW_PROBE=ON || exit /b 1
           cmake --build "%RUNNER_TEMP%\contracts" --config Release --parallel || exit /b 1
           ctest --test-dir "%RUNNER_TEMP%\contracts" -C Release --output-on-failure || exit /b 1
           cmake --install "%RUNNER_TEMP%\contracts" --prefix "%RUNNER_TEMP%\preview" --component NativePreview --config Release || exit /b 1
