@@ -9,6 +9,7 @@ if(WIN32)
   add_library(mozkey_trace STATIC ../../interop/EtwTraceSession.cpp ../../interop/EtwTraceReader.cpp)
   target_link_libraries(mozkey_trace PUBLIC advapi32)
   add_executable(MozkeyDiagnosticsNative Main.cpp Native.rc ../../resident/EtwBroker.cpp)
+  target_compile_definitions(MozkeyDiagnosticsNative PRIVATE UNICODE _UNICODE)
   target_link_libraries(MozkeyDiagnosticsNative PRIVATE mozkey_completion mozkey_protection mozkey_archive
     mozkey_trace shell32 user32 ole32 uuid)
   if(MSVC)
