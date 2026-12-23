@@ -1,0 +1,12 @@
+mozkey_test(archive_confirmation ConfirmationTest.cpp)
+if(WIN32)
+  enable_language(RC)
+  add_library(mozkey_protection STATIC Protection.cpp)
+  target_include_directories(mozkey_protection PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_sources(mozkey_protection INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/Protection.rc")
+  target_link_libraries(mozkey_protection PRIVATE mozkey_archive user32)
+
+  mozkey_test(archive_password_dialog DialogTest.cpp)
+  target_link_libraries(archive_password_dialog PRIVATE mozkey_protection)
+  set_tests_properties(archive_password_dialog PROPERTIES TIMEOUT 15)
+endif()
