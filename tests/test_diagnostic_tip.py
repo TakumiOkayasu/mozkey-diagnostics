@@ -44,6 +44,7 @@ class DiagnosticTipTest(unittest.TestCase):
     self.calls = []
     self.fail_at = None
     self.enterContext(patch.object(tip, "run", self.command))
+    self.enterContext(patch("shutil.which", return_value="bazelisk"))
 
   def git(self, *args):
     return subprocess.check_output(["git", *args], cwd=self.checkout, text=True).strip()
@@ -123,6 +124,11 @@ class DiagnosticTipTest(unittest.TestCase):
     self.assertEqual(self.events.read_bytes(), b"old")
     self.assertEqual(self.input.read_bytes(), b"original\n")
     self.assertFalse(self.calls)
+
+  def test_resolves_windows_command_before_launch(self):
+    with patch("shutil.which", return_value=r"C:\tools\bazelisk.cmd"):
+      tip.verify(self.checkout, "baseline")
+    self.assertEqual(self.calls[-1][0][0], r"C:\tools\bazelisk.cmd")
 
   def test_dependency_failure_stops_before_bazel(self):
     self.fail_at = 1

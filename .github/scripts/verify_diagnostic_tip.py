@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import shutil
 from pathlib import Path
 from subprocess import CalledProcessError, PIPE, run
 import sys
@@ -41,8 +42,11 @@ def verify(checkout, variant, events=None):
   run([sys.executable, "build_tools/update_deps.py", "--noqt", "--noninja", "--nowix",
        "--nondk"], cwd=source, env=env, check=True)
   # Build both targets. Redirect InitMozc logs away from the installed IME's profile.
+  launcher = shutil.which("bazelisk")
+  if not launcher:
+    raise FileNotFoundError("Bazelisk is not on PATH")
   bazel = [
-    "bazelisk", "test", "//win32/tip:mozc_tip64", "//win32/tip:tip_input_mode_manager_test",
+    launcher, "test", "//win32/tip:mozc_tip64", "//win32/tip:tip_input_mode_manager_test",
     "--config=oss_windows", "--config=release_build", "--platforms=//:windows-x86_64",
     "--build", "--nobuild_tests_only", "--test_output=errors",
     "--cxxopt=-Werror=nullability-completeness", "--host_cxxopt=-Werror=nullability-completeness",
