@@ -340,10 +340,10 @@ int Diagnose(app::Options options, const fs::path &root) {
 		buttons::Diagnosis report;
 		report.Add(operation, *window.result, answer == IDYES ? buttons::Answer::Yes : buttons::Answer::No);
 		const bool complete = copied && recording.Decode(report);
-		return report.Render(complete);
+		return report.Render(complete, options.hardware);
 	};
 	const bool published = options.button ? app::Publish(recording, retry, save, buttonReport) :
-		app::Complete(*window.result, ask, recording, retry, save);
+		app::Complete(*window.result, ask, recording, retry, save, options.hardware);
 	if (!published) {
 		return cancelled ? 2 : 1;
 	}

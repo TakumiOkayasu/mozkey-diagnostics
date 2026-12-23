@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../diagnosis/Hardware.hpp"
+
 #include "Operation.hpp"
 #include "../archive/Archive.hpp"
 
@@ -11,7 +13,7 @@ class Diagnosis {
 public:
 	void Add(Operation operation, const observation::Observation& observed, Answer answer);
 	void Visit(const trace::Event& event);
-	[[nodiscard]] archive::Entries Render(bool complete) const;
+	[[nodiscard]] archive::Entries Render(bool complete, diagnosis::Hardware hardware = {}) const;
 
 private:
 	struct Trial {

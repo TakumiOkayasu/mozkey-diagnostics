@@ -23,8 +23,11 @@ void CheckProbeReport() {
 	diagnosis::Interval interval {observed};
 	auto tip = [&](bool complete) {
 		const auto result = interval.Finish(diagnosis::Answer::Stuck, complete);
-		const auto report = app::Render(observed, result, complete);
+		using Hardware = diagnosis::Hardware;
+		const auto report = app::Render(observed, result, complete, {Hardware::Keyboard::External, Hardware::Layout::US});
 		const auto capture = nlohmann::json::parse(report.front().data);
+		assert(capture.at("keyboard") == "External" && capture.at("layout") == "US");
+		assert(capture.at("trials").at(0).at("method") == "Unknown");
 		return capture.at("trials").at(0).at("tip").get<std::string>();
 	};
 	assert(tip(true) == "Unmatched");

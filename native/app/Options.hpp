@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../diagnosis/Hardware.hpp"
+
 #include "../buttons/Operation.hpp"
 #include <set>
 #include <span>
@@ -7,6 +9,7 @@
 
 namespace mozkey::app {
 struct Options {
+	diagnosis::Hardware hardware;
 	bool interactive {};
 	bool encrypt {};
 	std::optional<buttons::Operation> button;
@@ -40,6 +43,24 @@ inline std::optional<Options> Parse(std::span<const std::wstring_view> args) {
 			result.observation.tip = observation::TipRequest::Required;
 		} else if (++i == args.size() || args[i].empty() || args[i].starts_with(L"-")) {
 			return {};
+		} else if (flag == L"-Keyboard") {
+			using enum diagnosis::Hardware::Keyboard;
+			if (args[i] == L"External") {
+				result.hardware.keyboard = External;
+			} else if (args[i] == L"Internal") {
+				result.hardware.keyboard = Internal;
+			} else if (args[i] != L"Unknown") {
+				return {};
+			}
+		} else if (flag == L"-HardwareLayout") {
+			using enum diagnosis::Hardware::Layout;
+			if (args[i] == L"US") {
+				result.hardware.layout = US;
+			} else if (args[i] == L"JIS") {
+				result.hardware.layout = JIS;
+			} else if (args[i] != L"Unknown") {
+				return {};
+			}
 		} else if (flag == L"-TargetProcess") {
 			result.selection.process_name = args[i];
 		} else if (flag == L"-Symptom" && args[i] == L"X") {

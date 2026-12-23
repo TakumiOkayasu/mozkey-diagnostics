@@ -71,7 +71,8 @@ void Append(json &trial, Fact fact) {
 }
 } // namespace
 
-archive::Entries Render(const Observation &observed, const diagnosis::Explanation &result, bool complete) {
+archive::Entries Render(const Observation &observed, const diagnosis::Explanation &result, bool complete,
+	diagnosis::Hardware hardware) {
 	// Retain schema 1. No raw CSV, app names, window identities or trace IDs.
 	json trial {
 		{"id", 1}, {"pairId", nullptr}, {"symptom", "Toggle"}, {"operation", "Toggle"},
@@ -82,7 +83,7 @@ archive::Entries Render(const Observation &observed, const diagnosis::Explanatio
 	};
 	result.ReportTo([&](Fact fact) { Append(trial, fact); });
 	const json report {
-		{"schema", 1}, {"keyboard", "Unknown"}, {"layout", "Unknown"}, {"target", "External"},
+		{"schema", 1}, {"keyboard", Label(hardware.keyboard)}, {"layout", Label(hardware.layout)}, {"target", "External"},
 		{"traceComplete", complete}, {"trials", json::array({trial})}
 	};
 	return {{"capture.json", report.dump(2)}};

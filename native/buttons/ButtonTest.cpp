@@ -53,7 +53,8 @@ void RoundTrip(const Diagnosis& diagnosis)
 	namespace fs = std::filesystem;
 	const auto path = fs::temp_directory_path() /
 		("button-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".zip");
-	archive::Save(path, diagnosis.Render(true));
+	using Hardware = mozkey::diagnosis::Hardware;
+	archive::Save(path, diagnosis.Render(true, {Hardware::Keyboard::Internal, Hardware::Layout::JIS}));
 	const auto file = path.wstring();
 	const std::array<std::wstring_view, 2> args {L"-AnalyzeZip", file};
 	std::ostringstream summary;
@@ -62,7 +63,9 @@ void RoundTrip(const Diagnosis& diagnosis)
 	std::cout.rdbuf(output);
 	fs::remove(path);
 	Check(status == 0, "Cannot read the button report");
-	const auto trials = Json::parse(summary.str()).at("trials");
+	const auto result = Json::parse(summary.str());
+	Check(result.at("keyboard") == "Internal" && result.at("layout") == "JIS", "Lost hardware declarations");
+	const auto trials = result.at("trials");
 	Check(trials[1].at("facts") == Read(diagnosis)[1].at("facts") &&
 		trials[3].at("facts") == Read(diagnosis)[3].at("facts"), "Lost notifications on reread");
 }

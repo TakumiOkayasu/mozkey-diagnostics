@@ -77,7 +77,7 @@ void Diagnosis::Visit(const trace::Event& event)
 	}
 }
 
-archive::Entries Diagnosis::Render(bool complete) const
+archive::Entries Diagnosis::Render(bool complete, diagnosis::Hardware hardware) const
 {
 	using nlohmann::json;
 	if (trials_.empty()) {
@@ -123,7 +123,7 @@ archive::Entries Diagnosis::Render(bool complete) const
 		});
 	}
 	const json capture {
-		{"schema", 1}, {"keyboard", "Unknown"}, {"layout", "Unknown"}, {"target", "External"},
+		{"schema", 1}, {"keyboard", Label(hardware.keyboard)}, {"layout", Label(hardware.layout)}, {"target", "External"},
 		{"traceComplete", complete}, {"trials", std::move(results)}
 	};
 	return {{"capture.json", capture.dump(2)}};
