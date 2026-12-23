@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../observation/Observation.hpp"
+#include "../buttons/Operation.hpp"
 #include <set>
 #include <span>
 #include <string_view>
@@ -9,6 +9,7 @@ namespace mozkey::app {
 struct Options {
 	bool interactive {};
 	bool encrypt {};
+	std::optional<buttons::Operation> button;
 	observation::Options observation;
 	observation::Selection selection;
 };
@@ -39,6 +40,8 @@ inline std::optional<Options> Parse(std::span<const std::wstring_view> args) {
 			return {};
 		} else if (flag == L"-TargetProcess") {
 			result.selection.process_name = args[i];
+		} else if (flag == L"-Symptom" && args[i] == L"X") {
+			result.button = buttons::Operation::ObserveX;
 		} else if (!(flag == L"-Action" && args[i] == L"Diagnose") &&
 			!(flag == L"-Symptom" && args[i] == L"A")) {
 			return {};

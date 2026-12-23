@@ -1,4 +1,5 @@
 #include "RunTrial.hpp"
+#include "../buttons/Operation.hpp"
 #include "../../resident/Toggle.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -200,6 +201,28 @@ public:
 		return QueryTip(target, begin ? 1 : 2, token_);
 	}
 
+	static Reply Snapshot(const Focus &target) {
+		// Phase and token zero request a snapshot without starting key observation.
+		return QueryTip(target, 0, 0);
+	}
+
+	static bool AtTaskbar() {
+		const auto foreground = GetForegroundWindow();
+		const auto owner = GetAncestor(foreground, GA_ROOTOWNER);
+		const auto shell = GetShellWindow();
+		DWORD process {};
+		DWORD shellProcess {};
+		wchar_t name[64] {};
+		if (!foreground || !owner || !shell || !GetWindowThreadProcessId(owner, &process) ||
+			!GetWindowThreadProcessId(shell, &shellProcess) || process != shellProcess ||
+			!GetClassNameW(owner, name, static_cast<int>(std::size(name)))) {
+			return false;
+		}
+		const std::wstring_view type {name};
+		return (type == L"Shell_TrayWnd" || type == L"Shell_SecondaryTrayWnd") &&
+			GetForegroundWindow() == foreground;
+	}
+
 	std::expected<void, Failure> Listen() {
 		if (!KeyboardAvailable(nullptr)) {
 			return std::unexpected(Failure::RegistrationConflict);
@@ -337,7 +360,7 @@ std::expected<Target, Failure> SelectTarget(const Selection &selection, const Ca
 	return std::unexpected(Failure::Cancelled);
 }
 
-std::expected<Observation, Failure> ObserveToggle(
+static std::expected<Observation, Failure> ObserveInteraction(detail::Interaction mode,
 	const Target &target, const Options &options, const Prompts &prompts, const Cancelled &cancelled) {
 	static std::mutex registration;
 	std::unique_lock lock {registration, std::try_to_lock};
@@ -352,6 +375,27 @@ std::expected<Observation, Failure> ObserveToggle(
 	if (!desktop.Start()) {
 		return std::unexpected(Failure::ObservationInterrupted);
 	}
-	return detail::RunTrial(desktop, target, options, prompts, cancelled);
+	using enum detail::Interaction;
+	switch (mode) {
+	case Toggle: return detail::RunTrial<Toggle>(desktop, target, options, prompts, cancelled);
+	case Visual: return detail::RunTrial<Visual>(desktop, target, options, prompts, cancelled);
+	case Taskbar: return detail::RunTrial<Taskbar>(desktop, target, options, prompts, cancelled);
+	}
+	return std::unexpected(Failure::ObservationInterrupted);
+}
+
+std::expected<Observation, Failure> ObserveToggle(
+	const Target &target, const Options &options, const Prompts &prompts, const Cancelled &cancelled) {
+	return ObserveInteraction(detail::Interaction::Toggle, target, options, prompts, cancelled);
 }
 } // namespace mozkey::observation
+
+namespace mozkey::buttons {
+std::expected<observation::Observation, observation::Failure> Observe(
+	Operation operation, const observation::Target& target, const observation::Options& options,
+	const observation::Prompts& prompts, const observation::Cancelled& cancelled) {
+	using observation::detail::Interaction;
+	const auto mode = operation == Operation::ObserveX ? Interaction::Visual : Interaction::Taskbar;
+	return observation::ObserveInteraction(mode, target, options, prompts, cancelled);
+}
+} // namespace mozkey::buttons

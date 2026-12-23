@@ -10,3 +10,8 @@
 #define IDC_X 7308
 #define IDC_OTHER 7309
 #define IDC_UNSURE 7310
+#define IDC_TOGGLE 7330
+#define IDC_VISUAL 7331
+#define IDC_LEFT 7332
+#define IDC_HOVER 7333
+#define IDC_RIGHT 7334

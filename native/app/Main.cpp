@@ -1,4 +1,5 @@
 #include "Completion.hpp"
+#include "../buttons/Buttons.hpp"
 #include "Options.hpp"
 #include "Resource.h"
 #include "../protection/Protection.hpp"
@@ -38,6 +39,9 @@ std::wstring UniqueName() {
 INT_PTR CALLBACK Choose(HWND dialog, UINT message, WPARAM command, LPARAM param) {
 	if (message == WM_INITDIALOG) {
 		SetWindowLongPtrW(dialog, DWLP_USER, param);
+		if (param) {
+			CheckRadioButton(dialog, IDC_TOGGLE, IDC_RIGHT, IDC_TOGGLE);
+		}
 		if (param && reinterpret_cast<app::Options *>(param)->observation.locked) {
 			CheckDlgButton(dialog, IDC_LOCK, BST_CHECKED);
 		}
@@ -49,6 +53,13 @@ INT_PTR CALLBACK Choose(HWND dialog, UINT message, WPARAM command, LPARAM param)
 			const auto options = reinterpret_cast<app::Options *>(GetWindowLongPtrW(dialog, DWLP_USER));
 			if (!options) {
 				return FALSE;
+			}
+			using enum buttons::Operation;
+			for (const auto &[control, operation] : {std::pair {IDC_VISUAL, ObserveX},
+				std::pair {IDC_LEFT, ClickLeft}, std::pair {IDC_RIGHT, ClickRight}, std::pair {IDC_HOVER, Hover}}) {
+				if (IsDlgButtonChecked(dialog, control) == BST_CHECKED) {
+					options->button = operation;
+				}
 			}
 			options->encrypt = IsDlgButtonChecked(dialog, IDC_ENCRYPT) == BST_CHECKED;
 			options->observation.locked = IsDlgButtonChecked(dialog, IDC_LOCK) == BST_CHECKED;
@@ -72,6 +83,22 @@ std::optional<diagnosis::Answer> Ask() {
 	case -1: throw std::runtime_error("Cannot open answer dialog");
 	default: return {};
 	}
+}
+
+struct Instructions {
+	const wchar_t *action;
+	const wchar_t *question;
+};
+
+Instructions ButtonInstructions(buttons::Operation operation) {
+	using enum buttons::Operation;
+	switch (operation) {
+	case ObserveX: return {L"入力せずに10 秒間、IME の表示を確認してください。", L"× が表示されましたか？"};
+	case ClickLeft: return {L"IME を左クリックし、10 秒以内に元の欄に戻ってください。", L"入力モードが切り替わりましたか？"};
+	case ClickRight: return {L"IME を右クリックし、メニューを閉じて10 秒以内に元の欄に戻ってください。", L"メニューが開きましたか？"};
+	case Hover: return {L"IME にポインターを重ね、10 秒以内に元の欄に戻ってください。", L"説明が表示されましたか？"};
+	}
+	std::unreachable();
 }
 
 class Recording {
@@ -110,7 +137,7 @@ public:
 		return copied_;
 	}
 
-	bool Decode(diagnosis::Interval &interval) {
+	bool Decode(auto &interval) {
 		const auto end = trace::ReadTrace(trace_, [] {}, [&](const auto &event) { interval.Visit(event); });
 		std::error_code error;
 		fs::remove(trace_, error);
@@ -153,7 +180,9 @@ struct Window {
 						[dialog] { PostMessageW(dialog, kProgress, 2, 0); },
 						[dialog] { PostMessageW(dialog, kProgress, 3, 0); }
 					};
-					result = ObserveToggle(*target, options.observation, prompts, stop);
+					result = options.button ?
+						buttons::Observe(*options.button, *target, options.observation, prompts, stop) :
+						ObserveToggle(*target, options.observation, prompts, stop);
 				} else {
 					result = std::unexpected(target.error());
 				}
@@ -171,7 +200,9 @@ INT_PTR CALLBACK Progress(HWND dialog, UINT message, WPARAM command, LPARAM para
 	if (message == WM_INITDIALOG) {
 		SetWindowLongPtrW(dialog, DWLP_USER, param);
 		SetWindowPos(dialog, HWND_TOPMOST, 12, 12, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-		SetDlgItemTextW(dialog, IDC_HINT, L"10 秒以内にメモ帳の空欄に移動し、IME を A にしてください。");
+		SetDlgItemTextW(dialog, IDC_HINT, reinterpret_cast<Window *>(param)->options.button ?
+			L"10 秒以内にメモ帳の空欄に移動してください。" :
+			L"10 秒以内にメモ帳の空欄に移動し、IME を A にしてください。");
 		try {
 			if (!SetTimer(dialog, 1, 250, nullptr)) {
 				EndDialog(dialog, -1);
@@ -198,7 +229,9 @@ INT_PTR CALLBACK Progress(HWND dialog, UINT message, WPARAM command, LPARAM para
 			L"10 秒以内に切り替えを1回だけ試し、次の画面まで入力欄を移動しないでください。"
 		};
 		if (command < std::size(instructions)) {
-			SetDlgItemTextW(dialog, IDC_HINT, instructions[command]);
+			const auto button = state->options.button;
+			SetDlgItemTextW(dialog, IDC_HINT, command == 3 && button ?
+				ButtonInstructions(*button).action : instructions[command]);
 		}
 		return TRUE;
 	}
@@ -295,7 +328,22 @@ int Diagnose(app::Options options, const fs::path &root) {
 		cancelled = !answer;
 		return answer;
 	};
-	if (!app::Complete(*window.result, ask, recording, retry, save)) {
+	auto buttonReport = [&](bool copied) -> std::optional<archive::Entries> {
+		const auto operation = *options.button;
+		const auto answer = MessageBoxW(nullptr, ButtonInstructions(operation).question, kName,
+			MB_YESNOCANCEL | MB_ICONQUESTION);
+		if (!answer || answer == IDCANCEL) {
+			cancelled = true;
+			return {};
+		}
+		buttons::Diagnosis report;
+		report.Add(operation, *window.result, answer == IDYES ? buttons::Answer::Yes : buttons::Answer::No);
+		const bool complete = copied && recording.Decode(report);
+		return report.Render(complete);
+	};
+	const bool published = options.button ? app::Publish(recording, retry, save, buttonReport) :
+		app::Complete(*window.result, ask, recording, retry, save);
+	if (!published) {
 		return cancelled ? 2 : 1;
 	}
 	std::wprintf(L"%ls\n", saved.c_str());
@@ -335,7 +383,7 @@ int wmain(int argc, wchar_t **argv) try {
 	}
 	const auto options = app::Parse(args);
 	if (!options) {
-		std::fputs("Unsupported arguments. Use -Action Diagnose -Symptom A or -ProtectZip FILE.\n", stderr);
+		std::fputs("Unsupported arguments. Use -Action Diagnose -Symptom A|X or -ProtectZip FILE.\n", stderr);
 		return 2;
 	}
 	return Diagnose(*options, root);

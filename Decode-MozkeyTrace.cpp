@@ -274,6 +274,34 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 } // namespace
 
 #include "native/diagnosis/Interval.hpp"
+#include "native/buttons/Notification.hpp"
+
+namespace mozkey::buttons {
+
+Notification Decode(std::span<const std::byte> payload)
+{
+	const auto row = ReadMozkeyPayload(payload);
+	if (!row) {
+		return Notification::Invalid;
+	}
+	if (row->event == "tip.button.left" || row->event == "tip.button.right") {
+		if (row->details != "full_context_menu_enabled=0" && row->details != "full_context_menu_enabled=1") {
+			return Notification::Invalid;
+		}
+		return row->event == "tip.button.left" ? Notification::Left : Notification::Right;
+	}
+	if (row->event == "tip.button.popup_call") {
+		return row->details == "owner=1 menu=1" ? Notification::PopupRequest : Notification::Other;
+	}
+	if (row->event == "tip.mode.open_change") {
+		constexpr std::string_view changes[] {
+			"scheduled=0 open=0", "scheduled=1 open=0", "scheduled=0 open=1", "scheduled=1 open=1"};
+		return std::ranges::contains(changes, row->details) ? Notification::OpenChange : Notification::Invalid;
+	}
+	return Notification::Other;
+}
+
+} // namespace mozkey::buttons
 
 namespace mozkey::diagnosis {
 

@@ -54,7 +54,9 @@ std::expected<void, Failure> AwaitReturn(Desktop &desktop, const Target &target,
 	return std::unexpected(Failure::Cancelled);
 }
 
-template<class Desktop>
+enum class Interaction { Toggle, Visual, Taskbar };
+
+template<Interaction mode = Interaction::Toggle, class Desktop>
 std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &target, const Options &options,
 	const Prompts &prompt, const Cancelled &cancelled) {
 	using namespace std::chrono_literals;
@@ -87,7 +89,11 @@ std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &tar
 		}
 		query.start = desktop.Utc();
 		if (options.tip != TipRequest::Disabled) {
-			query.reply = desktop.Request(*focus, begin);
+			if constexpr (mode == Interaction::Toggle) {
+				query.reply = desktop.Request(*focus, begin);
+			} else {
+				query.reply = desktop.Snapshot(*focus);
+			}
 		}
 		query.finish = desktop.Utc();
 		if (query.finish < query.start) {
@@ -105,30 +111,54 @@ std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &tar
 	if (options.tip == TipRequest::Required && !result.before.Acknowledged()) {
 		return std::unexpected(Failure::TipNoReply);
 	}
-	if (auto acquired = desktop.Listen(); !acquired) {
-		return std::unexpected(acquired.error());
-	}
-	struct Listener {
-		Desktop &desktop;
-		~Listener() { desktop.StopListening(); }
-	} listener {desktop};
+	if constexpr (mode == Interaction::Toggle) {
+		if (auto acquired = desktop.Listen(); !acquired) {
+			return std::unexpected(acquired.error());
+		}
+		struct Listener {
+			Desktop &desktop;
+			~Listener() { desktop.StopListening(); }
+		} listener {desktop};
 
-	if (auto ready = verify(); !ready) {
-		return std::unexpected(ready.error());
+		if (auto ready = verify(); !ready) {
+			return std::unexpected(ready.error());
+		}
+		prompt.operate();
+		desktop.Arm();
+		const auto deadline = desktop.Now() + 10s;
+		do {
+			if (auto checked = verify(); !checked) {
+				return std::unexpected(checked.error());
+			}
+			desktop.Pause();
+			if (desktop.keyboard.Done()) {
+				desktop.StopListening();
+			}
+		} while (desktop.Now() < deadline);
+		desktop.StopListening();
+		result.keys = desktop.keyboard.Evidence();
+	} else {
+		prompt.operate();
+		const auto deadline = desktop.Now() + 10s;
+		do {
+			if (cancelled()) {
+				return std::unexpected(Failure::Cancelled);
+			}
+			if (desktop.session.Interrupted()) {
+				return std::unexpected(Failure::ObservationInterrupted);
+			}
+			if constexpr (mode == Interaction::Taskbar) {
+				if (desktop.AtTaskbar()) {
+					desktop.Pause();
+					continue;
+				}
+			}
+			if (const auto current = ConfirmTarget(desktop, target); !current) {
+				return std::unexpected(current.error());
+			}
+			desktop.Pause();
+		} while (desktop.Now() < deadline);
 	}
-	prompt.operate();
-	desktop.Arm();
-	const auto deadline = desktop.Now() + 10s;
-	do {
-		if (auto checked = verify(); !checked) {
-			return std::unexpected(checked.error());
-		}
-		desktop.Pause();
-		if (desktop.keyboard.Done()) {
-			desktop.StopListening();
-		}
-	} while (desktop.Now() < deadline);
-	desktop.StopListening();
 
 	if (auto end = inquire(result.after, false); !end) {
 		return std::unexpected(end.error());
@@ -136,7 +166,6 @@ std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &tar
 	if (result.after.start <= result.before.finish) {
 		return std::unexpected(Failure::ObservationInterrupted);
 	}
-	result.keys = desktop.keyboard.Evidence();
 	return result;
 }
 

@@ -17,4 +17,6 @@ int main() {
 	assert(!parse({L"-Action", L"Diagnose", L"-Symptom", L"A", L"-TargetProcess"}));
 	assert(!parse({L"-ProtectZip", L"a.zip", L"-NoLock"}));
 	assert(!parse({L"-Action", L"Record"}));
+	const auto ime = parse({L"-Action", L"Diagnose", L"-Symptom", L"X"});
+	assert(ime && ime->button == mozkey::buttons::Operation::ObserveX);
 }

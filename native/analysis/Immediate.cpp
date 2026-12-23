@@ -80,19 +80,29 @@ Trial Metadata(const Json& input)
 
 void ReadFacts(Trial& trial, const Json& input)
 {
-	const auto& keys = input.at("keys");
+	const auto keys = input.value("keys", Json(nullptr));
 	const auto& restore = input.at("return");
 	const auto& facts = input.at("facts");
-	Require(Listed(keys, {"AltToggle", "SingleToggle", "NotObserved", "AltOnly", "Incomplete", "Ambiguous"}));
+	if (trial.operation == Operation::Toggle) {
+		Require(Listed(keys, {"AltToggle", "SingleToggle", "NotObserved", "AltOnly", "Incomplete", "Ambiguous"}));
+		trial.summary["keys"] = keys;
+	} else {
+		Require(keys.is_null());
+	}
 	Require(Listed(restore, {"Manual", "Automatic", "NoLock"}) && trial.locked == (restore != "NoLock"));
 	Require(facts.is_array() && facts.size() <= 12 && input.at("win32Available") == false);
 	for (const auto& fact : facts) {
-		Require(Listed(fact, {"BothAnswered", "UnmatchedInquiry", "MissingSummary", "IncompleteTrace",
-			"UnknownBuild", "ConflictingSummaries", "AmbiguousOperation", "NoCallbackObserved",
-			"OtherCallbacksObserved", "ToggleWithinInterval", "RecoveredDuringTest", "ReusedOnPress"}));
+		const bool common = Listed(fact, {"BothAnswered", "IncompleteTrace", "AmbiguousOperation"});
+		const bool toggle = trial.operation == Operation::Toggle && Listed(fact, {"UnmatchedInquiry", "PairedContext",
+			"MissingSummary", "UnknownBuild", "ConflictingSummaries", "NoCallbackObserved",
+			"OtherCallbacksObserved", "ToggleWithinInterval", "RecoveredDuringTest", "ReusedOnPress"});
+		const bool left = trial.operation == Operation::ClickLeft &&
+			Listed(fact, {"LeftClickNotified", "OpenChangeNotified"});
+		const bool right = trial.operation == Operation::ClickRight &&
+			Listed(fact, {"RightClickNotified", "PopupRequested"});
+		Require(common || toggle || left || right);
 	}
 	trial.manual = restore == "Manual";
-	trial.summary["keys"] = keys;
 	trial.summary["return"] = restore;
 	trial.summary["facts"] = facts;
 }

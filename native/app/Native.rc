@@ -1,17 +1,22 @@
 #include <windows.h>
 #include "Resource.h"
 #pragma code_page(65001)
-IDD_START DIALOGEX 0, 0, 260, 126
+IDD_START DIALOGEX 0, 0, 260, 185
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Mozkey 診断 (検証版)"
 FONT 9, "Yu Gothic UI"
 BEGIN
-  LTEXT "「A」のまま切り替わらない場合", 7320, 10, 9, 240, 13
-  LTEXT "メモ帳で空の欄を用意してください。記録中は機密情報を入力しないでください。ETW の開始時に管理者の承認を求めます。", 7321, 10, 26, 240, 33
-  CONTROL "ロック解除後に試す", IDC_LOCK, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 61, 218, 13
-  CONTROL "保存する ZIP を暗号化する", IDC_ENCRYPT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 78, 218, 13
-  DEFPUSHBUTTON "今すぐ試す", IDOK, 94, 100, 74, 17
-  PUSHBUTTON "キャンセル", IDCANCEL, 174, 100, 76, 17
+  LTEXT "試す操作を1つ選んでください", 7320, 10, 9, 240, 13
+  CONTROL "A からの切り替え", IDC_TOGGLE, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 10, 26, 116, 13
+  CONTROL "× の表示", IDC_VISUAL, "Button", BS_AUTORADIOBUTTON, 132, 26, 116, 13
+  CONTROL "IME を左クリック", IDC_LEFT, "Button", BS_AUTORADIOBUTTON, 10, 43, 116, 13
+  CONTROL "IME を右クリック", IDC_RIGHT, "Button", BS_AUTORADIOBUTTON, 132, 43, 116, 13
+  CONTROL "IME にポインターを重ねる", IDC_HOVER, "Button", BS_AUTORADIOBUTTON, 10, 60, 235, 13
+  LTEXT "メモ帳で空の欄を用意してください。記録中は機密情報を入力しないでください。ETW の開始時に管理者の承認を求めます。", 7321, 10, 82, 240, 33
+  CONTROL "ロック解除後に試す", IDC_LOCK, "Button", BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP, 10, 117, 218, 13
+  CONTROL "保存する ZIP を暗号化する", IDC_ENCRYPT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 134, 218, 13
+  DEFPUSHBUTTON "今すぐ試す", IDOK, 94, 156, 74, 17
+  PUSHBUTTON "キャンセル", IDCANCEL, 174, 156, 76, 17
 END
 
 IDD_OBSERVE DIALOGEX 0, 0, 294, 65

@@ -119,7 +119,7 @@ void Native(const fs::path& folder)
 	Json trial {
 		{"id", 1}, {"pairId", nullptr}, {"operation", "Toggle"}, {"status", "Recorded"}, {"locked", true},
 		{"answer", "A"}, {"method", "Unknown"}, {"tip", "Paired"}, {"win32Available", false},
-		{"keys", "SingleToggle"}, {"return", "Manual"}, {"facts", Json::array({"ToggleWithinInterval"})}
+		{"keys", "SingleToggle"}, {"return", "Manual"}, {"facts", Json::array({"BothAnswered", "PairedContext", "ToggleWithinInterval"})}
 	};
 	auto save = [&](const char* name) {
 		const Json capture {

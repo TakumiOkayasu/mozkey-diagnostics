@@ -10,7 +10,7 @@ if(WIN32)
   target_link_libraries(mozkey_trace PUBLIC advapi32)
   add_executable(MozkeyDiagnosticsNative Main.cpp Native.rc ../../resident/EtwBroker.cpp)
   target_compile_definitions(MozkeyDiagnosticsNative PRIVATE UNICODE _UNICODE)
-  target_link_libraries(MozkeyDiagnosticsNative PRIVATE mozkey_completion mozkey_protection mozkey_archive mozkey_analysis mozkey_manual mozkey_tray
+  target_link_libraries(MozkeyDiagnosticsNative PRIVATE mozkey_completion mozkey_protection mozkey_archive mozkey_analysis mozkey_manual mozkey_tray mozkey_buttons
     mozkey_trace shell32 user32 ole32 uuid)
   if(MSVC)
     target_link_options(MozkeyDiagnosticsNative PRIVATE /DEPENDENTLOADFLAG:0x800)

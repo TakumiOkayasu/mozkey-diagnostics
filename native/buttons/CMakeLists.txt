@@ -1,0 +1,8 @@
+add_library(mozkey_buttons STATIC Buttons.cpp)
+target_include_directories(mozkey_buttons PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(mozkey_buttons PUBLIC mozkey_interval PRIVATE nlohmann_json::nlohmann_json)
+
+mozkey_test(button_evidence ButtonTest.cpp)
+target_link_libraries(button_evidence PRIVATE mozkey_buttons mozkey_archive mozkey_analysis nlohmann_json::nlohmann_json)
+mozkey_test(button_observation ObserveTest.cpp)
+target_link_libraries(button_observation PRIVATE mozkey_observation)
