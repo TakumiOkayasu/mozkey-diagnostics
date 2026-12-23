@@ -133,7 +133,7 @@ struct State {
 	bool complete;
 	bool archived;
 	[[nodiscard]] bool Pending() const {
-		return manifest.bundle && !archived;
+		return manifest.Pending(archived);
 	}
 };
 
@@ -254,6 +254,9 @@ void AddTraceMetadata(const fs::path &folder, archive::Entries &entries) {
 	capture = metadata.Report(capture, start, stop, read);
 }
 
+constexpr auto archiveConflict =
+	L"既存の diagnostics.zip の保存完了を確認できません。別の場所に移動してから -Action Stop を再実行してください。\n";
+
 void Complete(const State &state) {
 	const auto &folder = state.folder;
 	if (state.complete && !state.Pending()) {
@@ -268,6 +271,10 @@ void Complete(const State &state) {
 	if (!state.Pending()) {
 		std::wcout << folder.native() << L'\n';
 		return;
+	}
+	if (state.archived) {
+		std::wcerr << archiveConflict;
+		throw std::runtime_error("Unconfirmed archive");
 	}
 	archive::Entries entries {{"capture.json", state.manifest.shareable}, {"complete.txt", CompletionTime(Read(folder / "complete.txt"))}};
 	for (const auto &file : fs::directory_iterator {folder}) {
@@ -312,6 +319,8 @@ void Inspect(const fs::path &root, Action action) {
 		std::wcout << state->folder.native() << L'\n';
 		if (!state->complete) {
 			std::wcout << L"記録の終了を確認できません。中断した場合は -Action Stop を実行してください。\n";
+		} else if (state->Pending() && state->archived) {
+			std::wcout << archiveConflict;
 		} else if (state->Pending()) {
 			std::wcout << L"記録は終了し、ZIP は未保存です。-Action Stop で保存を再試行できます。\n";
 		} else {

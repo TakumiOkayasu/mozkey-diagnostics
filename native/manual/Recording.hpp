@@ -26,6 +26,11 @@ struct Manifest {
 	bool manual {};
 	std::string shareable;
 	bool require_etw {};
+
+	[[nodiscard]] bool Pending(bool archived) const {
+		// A native manifest remains pending until Latest observes the done: marker.
+		return bundle && (manual || !archived);
+	}
 };
 
 [[nodiscard]] Manifest ReadManifest(const Recording &, const std::string &text);

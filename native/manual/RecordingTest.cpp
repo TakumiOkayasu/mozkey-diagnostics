@@ -49,6 +49,12 @@ int main() {
 	Request request {.action = Action::Watch, .encrypt = true};
 	const auto manifest = Begin(recording, request, {});
 	assert(ReadManifest(recording, manifest.shareable).encrypt);
+	// Until current.txt has a done: prefix, a pre-existing ZIP is not a receipt.
+	assert(manifest.Pending(false));
+	assert(ReadManifest(recording, manifest.shareable).Pending(true));
+	const auto legacy = ReadManifest(recording, "{\"Session\":\"" + session + "\",\"Bundle\":true}");
+	assert(legacy.Pending(false) && !legacy.Pending(true));
+	assert(!Manifest {}.Pending(true));
 	auto withPrivateData = manifest.shareable;
 	withPrivateData.insert(1, R"("TargetProcess":"PRIVATE","WindowsSessionId":99,)");
 	const auto published = ReadManifest(recording, withPrivateData);

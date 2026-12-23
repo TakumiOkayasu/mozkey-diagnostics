@@ -85,6 +85,27 @@ int main(int argc, char **argv) {
 	assert(!fs::exists(third / "diagnostics.zip"));
 	fs::remove(third / "marks-bad.json");
 	std::ofstream {third / "etw-start.txt"} << "start_status=0\r\n";
+
+	// An unrelated file cannot confirm a failed publication or authorize a new recording.
+	const auto conflict = third / "diagnostics.zip";
+	std::ofstream {conflict};
+	try {
+		Inspect(test.root, Action::Stop);
+		assert(false);
+	} catch (const std::runtime_error &) {
+		assert(fs::file_size(conflict) == 0 && fs::exists(third / "capture.json"));
+	}
+	bool started {};
+	try {
+		Record(test.root, request, [&](const fs::path &) { started = true; });
+		assert(false);
+	} catch (const std::runtime_error &) {
+		assert(!started);
+	}
+	std::string current;
+	std::ifstream {test.root / "current.txt"} >> current;
+	assert(current == third.filename().string());
+	fs::remove(conflict);
 	Inspect(test.root, Action::Stop);
 	assert(!fs::exists(third / "etw-stop.txt"));
 	assert(fs::exists(third / "diagnostics.zip"));
