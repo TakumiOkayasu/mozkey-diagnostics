@@ -155,24 +155,103 @@ std::optional<State> Latest(const fs::path &root) {
 	return State {folder, manifest, Exists(folder / "complete.txt"), archived};
 }
 
-void RecoverTrace(const fs::path &folder) {
+void RememberStop(const fs::path &folder, const trace::TraceControlResult &result) {
+	Write(folder / "etw-stop.txt", std::format("control_status={} events_lost={} log_buffers_lost={}",
+		result.status, result.events_lost, result.log_buffers_lost), true);
+	if (!result.Stopped()) {
+		std::wcerr << L"ETW を停止できませんでした。記録を開始した権限で -Action Stop を実行してください。\n";
+		throw std::runtime_error("Stop failed");
+	}
+	if (result.status || result.events_lost || result.log_buffers_lost) {
+		std::wcerr << L"ETW は停止済みですが、記録に欠落がある可能性があります。\n";
+	}
+}
+
+fs::path TracePath(const fs::path &folder, bool privateTrace) {
+	if (!privateTrace) {
+		return folder / "events.etl";
+	}
+	const auto storage = folder.parent_path() / "private";
+	const auto directory = storage / folder.filename();
+	// Reject reparse points even during recovery after a process restart.
+	Exists(storage, true);
+	Exists(directory, true);
+	return directory / "events.etl";
+}
+
+struct TraceSession {
+	fs::path folder;
+	std::string session;
+
+	trace::TraceStartResult Start() const {
+		const auto path = TracePath(folder, true);
+		const auto storage = path.parent_path().parent_path();
+		fs::create_directory(storage);
+		Require(Exists(storage, true));
+		Require(fs::create_directory(path.parent_path()) && Exists(path.parent_path(), true));
+		Write(folder / "etw-starting.txt", session);
+		return trace::StartTraceSession(std::wstring {session.begin(), session.end()}, path);
+	}
+
+	void Persist(const trace::TraceStartResult &start) const {
+		auto text = std::format("start_status={}\nmozkey_enable={}\nwindows_tsf_enable={}\nwindows_tsf_ui_enable={}\n",
+			start.start_status, start.mozkey_enable, start.windows_tsf_enable, start.windows_tsf_ui_enable);
+		if (start.rollback_status) {
+			text += std::format("stop_status={}\n", *start.rollback_status);
+		}
+		Write(folder / "etw-start.txt", text);
+		if (const auto error = start.ExitStatus()) {
+			std::wcerr << L"ETW を開始できませんでした (コード " << error << L")。";
+			if (error == ERROR_ACCESS_DENIED) {
+				std::wcerr << L"管理者権限が必要です。";
+			}
+			std::wcerr << L" -Action Stop で今回の記録を終了してください。\n";
+		}
+	}
+
+	void Stop(trace::TraceSessionHandle handle) const {
+		RememberStop(folder, trace::StopTraceSession(handle));
+	}
+};
+
+void RecoverTrace(const fs::path &folder, bool privateTrace) {
 	const auto session = Current(folder.filename().string()).Session();
 	const auto start = OptionalText(folder / "etw-start.txt");
 	const auto previous = OptionalText(folder / "etw-stop.txt");
 	const auto attempted = OptionalText(folder / "etw-starting.txt");
-	const auto path = folder / "events.etl";
+	const auto path = TracePath(folder, privateTrace);
 	const auto recovery = TraceRecovery(start, previous, attempted, session, Exists(path));
 	Require(recovery != Recovery::Unconfirmed);
-	if (recovery == Recovery::NoStop) {
-		return;
+	if (recovery == Recovery::Stop) {
+		RememberStop(folder, trace::StopMatchingTrace(std::wstring {session.begin(), session.end()}, path));
 	}
-	const auto result = trace::StopMatchingTrace(std::wstring {session.begin(), session.end()}, path);
-	Require(result.Stopped());
-	Write(folder / "etw-stop.txt", std::format("control_status={} events_lost={} log_buffers_lost={}",
-		result.status, result.events_lost, result.log_buffers_lost), true);
-	if (result.status || result.events_lost || result.log_buffers_lost) {
-		std::wcerr << L"ETW は停止済みですが、記録に欠落がある可能性があります。\n";
+}
+
+void AddTraceMetadata(const fs::path &folder, archive::Entries &entries) {
+	TraceMetadata metadata;
+	for (const auto &entry : entries) {
+		if (entry.name.starts_with("marks-")) {
+			metadata.Include(entry);
+		}
 	}
+	const auto path = TracePath(folder, true);
+	const auto start = OptionalText(folder / "etw-start.txt");
+	const auto stop = OptionalText(folder / "etw-stop.txt");
+	std::optional<trace::Summary> read;
+	if (metadata.CanRead(start, stop) && Exists(path)) {
+		const auto file = Open(path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+		const auto result = trace::ReadTrace(path, [] {}, [&](const trace::Event &event) { metadata.Visit(event); });
+		if (result) {
+			read = *result;
+		}
+	}
+	if (!read) {
+		std::wcerr << L"ETW の記録を読み取れませんでした。操作の申告と確認できた状態だけを保存します。\n";
+	} else if (read->events_lost || read->buffers_lost) {
+		std::wcerr << L"ETW の記録に欠落があります。\n";
+	}
+	auto &capture = entries.front().data;
+	capture = metadata.Report(capture, start, stop, read);
 }
 
 void Complete(const State &state) {
@@ -183,7 +262,7 @@ void Complete(const State &state) {
 	}
 	const auto writing = LockMarkers(folder);
 	if (!state.complete) {
-		RecoverTrace(folder);
+		RecoverTrace(folder, state.manifest.require_etw);
 		Write(folder / "complete.txt", Time(Clock::now(), false));
 	}
 	if (!state.Pending()) {
@@ -201,6 +280,9 @@ void Complete(const State &state) {
 			Require(entries.size() < 1024);
 			entries.push_back(ShareMarker(name, Read(file.path())));
 		}
+	}
+	if (state.manifest.require_etw) {
+		AddTraceMetadata(folder, entries);
 	}
 	Save(folder, entries, state.manifest.encrypt);
 	Write(folder.parent_path() / "current.txt", "done:" + folder.filename().string(), true);
@@ -260,7 +342,12 @@ void Record(const fs::path &root, const Request &request, const Monitor &monitor
 	const auto manifest = Begin(record, request, Clock::now());
 	Write(folder / "capture.json", manifest.shareable);
 	Write(root / "current.txt", record.folder, true);
-	monitor(folder);
+	if (request.require_etw) {
+		TraceSession session {folder, record.Session()};
+		WithTrace(session, [&] { monitor(folder); });
+	} else {
+		monitor(folder);
+	}
 	Complete({folder, manifest, false, false});
 }
 

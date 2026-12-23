@@ -20,6 +20,12 @@ constexpr std::array kResults {
 } // namespace
 
 std::string_view Name(OperatorResult result) {
+	if (result == OperatorResult::SymptomConfirmed) {
+		return "SymptomConfirmed";
+	}
+	if (result == OperatorResult::SymptomNotObserved) {
+		return "SymptomNotObserved";
+	}
 	const auto found = std::ranges::find(kResults, result, &Label::result);
 	if (found == kResults.end()) {
 		throw std::invalid_argument("Invalid operator result");
@@ -69,6 +75,10 @@ std::optional<Request> Parse(std::span<const std::wstring_view> args) {
 			request.encrypt = true;
 			continue;
 		}
+		if (name == L"-RequireEtw" && watching) {
+			request.require_etw = true;
+			continue;
+		}
 		if (name == L"-SnapshotsOnly" && watching) {
 			snapshotsOnly = true;
 			continue;
@@ -114,7 +124,7 @@ std::optional<Request> Parse(std::span<const std::wstring_view> args) {
 			return std::nullopt;
 		}
 	}
-	if (watching != snapshotsOnly) {
+	if (watching && snapshotsOnly == request.require_etw) {
 		return std::nullopt;
 	}
 	return request;

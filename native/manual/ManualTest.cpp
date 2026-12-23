@@ -42,7 +42,18 @@ int main() {
 	assert(!Parse(std::array {L"-Action"sv, L"Watch"sv, L"-SnapshotsOnly"sv, L"-SnapshotsOnly"sv}));
 	assert(!Parse(std::array {L"-Action"sv, L"Watch"sv, L"-SnapshotsOnly"sv, L"-Step"sv, L"x"sv}));
 	const auto watch = Parse(std::array {L"-Action"sv, L"Watch"sv, L"-SnapshotsOnly"sv, L"-Minutes"sv, L"2"sv});
-	assert(watch && watch->minutes == 2min);
+	assert(watch && watch->minutes == 2min && !watch->require_etw);
+	for (auto action : {L"Watch"sv, L"WatchImeX"sv, L"Record"sv}) {
+		const auto required = Parse(std::array {L"-Action"sv, action, L"-RequireEtw"sv, L"-Encrypt"sv});
+		assert(required && required->encrypt && required->require_etw);
+		assert(!Parse(std::array {L"-Action"sv, action, L"-RequireEtw"sv, L"-SnapshotsOnly"sv}));
+		assert(!Parse(std::array {L"-Action"sv, action, L"-SnapshotsOnly"sv, L"-RequireEtw"sv}));
+		assert(!Parse(std::array {L"-Action"sv, action, L"-RequireEtw"sv, L"-RequireEtw"sv}));
+	}
+	for (auto action : {L"Mark"sv, L"Snapshot"sv, L"Stop"sv, L"Status"sv}) {
+		assert(!Parse(std::array {L"-Action"sv, action, L"-RequireEtw"sv}));
+	}
+	assert(!Parse(std::array {L"-Action"sv, L"Mark"sv, L"-Result"sv, L"SymptomConfirmed"sv}));
 	Keys keys;
 	keys.active.insert(11);
 	{
@@ -75,6 +86,11 @@ int main() {
 	assert(absent.data.contains("\"OperatorResult\":\"Works\""));
 	assert(absent.data.contains("\"SnapshotStatus\":\"Unavailable\""));
 	assert(!absent.data.contains("ForegroundProcessId"));
+	Request answer {.action = Action::FocusSafe, .result = OperatorResult::SymptomConfirmed};
+	const auto only = Mark(answer, instant, instant, {}, 9, true);
+	assert(only.data.contains("\"SnapshotStatus\":\"NotRequested\""));
+	assert(only.data.contains("\"OperatorResult\":\"SymptomConfirmed\""));
+	assert(Name(OperatorResult::SymptomNotObserved) == "SymptomNotObserved");
 	const auto captured = Mark(*watch, instant, instant, mozkey::observation::Snapshot {7, 9, 0x411, true, false, false}, 42);
 	assert(captured.data.contains("\"SnapshotStatus\":\"Captured\""));
 	assert(captured.data.contains("\"ForegroundProcessId\":7"));

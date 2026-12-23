@@ -159,7 +159,7 @@ int Run(std::span<const std::wstring_view> args, const std::filesystem::path &ca
 	try {
 		const auto request = detail::Parse(args);
 		if (!request) {
-			std::wcerr << L"この引数には対応していません。Watch、WatchImeX、Record は -SnapshotsOnly が必要です。\n";
+			std::wcerr << L"この引数には対応していません。Watch、WatchImeX、Record は -SnapshotsOnly または -RequireEtw の一方を指定してください。\n";
 			return 2;
 		}
 		return Execute(*request, std::filesystem::absolute(captures).lexically_normal());

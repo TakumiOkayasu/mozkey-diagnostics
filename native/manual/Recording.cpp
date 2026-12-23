@@ -1,4 +1,5 @@
 #include "Recording.hpp"
+#include "../../interop/EtwEventCatalog.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -59,6 +60,11 @@ std::optional<std::uint32_t> Status(std::string_view log, std::string_view prefi
 
 bool Stopped(std::optional<std::uint32_t> status) {
 	return status == 0 || status == 234 || status == 4201;
+}
+
+bool Enabled(std::string_view start) {
+	return Status(start, "start_status=") == 0 && Status(start, "mozkey_enable=") == 0 &&
+		Status(start, "windows_tsf_enable=") == 0 && Status(start, "windows_tsf_ui_enable=") == 0;
 }
 
 void CheckTime(const std::string &value) {
@@ -140,31 +146,39 @@ Manifest ReadManifest(const Recording &recording, const std::string &text) {
 	if (manual) {
 		result["ManualVersion"] = 1;
 	}
-	return {bundle, encrypt, manual, result.dump()};
+	const bool required = manual && source.value("RequireEtw", false);
+	if (required) {
+		Require(source.at("SnapshotsOnlyRequested") == false);
+		result["RequireEtw"] = true;
+	}
+	return {bundle, encrypt, manual, result.dump(), required};
 }
 
 Manifest Begin(const Recording &recording, const Request &request, Clock::time_point start) {
 	Json data {
 		{"Session", recording.Session()}, {"Bundle", true}, {"Encrypt", request.encrypt}, {"ManualVersion", 1},
 		{"RecordingStartUtc", Time(start, false)}, {"RecordingStartJst", Time(start, true)},
-		{"SnapshotsOnlyRequested", true}, {"FocusSafeRequested", request.action != Action::Record}
+		{"SnapshotsOnlyRequested", !request.require_etw}, {"FocusSafeRequested", request.action != Action::Record}
 	};
+	if (request.require_etw) {
+		data["RequireEtw"] = true;
+	}
 	if (request.minutes.count()) {
 		data["ActiveMinutes"] = request.minutes.count();
 	}
-	return {true, request.encrypt, true, data.dump()};
+	return {true, request.encrypt, true, data.dump(), request.require_etw};
 }
 
 archive::Entry Mark(const Request &request, Clock::time_point marked, Clock::time_point read,
-	const std::optional<observation::Snapshot> &snapshot, std::uint32_t suffix) {
+	const std::optional<observation::Snapshot> &snapshot, std::uint32_t suffix, bool resultOnly) {
 	const auto prefix = request.action == Action::Snapshot ? "snapshot" : "marks";
 	const auto name = std::format("{}-{}-{}-{:08x}.json", prefix, FileTime(marked), request.step, suffix);
 	Json data {
 		{"MarkerUtc", Time(marked, false)}, {"MarkerJst", Time(marked, true)}, {"Step", request.step},
 		{"OperatorResult", Name(request.result)}, {"OperationUtc", nullptr}, {"OperationJst", nullptr},
-		{"SnapshotUtc", nullptr}, {"SnapshotJst", nullptr}, {"SnapshotStatus", "Unavailable"}
+		{"SnapshotUtc", nullptr}, {"SnapshotJst", nullptr}, {"SnapshotStatus", resultOnly ? "NotRequested" : "Unavailable"}
 	};
-	if (snapshot) {
+	if (snapshot && !resultOnly) {
 		data.update({
 			{"SnapshotStatus", "Captured"}, {"SnapshotUtc", Time(read, false)}, {"SnapshotJst", Time(read, true)},
 			{"ForegroundStableDuringRead", true}, {"GuiFocusQuerySucceeded", true}, {"FocusPresent", true},
@@ -219,4 +233,69 @@ archive::Entry ShareMarker(std::string name, const std::string &text) {
 	}
 	return {std::move(name), result.dump()};
 }
+
+bool TraceMetadata::CanRead(std::string_view start, std::string_view stop) {
+	return Enabled(start) && Stopped(Status(stop, "control_status="));
+}
+
+void TraceMetadata::Include(const archive::Entry &marker) {
+	const auto data = Document(marker.data);
+	if (data.at("SnapshotStatus") != "Captured" || !data.value("ForegroundStableDuringRead", false) ||
+		!data.value("GuiFocusQuerySucceeded", false) || !data.value("FocusPresent", false)) {
+		return;
+	}
+	const auto pid = data.value("ForegroundProcessId", std::uint32_t {});
+	const auto tid = data.value("FocusThreadId", std::uint32_t {});
+	if (pid && tid) {
+		targets_.emplace(pid, tid);
+	}
+}
+
+void TraceMetadata::Visit(const trace::Event &event) {
+	if (!targets_.contains({event.process_id, event.thread_id})) {
+		return;
+	}
+	using enum trace::Provider;
+	switch (event.provider) {
+	case kMozkey:
+		++mozkey_;
+		break;
+	case kWindowsTsf:
+		tsf_ += std::ranges::contains(trace::kWindowsTsfEvents, event.id, &trace::WindowsEvent::id);
+		break;
+	case kWindowsTsfUi:
+		ui_ += std::ranges::contains(trace::kWindowsTsfUiEvents, event.id, &trace::WindowsEvent::id);
+		break;
+	}
+}
+
+std::string TraceMetadata::Report(const std::string &capture, std::string_view start,
+	std::string_view stop, const std::optional<trace::Summary> &read) const {
+	auto result = Document(capture);
+	auto &data = result["Etw"];
+	const auto started = Status(start, "start_status=");
+	const auto stopped = Status(stop, "control_status=");
+	const auto events = Status(stop, "events_lost=");
+	const auto buffers = Status(stop, "log_buffers_lost=");
+	const bool available = read && CanRead(start, stop);
+	if (started) {
+		data["StartStatus"] = *started;
+	}
+	if (stopped) {
+		data["ControlStatus"] = *stopped;
+	}
+	data["ProvidersEnabled"] = Enabled(start);
+	data["Read"] = available;
+	data["LossKnown"] = available && stopped == 0 && events && buffers;
+	if (available) {
+		data["EventsLost"] = std::max(read->events_lost, events.value_or(0));
+		data["BuffersLost"] = std::max(read->buffers_lost, buffers.value_or(0));
+		data["MarkedThreadPairs"] = targets_.size();
+		data["MozkeyProviderRecords"] = mozkey_;
+		data["WindowsTsfRecords"] = tsf_;
+		data["WindowsTsfUiRecords"] = ui_;
+	}
+	return result.dump();
+}
+
 } // namespace mozkey::manual::detail

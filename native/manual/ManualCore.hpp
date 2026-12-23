@@ -12,9 +12,9 @@
 namespace mozkey::manual::detail {
 
 using Clock = std::chrono::system_clock;
-enum class Action { Snapshot, Watch, WatchImeX, Record, Mark, Status, Stop };
+enum class Action { Snapshot, Watch, WatchImeX, Record, Mark, Status, Stop, FocusSafe };
 
-enum class OperatorResult { Observed, Works, Fails, MenuOpens, NoMenu };
+enum class OperatorResult { Observed, Works, Fails, MenuOpens, NoMenu, SymptomConfirmed, SymptomNotObserved };
 std::string_view Name(OperatorResult result);
 
 struct Request {
@@ -24,13 +24,14 @@ struct Request {
 	bool encrypt {};
 	std::string step = "snapshot";
 	OperatorResult result = OperatorResult::Observed;
+	bool require_etw {};
 };
 
 std::string Time(Clock::time_point instant, bool jst);
 std::string FileTime(Clock::time_point instant);
 std::optional<Request> Parse(std::span<const std::wstring_view> args);
 archive::Entry Mark(const Request &request, Clock::time_point marked, Clock::time_point read,
-	const std::optional<observation::Snapshot> &snapshot, std::uint32_t suffix);
+	const std::optional<observation::Snapshot> &snapshot, std::uint32_t suffix, bool resultOnly = false);
 
 template<class System>
 class Hotkeys {
