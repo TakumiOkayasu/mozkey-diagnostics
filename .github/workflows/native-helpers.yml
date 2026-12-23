@@ -44,6 +44,12 @@ jobs:
           persist-credentials: false
       - name: Verify the diagnostic patch against Mozkey v1.4.0
         run: git -C .upstream-mozkey apply --check "$env:GITHUB_WORKSPACE/Mozkey-v1.4.0-diagnostics.patch"
+      - name: Check native contracts without PowerShell
+        shell: cmd
+        run: |
+          cmake -S . -B "%RUNNER_TEMP%\contracts" -A x64 || exit /b 1
+          cmake --build "%RUNNER_TEMP%\contracts" --config Release --parallel || exit /b 1
+          ctest --test-dir "%RUNNER_TEMP%\contracts" -C Release --output-on-failure
       - name: Build and self-test the native helpers
         run: .\.github\scripts\Build-Native.ps1
       - name: Verify two real ETW sessions and their exported markers
