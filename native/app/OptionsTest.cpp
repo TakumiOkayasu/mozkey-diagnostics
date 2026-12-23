@@ -19,4 +19,9 @@ int main() {
 	assert(!parse({L"-Action", L"Record"}));
 	const auto ime = parse({L"-Action", L"Diagnose", L"-Symptom", L"X"});
 	assert(ime && ime->button == mozkey::buttons::Operation::ObserveX);
+
+	const auto probe = parse({L"-Action", L"Diagnose", L"-Symptom", L"A", L"-RecoveryProbe"});
+	assert(probe && probe->observation.tip == mozkey::observation::TipRequest::Recovery);
+	assert(!parse({L"-Action", L"Diagnose", L"-Symptom", L"X", L"-RecoveryProbe"}));
+	assert(!parse({L"-Action", L"Diagnose", L"-Symptom", L"A", L"-TipSnapshot", L"-RecoveryProbe"}));
 }

@@ -124,6 +124,11 @@ void TestInterruption() {
 	cli.response = Reply::NoReply;
 	Check(cli.Run({false, TipRequest::Required}) == std::unexpected(Failure::TipNoReply), "required snapshot failed");
 	Check(!cli.prompts && !cli.registered, "no prompt after prerequisite failed");
+	Desktop probe;
+	probe.response = Reply::Rejected;
+	Check(probe.Run({false, TipRequest::Recovery}) == std::unexpected(Failure::TipNoReply),
+		"unsupported recovery protocol must stop the trial");
+	Check(!probe.prompts && !probe.registered && probe.queries == 1, "no v2 retry after rejected v3");
 	Desktop gui;
 	gui.response = Reply::Unavailable;
 	const auto result = gui.Run();

@@ -16,7 +16,7 @@ enum class Failure {
 	TargetNotRestored, RegistrationConflict, ObservationInterrupted, TipNoReply
 };
 
-enum class TipRequest { Disabled, Optional, Required };
+enum class TipRequest { Disabled, Optional, Required, Recovery };
 enum class Reply { NotRequested, Unavailable, NoReply, Rejected, Acknowledged };
 enum class Return { NoLock, Automatic, Manual };
 enum class KeyEvidence { NotObserved, AltOnly, AltToggle, SingleToggle, Incomplete, Ambiguous };
@@ -76,6 +76,8 @@ struct Observation {
 	KeyEvidence keys;
 	std::optional<trace::Timestamp> unlock;
 	std::optional<trace::Timestamp> retry;
+	// Private to the live v3 exchange. Never serialize it into a report.
+	std::uint32_t recovery_ticket {};
 
 	[[nodiscard]] bool Includes(const trace::Event &event) const;
 	[[nodiscard]] bool DuringReturn(const trace::Event &event) const;

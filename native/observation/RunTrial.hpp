@@ -108,7 +108,8 @@ std::expected<Observation, Failure> RunTrial(Desktop &desktop, const Target &tar
 	if (auto begin = inquire(result.before, true); !begin) {
 		return std::unexpected(begin.error());
 	}
-	if (options.tip == TipRequest::Required && !result.before.Acknowledged()) {
+	const bool required = options.tip == TipRequest::Required || options.tip == TipRequest::Recovery;
+	if (required && !result.before.Acknowledged()) {
 		return std::unexpected(Failure::TipNoReply);
 	}
 	if constexpr (mode == Interaction::Toggle) {

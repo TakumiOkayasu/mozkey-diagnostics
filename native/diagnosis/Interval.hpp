@@ -20,6 +20,11 @@ public:
 		auto trial = trial_;
 		if (!complete) {
 			trial.Interrupt();
+		} else if (target_.recovery_ticket) {
+			const auto keys = target_.keys;
+			if (keys != observation::KeyEvidence::AltToggle && keys != observation::KeyEvidence::SingleToggle) {
+				trial.LoseAssociation();
+			}
 		} else if (!before_.received || !after_.received || before_.build != after_.build) {
 			trial.LoseAssociation();
 		} else {

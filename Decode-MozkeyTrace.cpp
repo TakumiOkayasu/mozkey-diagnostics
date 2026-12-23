@@ -274,6 +274,7 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 } // namespace
 
 #include "native/diagnosis/Interval.hpp"
+#include "native/recovery/structured/Summary.hpp"
 #include "native/buttons/Notification.hpp"
 
 namespace mozkey::buttons {
@@ -308,6 +309,16 @@ namespace mozkey::diagnosis {
 void Interval::Visit(const trace::Event &event)
 {
 	if (event.provider != trace::Provider::kMozkey || !target_.Includes(event)) {
+		return;
+	}
+	if (target_.recovery_ticket) {
+		if (!event.recovery_summary.empty() && target_.after.Includes(event.timestamp)) {
+			recovery::Summary receiver {trial_, target_.process_id, target_.thread_id, target_.recovery_ticket};
+			receiver.Read(event.process_id, event.thread_id, event.recovery_summary);
+		}
+		return;
+	}
+	if (!event.recovery_summary.empty()) {
 		return;
 	}
 	const auto row = ReadMozkeyPayload(event.mozkey_payload);

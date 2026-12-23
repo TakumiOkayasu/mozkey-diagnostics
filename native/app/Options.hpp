@@ -34,6 +34,8 @@ inline std::optional<Options> Parse(std::span<const std::wstring_view> args) {
 			continue; // ETW is mandatory in the native diagnosis.
 		} else if (flag == L"-Encrypt") {
 			result.encrypt = true;
+		} else if (flag == L"-RecoveryProbe") {
+			result.observation.tip = observation::TipRequest::Recovery;
 		} else if (flag == L"-TipSnapshot") {
 			result.observation.tip = observation::TipRequest::Required;
 		} else if (++i == args.size() || args[i].empty() || args[i].starts_with(L"-")) {
@@ -46,6 +48,9 @@ inline std::optional<Options> Parse(std::span<const std::wstring_view> args) {
 			!(flag == L"-Symptom" && args[i] == L"A")) {
 			return {};
 		}
+	}
+	if (seen.contains(L"-RecoveryProbe") && (seen.contains(L"-TipSnapshot") || result.button)) {
+		return {};
 	}
 	if (!seen.contains(L"-Action") || !seen.contains(L"-Symptom")) {
 		return {};

@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <random>
 #include <string_view>
 
 namespace mozkey::observation {
@@ -20,6 +21,8 @@ using detail::Focus;
 constexpr UINT kSendFlags = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
 constexpr wchar_t kWindowClass[] = L"MozkeyDiagnostics.Observation";
 constexpr wchar_t kRequest[] = L"Mozkey.472.FocusSnapshot.v2.{D6229DFA-F7EE-4D79-A935-73E69D63799B}";
+
+constexpr wchar_t kRecovery[] = L"Mozkey.472.FocusSnapshot.v3.{D6229DFA-F7EE-4D79-A935-73E69D63799B}";
 
 bool SafeEdit(HWND window) {
 	wchar_t name[128] {};
@@ -100,8 +103,8 @@ bool Requested(const Selection &selection, const Focus &focus) {
 	return focus.process != GetCurrentProcessId() && MatchesProcess(focus.process, selection.process_name);
 }
 
-Reply QueryTip(const Focus &target, WPARAM phase, LPARAM token) {
-	const auto message = RegisterWindowMessageW(kRequest);
+Reply QueryTip(const Focus &target, WPARAM phase, LPARAM token, bool recovery = false) {
+	const auto message = RegisterWindowMessageW(recovery ? kRecovery : kRequest);
 	if (!message) {
 		return Reply::Unavailable;
 	}
@@ -120,7 +123,7 @@ Reply QueryTip(const Focus &target, WPARAM phase, LPARAM token) {
 		if (!SendMessageTimeoutW(candidate, message, phase, token, kSendFlags, 250, &answer)) {
 			return Reply::NoReply;
 		}
-		return answer == 0x472 ? Reply::Acknowledged : Reply::Rejected;
+		return answer == (recovery ? 0x473u : 0x472u) ? Reply::Acknowledged : Reply::Rejected;
 	}
 	return Reply::Unavailable;
 }
@@ -157,7 +160,8 @@ detail::Key Classify(const RAWKEYBOARD &packet) {
 
 class Desktop {
 public:
-	explicit Desktop(DWORD id, bool locked) : session {id, locked} {}
+	Desktop(DWORD id, bool locked, bool recovery)
+		: session {id, locked}, recovery_ {recovery} {}
 	Desktop(const Desktop &) = delete;
 	Desktop &operator=(const Desktop &) = delete;
 
@@ -198,7 +202,24 @@ public:
 	static auto Read() { return ReadFocus(); }
 
 	Reply Request(const Focus &target, bool begin) const {
-		return QueryTip(target, begin ? 1 : 2, token_);
+		return QueryTip(target, begin ? 1 : 2, token_, recovery_);
+	}
+
+	void FinishProbe(const Target &target, std::expected<Observation, Failure> &result) const {
+		if (!recovery_) {
+			return;
+		}
+		if (result) {
+			result->recovery_ticket = token_;
+			if (result->after.Acknowledged()) {
+				return;
+			}
+		}
+		// Only a verified, non-sensitive target may receive a cancellation.
+		const auto focus = ReadFocus();
+		if (focus && focus->Matches(target)) {
+			QueryTip(*focus, 0, token_, true);
+		}
 	}
 
 	static Reply Snapshot(const Focus &target) {
@@ -318,7 +339,8 @@ private:
 	bool subscribed_ {};
 	bool listening_ {};
 	DWORD prompt_ {};
-	const LPARAM token_ = static_cast<LPARAM>((GetTickCount64() % 0x7fff'fffeu) + 1);
+	const bool recovery_;
+	const std::uint32_t token_ = std::random_device {}() % 0x7fff'fffeu + 1;
 };
 } // namespace
 
@@ -371,13 +393,17 @@ static std::expected<Observation, Failure> ObserveInteraction(detail::Interactio
 	if (!ProcessIdToSessionId(GetCurrentProcessId(), &id)) {
 		return std::unexpected(Failure::ObservationInterrupted);
 	}
-	Desktop desktop {id, options.locked};
+	Desktop desktop {id, options.locked, options.tip == TipRequest::Recovery};
 	if (!desktop.Start()) {
 		return std::unexpected(Failure::ObservationInterrupted);
 	}
 	using enum detail::Interaction;
 	switch (mode) {
-	case Toggle: return detail::RunTrial<Toggle>(desktop, target, options, prompts, cancelled);
+	case Toggle: {
+		auto result = detail::RunTrial<Toggle>(desktop, target, options, prompts, cancelled);
+		desktop.FinishProbe(target, result);
+		return result;
+	}
 	case Visual: return detail::RunTrial<Visual>(desktop, target, options, prompts, cancelled);
 	case Taskbar: return detail::RunTrial<Taskbar>(desktop, target, options, prompts, cancelled);
 	}

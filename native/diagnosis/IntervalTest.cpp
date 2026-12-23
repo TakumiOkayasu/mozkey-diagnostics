@@ -70,4 +70,35 @@ int main() {
 	Inquiries(unpaired);
 	Send(unpaired, kToggle, 55);
 	assert((Facts(unpaired) == std::vector {ReportedStuck, UnmatchedInquiry}));
+
+	auto v3 = Sample();
+	v3.recovery_ticket = 991;
+	Interval probe {v3};
+	Inquiries(probe);
+	Send(probe, kToggle, 55);
+	assert(Facts(probe).back() == MissingSummary);
+	constexpr std::array<std::uint8_t, 8> payload {1, 223, 3, 0, 0, 1, 1, 1};
+	const trace::Event record {trace::Provider::kMozkey, 0, 31, 52, Timestamp {57}, {}, false, payload};
+	auto early = record;
+	early.timestamp = Timestamp {49};
+	probe.Visit(early);
+	assert(Facts(probe).back() == MissingSummary);
+	auto wrong = v3;
+	++wrong.recovery_ticket;
+	Interval other {wrong};
+	other.Visit(record);
+	assert(Facts(other).back() == MissingSummary);
+	probe.Visit(record);
+	assert((Facts(probe) == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval,
+		RecoveredDuringTest, ReusedOnPress}));
+	probe.Visit(record);
+	assert(Facts(probe).back() == ConflictingSummaries);
+	v3.keys = observation::KeyEvidence::AltOnly;
+	Interval modifier {v3};
+	modifier.Visit(record);
+	assert(Facts(modifier).back() == AmbiguousOperation);
+	Interval mixed {Sample()};
+	Inquiries(mixed);
+	mixed.Visit(record);
+	assert(Facts(mixed).back() == MissingSummary);
 }
