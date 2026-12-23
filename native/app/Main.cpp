@@ -5,6 +5,7 @@
 #include "../analysis/Analysis.hpp"
 #include "../manual/Manual.hpp"
 #include "../../resident/EtwBroker.hpp"
+#include "../../resident/Tray.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -311,6 +312,9 @@ int wmain(int argc, wchar_t **argv) try {
 		return resident::RunEtwBroker(argv[2], argv[3]);
 	}
 	std::vector<std::wstring_view> args(argv + 1, argv + argc);
+	if (args.size() == 1 && args.front() == L"--tray") {
+		return RunMonitor({});
+	}
 	if (args.size() == 2 && args.front() == L"-ProtectZip") {
 		return protection::ProtectZip(fs::path {args.back()});
 	}

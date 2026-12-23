@@ -1,11 +1,16 @@
 #include "../interop/EtwTraceSession.hpp"
 #include "Decode.hpp"
 #include "EtwBroker.hpp"
-#include "Evidence.hpp"
 #include "History.hpp"
-#include "Resource.h"
 #include "Toggle.hpp"
 #include "Tray.hpp"
+#include "TrayReport.hpp"
+
+#ifdef MOZKEY_NATIVE_TRAY
+#include "../native/tray/Save.hpp"
+#else
+#include "Resource.h"
+#endif
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -40,7 +45,7 @@ constexpr UINT kTray = WM_APP + 1;
 constexpr UINT_PTR kTimer = 1;
 
 using resident::Marker;
-constexpr DWORD kArchiveTimeoutMs = 30'000;
+using resident::DeclaredInput;
 constexpr UINT kSampleIntervalMs = 250;
 constexpr ULONGLONG kHeartbeatMs = 1'000;
 constexpr auto kTimestampLength = UtcTimestampBuffer {}.size();
@@ -78,11 +83,6 @@ static_assert(DeclareLayout(L"US") == "US" && DeclareLayout(L"JIS") == "JIS");
 static_assert(DeclareKeyboard(L"US") == "Unknown" && DeclareLayout(L"External") == "Unknown");
 static_assert(DeclareKeyboard(resident::TrayDeclarations {}.keyboard) == "Unknown" &&
 	DeclareLayout(resident::TrayDeclarations {}.layout) == "Unknown");
-
-struct DeclaredInput {
-	std::string_view keyboard {"Unknown"};
-	std::string_view layout {"Unknown"};
-};
 
 void Check(bool succeeded, std::string_view operation) {
 	if (!succeeded) {
@@ -137,7 +137,9 @@ fs::path PrivateDirectory(const fs::path &captureDir) {
 	return captureDir.parent_path() / "private" / captureDir.filename();
 }
 
+#ifndef MOZKEY_NATIVE_TRAY
 void Zip(const fs::path &staging, const fs::path &destination) {
+	constexpr DWORD kArchiveTimeoutMs = 30'000;
 	wchar_t system[MAX_PATH] {};
 	const auto length = GetSystemDirectoryW(system, MAX_PATH);
 	Check(length && length < MAX_PATH, "System32");
@@ -171,6 +173,7 @@ void Zip(const fs::path &staging, const fs::path &destination) {
 	fs::remove(staging / "timeline.csv");
 	fs::remove(staging / "report.json");
 }
+#endif
 
 struct Target {
 	DWORD pid {};
@@ -231,50 +234,18 @@ void Export(const fs::path &captureDir, const resident::History &history, TraceC
 		}
 	);
 	Check(summary.has_value(), "ETL decode");
-	std::ranges::stable_sort(lines, {}, [](const std::string &line) {
-		return std::string_view(line).substr(0, kTimestampLength);
-	});
-	const auto [tip, tsf] = resident::LimitToMarkedTargets(lines);
-	unsigned tsfUi {};
-	std::ofstream timeline(staging / "timeline.csv");
-	timeline << "utc,pid,tid,source,event_id,event,details\n";
-	for (const auto &line : lines) {
-		timeline << line << '\n';
-		std::string_view row = line;
-		resident::NextField(row); // UTC
-		resident::NextField(row); // PID
-		resident::NextField(row); // TID
-		tsfUi += resident::NextField(row) == "windows-tsf-ui";
-	}
+	const resident::TrayReport data {*summary, stop, rejected, history.truncated, declared};
+#ifdef MOZKEY_NATIVE_TRAY
+	mozkey::tray::Save(captureDir / "diagnostics.zip", std::move(lines), data);
+#else
+	std::ofstream timeline(staging / "timeline.csv", std::ios::binary);
+	std::ofstream report(staging / "report.json", std::ios::binary);
+	data.Write(lines, report, timeline);
 	timeline.close();
-	const auto evidence = resident::CollectEvidence(lines);
-	std::ofstream report(staging / "report.json");
-	constexpr auto reportPattern =
-		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
-		R"("eventsLost":{},"buffersLost":{},"traceLossKnown":{},"historyTruncated":{},)"
-		R"("keyboard":"{}","layout":"{}","events":{{"mozkey":{},"windowsTsf":{},"windowsTsfUi":{}}},)"
-		R"("tipObserved":{},"evidence":{}}})";
-	report << std::format(
-		reportPattern,
-		evidence.size(),
-		tsf,
-		tip,
-		rejected,
-		std::max<std::uint64_t>(summary->events_lost, stop.events_lost),
-		std::max<std::uint64_t>(summary->buffers_lost, stop.log_buffers_lost),
-		stop.status == ERROR_SUCCESS,
-		history.truncated,
-		declared.keyboard,
-		declared.layout,
-		tip,
-		tsf - tsfUi,
-		tsfUi,
-		tip > 0,
-		resident::EvidenceJson(evidence)
-	);
 	report.close();
 	Check(timeline && report, "CSV/JSON");
 	Zip(staging, captureDir / "diagnostics.zip");
+#endif
 }
 
 bool AltDown() {
@@ -675,6 +646,7 @@ void Monitor(HWND window, Recorder &recorderState) {
 	}
 }
 
+#ifndef MOZKEY_NATIVE_TRAY
 // Exercise the real ETW transport with a synthetic callback from another
 // thread, then with a callback and an open transition on the target thread.
 void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
@@ -736,6 +708,7 @@ void ExtractTip(HINSTANCE instance) {
 	file.close();
 	Check(file.good(), "Cannot export TIP (destination exists or write failed)");
 }
+#endif
 } // namespace
 
 int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, resident::TrayDeclarations declarations) {
@@ -748,6 +721,11 @@ int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, res
 	bool windowClassRegistered {};
 	int result = 0;
 	try {
+#ifdef MOZKEY_NATIVE_TRAY
+		if (!command.empty()) {
+			return ERROR_INVALID_PARAMETER;
+		}
+#else
 		if (command == L"--self-test") {
 			// CI uses the actual ETW start, rotation, reader and ZIP writer.
 			// No global hotkeys, input devices or desktop probes are involved.
@@ -768,6 +746,7 @@ int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, res
 			ExtractTip(instance);
 			return 0;
 		}
+#endif
 		if (cancelled && cancelled->load()) {
 			return ERROR_CANCELLED;
 		}
