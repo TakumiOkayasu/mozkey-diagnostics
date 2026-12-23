@@ -1,0 +1,4 @@
+add_library(mozkey_completion STATIC Report.cpp)
+target_link_libraries(mozkey_completion PUBLIC mozkey_interval PRIVATE nlohmann_json::nlohmann_json)
+mozkey_test(completion_contracts CompletionTest.cpp)
+target_link_libraries(completion_contracts PRIVATE mozkey_completion nlohmann_json::nlohmann_json)

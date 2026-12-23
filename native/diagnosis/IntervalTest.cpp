@@ -44,12 +44,12 @@ int main() {
 	Inquiries(valid);
 	Send(valid, kToggle, 55, 32);
 	Send(valid, kToggle, 61);
-	assert((Facts(valid) == std::vector {ReportedStuck, BothAnswered, MissingSummary}));
+	assert((Facts(valid) == std::vector {ReportedStuck, BothAnswered, PairedContext, MissingSummary}));
 	Send(valid, kToggle, 55);
-	assert((Facts(valid) == std::vector {ReportedStuck, BothAnswered, ToggleWithinInterval}));
+	assert((Facts(valid) == std::vector {ReportedStuck, BothAnswered, PairedContext, ToggleWithinInterval}));
 	assert((Facts(valid, false) == std::vector {ReportedStuck, BothAnswered, IncompleteTrace}));
 	Send(valid, kToggle, 56);
-	assert((Facts(valid) == std::vector {ReportedStuck, BothAnswered, ConflictingSummaries}));
+	assert((Facts(valid) == std::vector {ReportedStuck, BothAnswered, PairedContext, ConflictingSummaries}));
 
 	Interval quiet {Sample()};
 	Inquiries(quiet);

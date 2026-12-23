@@ -10,7 +10,7 @@ enum class Answer { Stuck, Switched, ImeX, Other, Unanswered };
 // Only the final renderer needs the vocabulary of the report.
 enum class Fact {
 	ReportedStuck, ReportedSwitched, ReportedX, OtherAnswer, NoAnswer,
-	BothAnswered, UnmatchedInquiry, MissingSummary, IncompleteTrace, UnknownBuild,
+	BothAnswered, PairedContext, UnmatchedInquiry, MissingSummary, IncompleteTrace, UnknownBuild,
 	ConflictingSummaries, AmbiguousOperation, NoCallbackObserved, OtherCallbacksObserved, ToggleWithinInterval,
 	RecoveredDuringTest, ReusedOnPress
 };
@@ -35,6 +35,7 @@ class ToggleTrial {
 	Interval interval_ = Interval::Missing;
 	Recovery recovery_ = Recovery::None;
 	bool answered_ {};
+	bool paired_ {};
 	bool interrupted_ {};
 	bool unknown_ {};
 	bool confirmed_ {};
@@ -75,6 +76,7 @@ class ToggleTrial {
 
 public:
 	void AcknowledgeBoth() { answered_ = true; }
+	void ConfirmContextPair() { paired_ = true; }
 	void ToggleInInterval() { Summarize(Interval::Toggle); }
 	void OtherCallbacksInInterval() { Summarize(Interval::Other); }
 	void NoCallbacksInInterval() { Summarize(Interval::Quiet); }
@@ -93,6 +95,9 @@ public:
 		std::vector facts {Report(answer), answered_ ? Fact::BothAnswered : Fact::UnmatchedInquiry};
 		if (answered_) {
 			const auto finding = Assessment();
+			if (paired_ && finding != Fact::AmbiguousOperation && finding != Fact::IncompleteTrace) {
+				facts.push_back(Fact::PairedContext);
+			}
 			facts.push_back(finding);
 			const bool has_recovery = finding == Fact::ToggleWithinInterval && recovery_ != Recovery::None;
 			if (unknown_ || (has_recovery && !confirmed_)) {
