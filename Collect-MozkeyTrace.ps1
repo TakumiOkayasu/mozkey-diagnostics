@@ -1071,7 +1071,10 @@ function Get-DiagnosticStage($Row) {
   if ($Row.source -cne 'mozkey') { return }
   $fields = $Row.details.Split(' ')
   switch -CaseSensitive ($Row.event) {
-    'tip.focus.thread_return' { return 'ThreadReturn' }
+    'tip.focus.thread_return' {
+      if ($Row.details -cmatch '^hr=-[0-9]+ ') { return 'FocusQueryFailed' }
+      return 'ThreadReturn'
+    }
     'tip.focus.document_top' { return 'DocumentTop' }
     'tip.context.registered' {
       if ($Row.details -ceq 'source=1 edit=1 layout=1') { return 'Registered' }
@@ -1097,6 +1100,16 @@ function Get-DiagnosticStage($Row) {
       if ($unmanaged) { return 'UnmanagedKey' }
       return 'KeyCallback'
     }
+    'tip.keyboard.observation' {
+      if ($Row.details -ceq 'tested=0 down=0 preserved=0 toggle=0') { return 'NoCallbackObserved' }
+      if ('toggle=0' -cin $fields) { return 'OtherCallback' }
+      if ('toggle=1' -cin $fields) { return 'ToggleObserved' }
+    }
+    'tip.keyboard.test_down_result' {
+      if ($Row.details -cmatch '(^| )hr=-[0-9]+ ') { return 'TestKeyError' }
+      if ('eaten=0' -cin $fields) { return 'TestDeclined' }
+      if ('eaten=1' -cin $fields) { return 'TestAccepted' }
+    }
     { $_ -cin 'tip.keyboard.down_result','tip.keyboard.preserved_result' } {
       if ($Row.details -cmatch '(^| )hr=-[0-9]+ ') { return 'KeyError' }
       if ('eaten=0' -cin $fields) { return 'NotConsumed' }
@@ -1109,7 +1122,12 @@ function Get-DiagnosticStage($Row) {
     'tip.button.left' { return 'LeftClick' }
     'tip.button.right' { return 'RightClick' }
     'tip.button.popup_call' { return 'PopupRequested' }
-    'tip.mode.context' { if ('managed=0' -cin $fields) { return 'UnmanagedMode' } }
+    'tip.mode.context' {
+      if ($Row.details -cmatch '^hr=-[0-9]+ ') { return 'ContextQueryFailed' }
+      if ($Row.details -ceq 'hr=0 context=1 managed=0') { return 'UnmanagedMode' }
+      if ($Row.details -cne 'hr=0 context=1 managed=1') { return 'ContextUnconfirmed' }
+    }
+    'tip.mode.edit_result' { if ($Row.details -cmatch '^hr=-[0-9]+$') { return 'EditFailed' } }
     'tip.mode.edit_request' { if ($Row.details -cmatch '(^| )(session_)?hr=-[0-9]+ ') { return 'EditRequestFailed' } }
     'tip.mode.server_command' {
       if ('sent=0' -cin $fields) { return 'SendFailed' }
@@ -1140,7 +1158,10 @@ function Read-TrialTimeline($Archive, $Trial, $Result) {
   $line = 1
   foreach ($row in $rows) {
     ++$line
-    if ($bounds.Count -gt 6 -or $snapshots.Count -gt 2 -or $builds.Count -gt 2) { throw 'Ambiguous responses.' }
+    if ($bounds.Count -gt 6 -or $snapshots.Count -gt 2 -or $builds.Count -gt 2) {
+      if ($Result.quality -ceq 'Paired') { $Result.quality = 'Unconfirmed' }
+      return
+    }
     $time = ConvertTo-TraceTimestamp $row.utc
     if ($time -lt $previous) { throw 'Unordered timeline.' }
     $previous = $time
@@ -1189,7 +1210,7 @@ function Read-ImmediateReport($Path) {
       $report.target -cnotin 'Internal','External') { throw 'Invalid capture.' }
     $seen = @{}
     $trials = foreach ($trial in $report.trials) {
-      if ($trial -isnot [Collections.IDictionary]) { throw 'Invalid trial record.' }
+      if ($trial -isnot [Collections.IDictionary] -or $trial.tip -isnot [string]) { throw 'Invalid trial record.' }
       $fields = @{}
       foreach ($key in 'id','pairId','operation','locked','status','answer','method','missingReason') {
         $value = $trial[$key]
@@ -1201,7 +1222,8 @@ function Read-ImmediateReport($Path) {
       $seen[$result.id] = $true
       $result.quality = if ($result.status -cne 'Recorded') { $result.status }
         elseif (!$report.traceComplete) { 'IncompleteTrace' }
-        elseif ($trial.tip -ceq 'Paired' -and $null -ne $trial.events) { 'Paired' }
+        elseif ($trial.tip -ceq 'Paired' -and $trial.events -is [Collections.IDictionary] -and
+          $trial.events.mozkey -is [long] -and $trial.events.mozkey -ge 4) { 'Paired' }
         else { 'Unconfirmed' }
       $result.manualReturn = $false
       $result.recovery = $result.before = $result.after = $null
