@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <span>
 #include <utility>
 
 namespace mozkey::analysis {
@@ -78,30 +79,92 @@ Trial Metadata(const Json& input)
 		answer == def->success, answer == def->failure, false, {}, std::move(summary)};
 }
 
-void ReadFacts(Trial& trial, const Json& input)
+// A compact capture has no CSV for cross-checking. Accept only a sequence the
+// recorder can report, preserving the distinction between acknowledgement,
+// an observed toggle and reuse of an earlier recovery.
+using Facts = std::span<const Json>;
+
+bool Take(Facts& facts, std::string_view expected)
+{
+	if (facts.empty() || facts.front() != expected) {
+		return false;
+	}
+	facts = facts.subspan(1);
+	return true;
+}
+
+void CheckToggle(Facts& facts, const Json& tip, const Json& keys, bool complete)
+{
+	if (Take(facts, "UnmatchedInquiry")) {
+		Require(Listed(tip, {"NotRequested", "NoReply", "Unavailable"}) ||
+			tip == (complete ? "Unmatched" : "TraceUnavailable"));
+		return;
+	}
+	Require(Take(facts, "BothAnswered"));
+	Require(complete ? Listed(tip, {"Paired", "Unmatched"}) : tip == "TraceUnavailable");
+	if (Take(facts, "PairedContext")) {
+		Require(tip == "Paired");
+	}
+	if (Take(facts, "IncompleteTrace")) {
+		Require(tip != "Paired");
+	} else {
+		Require(complete);
+		if (Take(facts, "ToggleWithinInterval")) {
+			if (Take(facts, "RecoveredDuringTest")) {
+				Require(tip == "Paired" && Listed(keys, {"AltToggle", "SingleToggle"}));
+				Take(facts, "ReusedOnPress");
+				return;
+			}
+		} else if (Take(facts, "AmbiguousOperation")) {
+			Require(tip != "Paired");
+		} else {
+			Require(Take(facts, "MissingSummary") || Take(facts, "ConflictingSummaries") ||
+				Take(facts, "NoCallbackObserved") || Take(facts, "OtherCallbacksObserved"));
+		}
+	}
+	Take(facts, "UnknownBuild");
+}
+
+void CheckButton(Facts& facts, Operation operation, const Json& tip, bool complete)
+{
+	if (Take(facts, "BothAnswered")) {
+		Require(tip == "Unmatched");
+	} else {
+		Require(Listed(tip, {"NotRequested", "NoReply"}));
+	}
+	if (Take(facts, "IncompleteTrace")) {
+		return;
+	}
+	Require(complete);
+	if (Take(facts, "AmbiguousOperation")) {
+		return;
+	}
+	if (operation == Operation::ClickLeft && Take(facts, "LeftClickNotified")) {
+		Take(facts, "OpenChangeNotified");
+	} else if (operation == Operation::ClickRight && Take(facts, "RightClickNotified")) {
+		Take(facts, "PopupRequested");
+	}
+}
+
+void ReadFacts(Trial& trial, const Json& input, bool complete)
 {
 	const auto keys = input.value("keys", Json(nullptr));
 	const auto& restore = input.at("return");
 	const auto& facts = input.at("facts");
+	const auto& tip = input.at("tip");
+	Require(Listed(restore, {"Manual", "Automatic", "NoLock"}) && trial.locked == (restore != "NoLock"));
+	Require(facts.is_array() && facts.size() <= 12 && input.at("win32Available") == false);
+	Require(input.at("answer") != "NotAttempted" && trial.summary.at("missingReason").is_null());
+	Facts remaining {facts.get_ref<const Json::array_t&>()};
 	if (trial.operation == Operation::Toggle) {
 		Require(Listed(keys, {"AltToggle", "SingleToggle", "NotObserved", "AltOnly", "Incomplete", "Ambiguous"}));
+		CheckToggle(remaining, tip, keys, complete);
 		trial.summary["keys"] = keys;
 	} else {
 		Require(keys.is_null());
+		CheckButton(remaining, trial.operation, tip, complete);
 	}
-	Require(Listed(restore, {"Manual", "Automatic", "NoLock"}) && trial.locked == (restore != "NoLock"));
-	Require(facts.is_array() && facts.size() <= 12 && input.at("win32Available") == false);
-	for (const auto& fact : facts) {
-		const bool common = Listed(fact, {"BothAnswered", "IncompleteTrace", "AmbiguousOperation"});
-		const bool toggle = trial.operation == Operation::Toggle && Listed(fact, {"UnmatchedInquiry", "PairedContext",
-			"MissingSummary", "UnknownBuild", "ConflictingSummaries", "NoCallbackObserved",
-			"OtherCallbacksObserved", "ToggleWithinInterval", "RecoveredDuringTest", "ReusedOnPress"});
-		const bool left = trial.operation == Operation::ClickLeft &&
-			Listed(fact, {"LeftClickNotified", "OpenChangeNotified"});
-		const bool right = trial.operation == Operation::ClickRight &&
-			Listed(fact, {"RightClickNotified", "PopupRequested"});
-		Require(common || toggle || left || right);
-	}
+	Require(remaining.empty());
 	trial.manual = restore == "Manual";
 	trial.summary["return"] = restore;
 	trial.summary["facts"] = facts;
@@ -132,13 +195,14 @@ Capture Read(const std::filesystem::path& path)
 	for (const auto& input : inputs) {
 		auto trial = Metadata(input);
 		Require(ids.insert(trial.id).second);
+		Require(trial.recorded || !input.contains("facts"));
 		if (trial.recorded) {
 			auto& report = trial.summary;
 			report["quality"] = complete ? "Unconfirmed" : "IncompleteTrace";
 			if (input.contains("facts")) {
 				// The compact format deliberately has no CSV or build identity.
 				Require(entries.size() == 1);
-				ReadFacts(trial, input);
+				ReadFacts(trial, input, complete);
 			} else {
 				const auto& csv = Member(entries, "trial-" + std::to_string(trial.id) + "/timeline.csv");
 				const auto& events = input.at("events");

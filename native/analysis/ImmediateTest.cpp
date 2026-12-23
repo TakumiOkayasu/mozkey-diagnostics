@@ -121,10 +121,10 @@ void Native(const fs::path& folder)
 		{"answer", "A"}, {"method", "Unknown"}, {"tip", "Paired"}, {"win32Available", false},
 		{"keys", "SingleToggle"}, {"return", "Manual"}, {"facts", Json::array({"BothAnswered", "PairedContext", "ToggleWithinInterval"})}
 	};
-	auto save = [&](const char* name) {
+	auto save = [&](const std::string& name, bool complete = true) {
 		const Json capture {
 			{"schema", 1}, {"keyboard", "Unknown"}, {"layout", "Unknown"}, {"target", "External"},
-			{"traceComplete", true}, {"trials", Json::array({trial})}
+			{"traceComplete", complete}, {"trials", Json::array({trial})}
 		};
 		archive::Save(folder / name, archive::Entries {{"capture.json", capture.dump()}});
 		return folder / name;
@@ -133,6 +133,75 @@ void Native(const fs::path& folder)
 	Check(result.at("manualReturn") == true && result.at("facts") == trial.at("facts") &&
 		result.at("recovery").is_null() && result.at("evidence").empty(),
 		"Lost native facts or synthesized evidence");
+	const auto paired = trial;
+	trial["facts"] = {"BothAnswered", "ToggleWithinInterval", "RecoveredDuringTest", "ReusedOnPress"};
+	const auto recovered = trial;
+	auto read = [&](bool valid, bool complete = true) {
+		static unsigned next {};
+		const auto path = save("compact-" + std::to_string(++next) + ".zip", complete);
+		auto output = Analyze(path, {}, !valid);
+		if (valid) {
+			Check(output.at("trials").at(0).at("facts") == trial.at("facts"), "Changed the observed sequence");
+		}
+	};
+	read(true);
+	read(false, false);
+	for (auto tip : {"NoReply", "NotRequested", "Unavailable", "TraceUnavailable", "Unmatched"}) {
+		trial["tip"] = tip;
+		read(false);
+	}
+	trial = recovered;
+	for (auto keys : {"Incomplete", "Ambiguous", "NotObserved", "AltOnly"}) {
+		trial["keys"] = keys;
+		read(false);
+	}
+	trial = recovered;
+	for (auto contradiction : {"UnknownBuild", "IncompleteTrace", "AmbiguousOperation", "MissingSummary",
+			"NoCallbackObserved", "ConflictingSummaries", "OtherCallbacksObserved", "UnmatchedInquiry",
+			"BothAnswered", "ToggleWithinInterval", "RecoveredDuringTest", "ReusedOnPress"}) {
+		trial["facts"] = recovered.at("facts");
+		trial["facts"].push_back(contradiction);
+		read(false);
+	}
+	trial["facts"] = {"BothAnswered", "ToggleWithinInterval", "ReusedOnPress"};
+	read(false);
+	trial["facts"] = {"BothAnswered", "ToggleWithinInterval", "ReusedOnPress", "RecoveredDuringTest"};
+	read(false);
+	trial["facts"] = {"ToggleWithinInterval", "RecoveredDuringTest"};
+	read(false);
+	trial["facts"] = {"BothAnswered", "RecoveredDuringTest"};
+	read(false);
+	trial["keys"] = "AltToggle";
+	trial["facts"] = {"BothAnswered", "ToggleWithinInterval", "RecoveredDuringTest"};
+	read(true);
+	trial = paired;
+	trial["facts"] = {"BothAnswered", "MissingSummary", "UnknownBuild"};
+	read(true);
+	trial["tip"] = "TraceUnavailable";
+	trial["facts"] = {"BothAnswered", "IncompleteTrace"};
+	read(true, false);
+	trial["tip"] = "NotRequested";
+	trial["facts"] = {"UnmatchedInquiry"};
+	read(true);
+	read(true, false);
+	trial = paired;
+	trial["operation"] = "ClickLeft";
+	trial["answer"] = "Switched";
+	trial["method"] = nullptr;
+	trial.erase("keys");
+	trial["tip"] = "Unmatched";
+	trial["facts"] = {"BothAnswered", "LeftClickNotified", "OpenChangeNotified"};
+	read(true);
+	read(false, false);
+	trial["facts"] = {"BothAnswered", "OpenChangeNotified"};
+	read(false);
+	trial["operation"] = "ClickRight";
+	trial["answer"] = "Opened";
+	trial["facts"] = {"BothAnswered", "PopupRequested"};
+	read(false);
+	trial["facts"] = {"BothAnswered", "RightClickNotified", "PopupRequested"};
+	read(true);
+	trial = paired;
 	trial["facts"] = {"PRIVATE_CANARY"};
 	Analyze(save("unsafe.zip"), {}, true);
 	trial.erase("facts");
