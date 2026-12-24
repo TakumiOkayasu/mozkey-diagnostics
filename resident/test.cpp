@@ -231,12 +231,12 @@ int main() {
 	history.Mark(69999, Marker::Works);
 	assert(!history.Due(70001));
 	assert(history.Due(79999));
-	assert(history.rows.size() == 3 && history.rows.front().second == "edge");
-	assert(history.rows[1].second == "stuck" && history.rows[2].second == "works");
+	assert(history.rows.size() == 3 && history.rows.front().csv == "edge");
+	assert(history.rows[1].csv == "stuck" && history.rows[2].csv == "works");
 	history.Reset();
 	assert(!history.Due(999999) && history.rows.empty());
 	history.Mark(100000, Marker::ImeX);
-	assert(history.rows.front().second == "ime-x");
+	assert(history.rows.front().csv == "ime-x");
 	assert(history.Due(110000));
 
 	// The first overflow evicts only the oldest row and signals data loss.
@@ -247,8 +247,8 @@ int main() {
 	assert(!history.truncated);
 	history.Mark(8192, Marker::Stuck, "marker,");
 	assert(history.truncated && history.rows.size() == 8192);
-	assert(history.rows.front().first == 1);
-	assert(history.rows.back().second == "marker,stuck");
+	assert(history.rows.front().tickMs == 1);
+	assert(history.rows.back().csv == "marker,stuck");
 	history.Reset();
 	assert(!history.truncated);
 

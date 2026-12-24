@@ -270,6 +270,107 @@ DecodeResult ReadMozkeyPayload(std::span<const std::byte> bytes)
 	return Row {"mozkey", *event, std::string(details)};
 }
 
+#ifdef MOZKEY_INTERVAL
+} // namespace
+
+#include "native/diagnosis/Interval.hpp"
+#include "native/recovery/structured/Summary.hpp"
+#include "native/buttons/Notification.hpp"
+
+namespace mozkey::buttons {
+
+Notification Decode(std::span<const std::byte> payload)
+{
+	const auto row = ReadMozkeyPayload(payload);
+	if (!row) {
+		return Notification::Invalid;
+	}
+	if (row->event == "tip.button.left" || row->event == "tip.button.right") {
+		if (row->details != "full_context_menu_enabled=0" && row->details != "full_context_menu_enabled=1") {
+			return Notification::Invalid;
+		}
+		return row->event == "tip.button.left" ? Notification::Left : Notification::Right;
+	}
+	if (row->event == "tip.button.popup_call") {
+		return row->details == "owner=1 menu=1" ? Notification::PopupRequest : Notification::Other;
+	}
+	if (row->event == "tip.mode.open_change") {
+		constexpr std::string_view changes[] {
+			"scheduled=0 open=0", "scheduled=1 open=0", "scheduled=0 open=1", "scheduled=1 open=1"};
+		return std::ranges::contains(changes, row->details) ? Notification::OpenChange : Notification::Invalid;
+	}
+	return Notification::Other;
+}
+
+} // namespace mozkey::buttons
+
+namespace mozkey::diagnosis {
+
+void Interval::Visit(const trace::Event &event)
+{
+	if (event.provider != trace::Provider::kMozkey || !target_.Includes(event)) {
+		return;
+	}
+	if (target_.recovery_ticket) {
+		if (!target_.after.Includes(event.timestamp)) {
+			return;
+		}
+		if (event.malformed_recovery_summary) {
+			trial_.LoseAssociation();
+		} else if (!event.recovery_summary.empty()) {
+			recovery::Summary receiver {trial_, target_.process_id, target_.thread_id, target_.recovery_ticket};
+			receiver.Read(event.process_id, event.thread_id, event.recovery_summary);
+		}
+		return;
+	}
+	if (!event.recovery_summary.empty() || event.malformed_recovery_summary) {
+		return;
+	}
+	const auto row = ReadMozkeyPayload(event.mozkey_payload);
+	if (!row) {
+		trial_.Interrupt();
+		return;
+	}
+	const auto before = target_.before.Includes(event.timestamp);
+	const auto after = target_.after.Includes(event.timestamp);
+	if (row->event == "tip.keyboard.observation") {
+		if (!after || !after_.received) {
+			trial_.LoseAssociation();
+		} else if (row->details.ends_with(" toggle=1")) {
+			trial_.ToggleInInterval();
+		} else if (row->details == "tested=0 down=0 preserved=0 toggle=0") {
+			trial_.NoCallbacksInInterval();
+		} else {
+			trial_.OtherCallbacksInInterval();
+		}
+		return;
+	}
+	if (row->event != "tip.focus.snapshot" && row->event != "tip.diagnostic.build") {
+		return;
+	}
+	if (before == after) {
+		trial_.LoseAssociation();
+		return;
+	}
+	auto &inquiry = before ? before_ : after_;
+	if (row->event == "tip.diagnostic.build") {
+		if (inquiry.build != Inquiry::Build::Missing || inquiry.received) {
+			trial_.LoseAssociation();
+		}
+		inquiry.build = row->details.ends_with("recovery=1") ? Inquiry::Build::Recovery : Inquiry::Build::Baseline;
+		return;
+	}
+	const bool successful = row->details == "hr=0 document=1 top_hr=0 context=1 managed=0" ||
+		row->details == "hr=0 document=1 top_hr=0 context=1 managed=1";
+	if (inquiry.received || !successful) {
+		trial_.LoseAssociation();
+	}
+	inquiry.received = true;
+}
+
+} // namespace mozkey::diagnosis
+
+#else
 DecodeResult ReadWindowsEvent(std::uint16_t id, std::span<const WindowsEvent> events, std::string_view source)
 {
 	const auto event = std::ranges::find(events, id, &WindowsEvent::id);
@@ -721,3 +822,4 @@ int wmain(int argc, wchar_t** argv)
 	return DecodeFile(argv[1]);
 }
 #endif
+#endif // MOZKEY_INTERVAL

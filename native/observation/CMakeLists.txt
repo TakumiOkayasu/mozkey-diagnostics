@@ -1,0 +1,11 @@
+add_library(mozkey_observation STATIC Observation.cpp)
+target_include_directories(mozkey_observation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(WIN32)
+  target_sources(mozkey_observation PRIVATE Win32Observation.cpp)
+  target_link_libraries(mozkey_observation PRIVATE user32 wtsapi32)
+endif()
+
+mozkey_test(observation_contracts ObservationTest.cpp)
+target_link_libraries(observation_contracts PRIVATE mozkey_observation)
+mozkey_test(observation_trials TrialTest.cpp)
+target_link_libraries(observation_trials PRIVATE mozkey_observation)

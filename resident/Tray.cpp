@@ -1,11 +1,20 @@
 #include "../interop/EtwTraceSession.hpp"
 #include "Decode.hpp"
 #include "EtwBroker.hpp"
-#include "Evidence.hpp"
 #include "History.hpp"
-#include "Resource.h"
 #include "Toggle.hpp"
 #include "Tray.hpp"
+#include "TrayReport.hpp"
+
+#ifdef MOZKEY_NATIVE_TRAY
+#include "../native/tray/Field.hpp"
+#include "../native/tray/Save.hpp"
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+#include "../native/tray/RotationTest.hpp"
+#endif
+#else
+#include "Resource.h"
+#endif
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -40,7 +49,7 @@ constexpr UINT kTray = WM_APP + 1;
 constexpr UINT_PTR kTimer = 1;
 
 using resident::Marker;
-constexpr DWORD kArchiveTimeoutMs = 30'000;
+using resident::DeclaredInput;
 constexpr UINT kSampleIntervalMs = 250;
 constexpr ULONGLONG kHeartbeatMs = 1'000;
 constexpr auto kTimestampLength = UtcTimestampBuffer {}.size();
@@ -79,11 +88,6 @@ static_assert(DeclareKeyboard(L"US") == "Unknown" && DeclareLayout(L"External") 
 static_assert(DeclareKeyboard(resident::TrayDeclarations {}.keyboard) == "Unknown" &&
 	DeclareLayout(resident::TrayDeclarations {}.layout) == "Unknown");
 
-struct DeclaredInput {
-	std::string_view keyboard {"Unknown"};
-	std::string_view layout {"Unknown"};
-};
-
 void Check(bool succeeded, std::string_view operation) {
 	if (!succeeded) {
 		throw std::runtime_error(std::string(operation));
@@ -121,6 +125,10 @@ std::string Now() {
 	return std::string(std::string_view {*stamp});
 }
 
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+fs::path testRoot;
+fs::path Root() { return testRoot; }
+#else
 fs::path Root() {
 	PWSTR local {};
 	Check(
@@ -132,12 +140,15 @@ fs::path Root() {
 	fs::create_directories(captureDir);
 	return captureDir;
 }
+#endif
 
 fs::path PrivateDirectory(const fs::path &captureDir) {
 	return captureDir.parent_path() / "private" / captureDir.filename();
 }
 
+#ifndef MOZKEY_NATIVE_TRAY
 void Zip(const fs::path &staging, const fs::path &destination) {
+	constexpr DWORD kArchiveTimeoutMs = 30'000;
 	wchar_t system[MAX_PATH] {};
 	const auto length = GetSystemDirectoryW(system, MAX_PATH);
 	Check(length && length < MAX_PATH, "System32");
@@ -171,15 +182,27 @@ void Zip(const fs::path &staging, const fs::path &destination) {
 	fs::remove(staging / "timeline.csv");
 	fs::remove(staging / "report.json");
 }
+#endif
 
 struct Target {
 	DWORD pid {};
 	DWORD tid {};
 	unsigned long layout {};
 	bool focus {};
+#ifdef MOZKEY_NATIVE_TRAY
+	std::optional<mozkey::observation::Target> field {};
+#endif
 	bool operator==(const Target &) const = default;
 
 	static Target Read() {
+#ifdef MOZKEY_NATIVE_TRAY
+		const auto observed = mozkey::observation::ReadFocusedSnapshot();
+		if (!observed) {
+			return {};
+		}
+		const auto &state = observed->snapshot;
+		return {state.process_id, state.thread_id, state.layout, true, observed->target};
+#else
 		Target target {};
 		const HWND window = GetForegroundWindow();
 		if (!window) {
@@ -194,6 +217,7 @@ struct Target {
 		target.layout =
 			static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(target.tid)));
 		return window == GetForegroundWindow() ? target : Target {};
+#endif
 	}
 
 	std::string Line(std::string_view eventName) const {
@@ -209,12 +233,17 @@ struct Target {
 	}
 };
 
-void Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop,
+auto Export(const fs::path &captureDir, const resident::History &history, TraceControlResult stop,
 	DeclaredInput declared) {
+#ifdef MOZKEY_NATIVE_TRAY
+	auto lines = mozkey::tray::MarkedFields(history);
+	Check(!lines.empty(), "No retained marker");
+#else
 	std::vector<std::string> lines {};
 	for (const auto &row : history.rows) {
-		lines.push_back(row.second);
+		lines.push_back(row.csv);
 	}
+#endif
 	const auto start = lines.front().substr(0, kTimestampLength);
 	unsigned rejected {};
 	const auto staging = PrivateDirectory(captureDir);
@@ -231,50 +260,18 @@ void Export(const fs::path &captureDir, const resident::History &history, TraceC
 		}
 	);
 	Check(summary.has_value(), "ETL decode");
-	std::ranges::stable_sort(lines, {}, [](const std::string &line) {
-		return std::string_view(line).substr(0, kTimestampLength);
-	});
-	const auto [tip, tsf] = resident::LimitToMarkedTargets(lines);
-	unsigned tsfUi {};
-	std::ofstream timeline(staging / "timeline.csv");
-	timeline << "utc,pid,tid,source,event_id,event,details\n";
-	for (const auto &line : lines) {
-		timeline << line << '\n';
-		std::string_view row = line;
-		resident::NextField(row); // UTC
-		resident::NextField(row); // PID
-		resident::NextField(row); // TID
-		tsfUi += resident::NextField(row) == "windows-tsf-ui";
-	}
+	const resident::TrayReport data {*summary, stop, rejected, history.truncated, declared};
+#ifdef MOZKEY_NATIVE_TRAY
+	return mozkey::tray::Prepare(std::move(lines), data);
+#else
+	std::ofstream timeline(staging / "timeline.csv", std::ios::binary);
+	std::ofstream report(staging / "report.json", std::ios::binary);
+	data.Write(lines, report, timeline);
 	timeline.close();
-	const auto evidence = resident::CollectEvidence(lines);
-	std::ofstream report(staging / "report.json");
-	constexpr auto reportPattern =
-		R"({{"schema":1,"markers":{},"tsfRows":{},"tipRows":{},"rejected":{},)"
-		R"("eventsLost":{},"buffersLost":{},"traceLossKnown":{},"historyTruncated":{},)"
-		R"("keyboard":"{}","layout":"{}","events":{{"mozkey":{},"windowsTsf":{},"windowsTsfUi":{}}},)"
-		R"("tipObserved":{},"evidence":{}}})";
-	report << std::format(
-		reportPattern,
-		evidence.size(),
-		tsf,
-		tip,
-		rejected,
-		std::max<std::uint64_t>(summary->events_lost, stop.events_lost),
-		std::max<std::uint64_t>(summary->buffers_lost, stop.log_buffers_lost),
-		stop.status == ERROR_SUCCESS,
-		history.truncated,
-		declared.keyboard,
-		declared.layout,
-		tip,
-		tsf - tsfUi,
-		tsfUi,
-		tip > 0,
-		resident::EvidenceJson(evidence)
-	);
 	report.close();
 	Check(timeline && report, "CSV/JSON");
 	Zip(staging, captureDir / "diagnostics.zip");
+#endif
 }
 
 bool AltDown() {
@@ -309,7 +306,12 @@ struct Recorder {
 	resident::History history {};
 	resident::ToggleFilter toggle {};
 	resident::Comparison comparison {};
+#ifdef MOZKEY_NATIVE_TRAY
+	mozkey::tray::Field field {};
+	mozkey::tray::PendingExport pending {};
+#else
 	std::future<void> pending {};
+#endif
 	Target last {};
 	ULONGLONG lastSampleMs {};
 	DWORD sessionId {};
@@ -382,7 +384,35 @@ struct Recorder {
 		return *stopped;
 	}
 
+#ifdef MOZKEY_NATIVE_TRAY
+	void SelectField(const Target &state, ULONGLONG tickMs) {
+		field.Select(state.field, GetTickCount64(), toggle, comparison, [&] {
+			// The last verified observation ends the interval. Do not expose
+			// the timestamp of a key from an unverified or different field.
+			if (!history.rows.empty()) {
+				const auto utc = history.rows.back().csv.substr(0, kTimestampLength);
+				history.Add(tickMs, utc + ",0,0,resident,,state,focus=false", resident::History::Kind::Boundary);
+			}
+			last = {};
+			lastSampleMs = tickMs;
+		});
+	}
+
+	void ResetField() {
+		field.Select({}, 0, toggle, comparison, [] {});
+		last = {};
+	}
+#endif
+
 	void Mark(Marker marker, ULONGLONG tickMs, const Target &state) {
+#ifdef MOZKEY_NATIVE_TRAY
+		SelectField(state, tickMs);
+		if (!field.Accept(tickMs, static_cast<DWORD>(GetMessageTime()))) {
+			ResetField();
+			history.Mark(tickMs, marker, Target {}.Line("marker") + "result=", resident::History::Kind::Boundary);
+			return;
+		}
+#endif
 		const auto change = comparison.Observe(marker, state.pid, state.tid, state.focus ? state.layout : 0);
 		auto row = state.Line("marker");
 		const auto provider = resident::Registration(state.pid);
@@ -391,22 +421,35 @@ struct Recorder {
 	}
 
 	bool ExportReady() const {
+#ifdef MOZKEY_NATIVE_TRAY
+		return pending.Ready();
+#else
 		if (!pending.valid()) {
 			return false;
 		}
 		return pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+#endif
 	}
 
 	void FinishExport() {
+#ifdef MOZKEY_NATIVE_TRAY
+		if (pending.Finish()) {
+#else
 		if (pending.valid()) {
 			pending.get();
+#endif
 			Notify(L"保存しました。%LOCALAPPDATA%\\MozkeyDiagnostics");
 		}
 	}
 
 	void Save(bool resumeRecording) {
+#ifdef MOZKEY_NATIVE_TRAY
+		const auto stop = Stop();
+		FinishExport();
+#else
 		FinishExport();
 		const auto stop = Stop();
+#endif
 		if (!history.deadlineMs) {
 			if (!captureDir.empty()) {
 				const auto staging = PrivateDirectory(captureDir);
@@ -427,6 +470,20 @@ struct Recorder {
 		captureDir.clear();
 		auto batch = std::move(history);
 		history.Reset();
+#ifdef MOZKEY_NATIVE_TRAY
+		pending.Start(completedDir / "diagnostics.zip",
+			[completedDir, batch = std::move(batch), stop, input = declared] {
+				return Export(completedDir, batch, stop, input);
+			});
+		if (resumeRecording) {
+			try {
+				Start();
+			} catch (...) {
+				FinishExport();
+				throw;
+			}
+		}
+#else
 		if (resumeRecording) {
 			try {
 				Start();
@@ -437,6 +494,7 @@ struct Recorder {
 		}
 		// Do not block the window thread on decoding or compression.
 		pending = std::async(std::launch::async, Export, completedDir, std::move(batch), stop, declared);
+#endif
 		if (!resumeRecording) {
 			FinishExport();
 		}
@@ -448,7 +506,11 @@ struct Recorder {
 			return;
 		}
 		saveState = resumeRecording ? State::Saving : State::Closing;
+#ifdef MOZKEY_NATIVE_TRAY
+		ResetField();
+#else
 		toggle = {};
+#endif
 		saving = std::async(std::launch::async, [this, resumeRecording] { Save(resumeRecording); });
 	}
 
@@ -481,15 +543,18 @@ struct Recorder {
 			PostQuitMessage(0);
 		} else if (exitRequested) {
 			RequestSave(false);
-		} else {
+		} else if (saveState != State::Retry) {
 			saveState = State::Observing;
 		}
 	}
 
 	void Sample(ULONGLONG tickMs) {
 		const auto state = locked ? Target {} : Target::Read();
+#ifdef MOZKEY_NATIVE_TRAY
+		SelectField(state, tickMs);
+#endif
 		if (!lastSampleMs || state != last || tickMs - lastSampleMs >= kHeartbeatMs) {
-			history.Add(tickMs, state.Line("state"));
+			history.Add(tickMs, state.Line("state"), state.focus ? resident::History::Kind::Sample : resident::History::Kind::Boundary);
 			lastSampleMs = tickMs;
 			last = state;
 		}
@@ -508,6 +573,9 @@ struct Recorder {
 		constexpr auto keyboardBytes = sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD);
 		const bool incomplete = bytes == UINT_MAX || bytes < keyboardBytes;
 		if (locked || incomplete || raw.header.dwType != RIM_TYPEKEYBOARD) {
+#ifdef MOZKEY_NATIVE_TRAY
+			SelectField({}, tickMs);
+#endif
 			return;
 		}
 		const auto &packet = raw.data.keyboard;
@@ -518,8 +586,19 @@ struct Recorder {
 		if (event.empty()) {
 			return;
 		}
+#ifdef MOZKEY_NATIVE_TRAY
+		const auto state = Target::Read();
+		SelectField(state, tickMs);
+		if (!field.Accept(tickMs, static_cast<DWORD>(GetMessageTime()))) {
+			toggle.SuppressHeld();
+			return;
+		}
+		const auto model = DeviceModel(raw.header.hDevice);
+		history.Add(tickMs, state.Line(event) + ToggleDetails(key, packet.Flags, model));
+#else
 		const auto model = DeviceModel(raw.header.hDevice);
 		history.Add(tickMs, Target::Read().Line(event) + ToggleDetails(key, packet.Flags, model));
+#endif
 	}
 };
 
@@ -556,7 +635,18 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			}
 			recorderState.Sample(tickMs);
 			if (recorderState.ExportReady()) {
+#ifdef MOZKEY_NATIVE_TRAY
+				try {
+					recorderState.FinishExport();
+				} catch (const std::exception &error) {
+					recorderState.ReportSaveFailure(error);
+					// Stop the next ETW session while waiting for an explicit retry.
+					recorderState.saving = std::async(std::launch::async, [recorder] { recorder->Stop(); });
+					return 0;
+				}
+#else
 				recorderState.FinishExport();
+#endif
 			}
 			if (recorderState.history.Due(tickMs)) {
 				recorderState.RequestSave(true);
@@ -566,9 +656,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			if (static_cast<DWORD>(lParam) == recorderState.sessionId &&
 				(wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK)) {
 				recorderState.locked = wParam == WTS_SESSION_LOCK;
+#ifdef MOZKEY_NATIVE_TRAY
+				recorderState.ResetField();
+#else
 				recorderState.toggle = {};
+#endif
 				if (observing) {
-					recorderState.history.Add(tickMs, Target {}.Line(recorderState.locked ? "lock" : "unlock"));
+					recorderState.history.Add(tickMs, Target {}.Line(recorderState.locked ? "lock" : "unlock"),
+						resident::History::Kind::Boundary);
 				}
 			}
 			return 0;
@@ -675,6 +770,7 @@ void Monitor(HWND window, Recorder &recorderState) {
 	}
 }
 
+#ifndef MOZKEY_NATIVE_TRAY
 // Exercise the real ETW transport with a synthetic callback from another
 // thread, then with a callback and an open transition on the target thread.
 void TestCapture(Recorder &recorder, const Target &target, Marker marker) {
@@ -736,6 +832,7 @@ void ExtractTip(HINSTANCE instance) {
 	file.close();
 	Check(file.good(), "Cannot export TIP (destination exists or write failed)");
 }
+#endif
 } // namespace
 
 int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, resident::TrayDeclarations declarations) {
@@ -748,6 +845,11 @@ int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, res
 	bool windowClassRegistered {};
 	int result = 0;
 	try {
+#ifdef MOZKEY_NATIVE_TRAY
+		if (!command.empty()) {
+			return ERROR_INVALID_PARAMETER;
+		}
+#else
 		if (command == L"--self-test") {
 			// CI uses the actual ETW start, rotation, reader and ZIP writer.
 			// No global hotkeys, input devices or desktop probes are involved.
@@ -768,6 +870,7 @@ int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, res
 			ExtractTip(instance);
 			return 0;
 		}
+#endif
 		if (cancelled && cancelled->load()) {
 			return ERROR_CANCELLED;
 		}
@@ -839,3 +942,48 @@ int RunMonitor(std::wstring_view command, const std::atomic_bool *cancelled, res
 	}
 	return result;
 }
+
+
+#ifdef MOZKEY_TRAY_ROTATION_TEST
+void mozkey::tray::test::Rotate(const fs::path &root, void (*emit)(), bool (*verify)(const fs::path &)) {
+	testRoot = root;
+	Recorder recorder {};
+	const Target target {GetCurrentProcessId(), GetCurrentThreadId(), 0x04090409, true};
+	const auto record = [&](Marker marker, bool resume) {
+		const auto folder = recorder.captureDir;
+		recorder.history.Add(GetTickCount64(), target.Line("state"));
+		emit();
+		recorder.history.Mark(GetTickCount64(), marker, target.Line("marker") + "result=");
+		recorder.Save(resume);
+		return folder;
+	};
+	try {
+		recorder.Start();
+		const auto failure = record(Marker::Stuck, true);
+		const auto recovery = record(Marker::Works, false);
+		Check(failure != recovery, "Reused tray directory");
+		for (const auto &folder : {failure, recovery}) {
+			Check(verify(PrivateDirectory(folder) / "events.etl"), "Unexpected structured events");
+			const auto zip = archive::Read(folder / "diagnostics.zip");
+			Check(zip.size() == 2 && zip[0].name == "report.json" && zip[1].name == "timeline.csv",
+				"Unexpected tray archive");
+			const bool stuck = folder == failure;
+			Check(zip[0].data.contains(R"("markers":1,)") &&
+				zip[1].data.contains("result=stuck") == stuck && zip[1].data.contains("result=works") != stuck,
+				"Crossed markers");
+			Check(!zip[1].data.contains("MozkeyToggle") && !zip[1].data.contains("ReusedOnPress"),
+				"Private structured query was exported");
+		}
+		recorder.Start();
+		const auto unmarked = recorder.captureDir;
+		recorder.history.Add(GetTickCount64(), target.Line("state"));
+		recorder.Save(false);
+		Check(!fs::exists(unmarked) && !fs::exists(PrivateDirectory(unmarked)), "Unmarked recording published");
+	} catch (...) {
+		if (recorder.traceHandle) {
+			(void)StopTraceSession(recorder.traceHandle);
+		}
+		throw;
+	}
+}
+#endif

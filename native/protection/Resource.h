@@ -1,0 +1,6 @@
+#pragma once
+
+#define IDD_ZIP_PASSWORD 7200
+#define IDC_ZIP_FIRST 7201
+#define IDC_ZIP_CONFIRM 7202
+#define IDC_ZIP_FEEDBACK 7203

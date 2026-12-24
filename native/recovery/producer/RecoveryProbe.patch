@@ -1,0 +1,391 @@
+diff --git a/src/win32/tip/tip_diagnostic_trace.h b/src/win32/tip/tip_diagnostic_trace.h
+--- a/src/win32/tip/tip_diagnostic_trace.h
++++ b/src/win32/tip/tip_diagnostic_trace.h
+@@ -71,6 +71,102 @@
+   Result result_;
+ };
+
++// A probe only for recovery in OnTestKey and reuse in OnKey. Context
++// identities stay in this instance and are discarded before emission.
++class TipRecoveryWindow {
++ public:
++  bool Begin(LPARAM token, uintptr_t target, ULONGLONG now) {
++    const bool busy = Current(now);
++    Cancel();
++    if (busy || token <= 0 || token > INT32_MAX || target == 0) {
++      return false;
++    }
++    token_ = token;
++    target_ = target;
++    started_ = now;
++    phase_ = Phase::AwaitTest;
++    return true;
++  }
++
++  bool active() const { return phase_ != Phase::Idle; }
++  void Cancel() { *this = {}; }
++  void Cancel(LPARAM token) {
++    if (token > 0 && token == token_) {
++      Cancel();
++    }
++  }
++
++  void Test(uintptr_t target, WPARAM key) {
++    if (phase_ != Phase::AwaitTest || target != target_) {
++      Cancel();
++      return;
++    }
++    key_ = key;
++    phase_ = Phase::Testing;
++  }
++
++  void Inserted(uintptr_t target, uintptr_t instance) {
++    if (phase_ != Phase::Testing || target != target_ || !instance) {
++      Cancel();
++      return;
++    }
++    instance_ = instance;
++    phase_ = Phase::Inserted;
++  }
++
++  void Press(uintptr_t target, WPARAM key) {
++    if (phase_ != Phase::AwaitPress || target != target_ || key != key_) {
++      Cancel();
++      return;
++    }
++    phase_ = Phase::Pressing;
++  }
++
++  void Found(uintptr_t target, uintptr_t instance) {
++    if (target != target_ || instance != instance_) {
++      Cancel();
++      return;
++    }
++    // Key release can look up the same context after the press.
++    if (phase_ == Phase::Pressing) {
++      phase_ = Phase::Reused;
++    } else if (phase_ != Phase::Complete) {
++      Cancel();
++    }
++  }
++
++  void Return() {
++    if (phase_ == Phase::Inserted) {
++      phase_ = Phase::AwaitPress;
++    } else if (phase_ == Phase::Reused) {
++      phase_ = Phase::Complete;
++    } else {
++      Cancel();
++    }
++  }
++
++  bool Finish(LPARAM token, uintptr_t target, ULONGLONG now) {
++    const bool complete = phase_ == Phase::Complete && Current(now) &&
++                          token == token_ && target == target_;
++    Cancel();
++    return complete;
++  }
++
++ private:
++  enum class Phase { Idle, AwaitTest, Testing, Inserted, AwaitPress,
++                     Pressing, Reused, Complete };
++  bool Current(ULONGLONG now) const { return active() && now - started_ < 15000; }
++
++  Phase phase_ = Phase::Idle;
++  LPARAM token_ = 0;
++  ULONGLONG started_ = 0;
++  uintptr_t target_ = 0;
++  uintptr_t instance_ = 0;
++  WPARAM key_ = 0;
++};
++
++void TraceRecoveredToggle(uint32_t ticket);
++
+ struct TipDiagnosticField {
+   const wchar_t* absl_nonnull name;
+   int64_t value;
+diff --git a/src/win32/tip/tip_diagnostic_trace.cc b/src/win32/tip/tip_diagnostic_trace.cc
+--- a/src/win32/tip/tip_diagnostic_trace.cc
++++ b/src/win32/tip/tip_diagnostic_trace.cc
+@@ -6,6 +6,7 @@
+ #include <evntprov.h>
+ #include <ime.h>
+ #include <windows.h>
++#include <TraceLoggingProvider.h>
+
+ #include <cstddef>
+ #include <cwchar>
+@@ -22,16 +23,32 @@
+ constexpr ULONGLONG kInputDiagnostic = 0x1;
+ constexpr LPARAM kAltContextBit = LPARAM{1} << 29;
+ REGHANDLE g_registration = 0;
++TRACELOGGING_DEFINE_PROVIDER(
++    recovery_provider, "Mozkey.RecoveryProbe",
++    (0xfc708a42, 0x33fe, 0x4a89, 0xa4, 0xb3, 0x89, 0x6a, 0x34, 0xa3, 0x7f, 0xe9));
+
+ }  // namespace
+
+ void RegisterTipDiagnosticTrace() {
+   ::EventRegister(&kProviderId, nullptr, nullptr, &g_registration);
++  TraceLoggingRegister(recovery_provider);
+ }
+
+ void UnregisterTipDiagnosticTrace() {
++  TraceLoggingUnregister(recovery_provider);
+   ::EventUnregister(g_registration);
+   g_registration = 0;
++}
++
++void TraceRecoveredToggle(uint32_t ticket) {
++  const DWORD last_error = ::GetLastError();
++  TraceLoggingWrite(recovery_provider, "MozkeyToggle", TraceLoggingLevel(4),
++                    TraceLoggingKeyword(1), TraceLoggingUInt8(1, "Version"),
++                    TraceLoggingUInt32(ticket, "Trial"),
++                    TraceLoggingUInt8(1, "RecoveryBuild"),
++                    TraceLoggingUInt8(1, "RecoveredDuringTest"),
++                    TraceLoggingUInt8(1, "ReusedOnPress"));
++  ::SetLastError(last_error);
+ }
+
+ bool TipDiagnosticTraceEnabled() {
+diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
+--- a/src/win32/tip/tip_text_service.cc
++++ b/src/win32/tip/tip_text_service.cc
+@@ -525,6 +525,7 @@
+     }
+
+     key_observation_.Cancel();
++    recovery_window_.Cancel();
+     if (CanTraceInputDiagnostic()) {
+       TraceTipDiagnostic(L"tip.lifecycle.deactivate");
+     }
+@@ -834,6 +835,7 @@
+   STDMETHODIMP OnSetFocus(ITfDocumentMgr* focused,
+                           ITfDocumentMgr* previous) override {
+     key_observation_.Cancel();
++    recovery_window_.Cancel();
+     GetThreadContext()->IncrementFocusRevision();
+     // A logical focus notification is evidence of a potential new input
+     // target even when a host reuses the same document manager. Coalesce
+@@ -848,11 +850,13 @@
+   }
+   STDMETHODIMP OnPushContext(ITfContext* context) override {
+     key_observation_.Cancel();
++    recovery_window_.Cancel();
+     EnsurePrivateContextExists(context);
+     return S_OK;
+   }
+   STDMETHODIMP OnPopContext(ITfContext* context) override {
+     key_observation_.Cancel();
++    recovery_window_.Cancel();
+     if (focus_indicator_context_.get() == context) {
+       ResetFocusIndicator();
+     }
+@@ -902,6 +906,7 @@
+   }
+   STDMETHODIMP OnKillThreadFocus() override {
+     key_observation_.Cancel();
++    recovery_window_.Cancel();
+     if (focus_indicator_document_ && GetThreadContext() != nullptr) {
+       GetThreadContext()->IncrementFocusRevision();
+     }
+@@ -947,6 +952,7 @@
+   STDMETHODIMP OnSetFocus(BOOL foreground) override {
+     if (!foreground) {
+       key_observation_.Cancel();
++      recovery_window_.Cancel();
+     }
+     if (CanTraceInputDiagnostic()) {
+       TraceTipDiagnostic(L"tip.focus.key_sink",
+@@ -1028,6 +1034,7 @@
+       eaten = &dummy_eaten;
+     }
+     *eaten = FALSE;
++    recovery_window_.Cancel();
+     const auto it = preserved_key_map_.find(guid);
+     const bool allowed = CanTraceInputDiagnostic();
+     const bool trace = allowed && ::IsEqualGUID(guid, kTipPreservedKey_Kanji);
+@@ -1228,6 +1235,10 @@
+       return nullptr;
+     }
+     if (auto* private_context = GetPrivateContext(context)) {
++      if (recovery_window_.active()) {
++        recovery_window_.Found(reinterpret_cast<uintptr_t>(context),
++                               reinterpret_cast<uintptr_t>(private_context));
++      }
+       return private_context;
+     }
+     // A context created before activation may receive input before we get a
+@@ -1236,8 +1247,13 @@
+     if (context->GetDocumentMgr(&document_mgr) != S_OK || !document_mgr) {
+       return nullptr;
+     }
+-    EnsurePrivateContextExists(context);
+-    return GetPrivateContext(context);
++    const bool inserted = EnsurePrivateContextExists(context);
++    auto* recovered = GetPrivateContext(context);
++    if (inserted && recovery_window_.active()) {
++      recovery_window_.Inserted(reinterpret_cast<uintptr_t>(context),
++                                reinterpret_cast<uintptr_t>(recovered));
++    }
++    return recovered;
+   }
+   TipThreadContext* GetThreadContext() override {
+     return thread_context_.get();
+@@ -1331,6 +1347,7 @@
+     const bool trace = allowed && IsTipDiagnosticToggleKey(key, key_data);
+     if (!allowed) {
+       key_observation_.Cancel();
++      recovery_window_.Cancel();
+     } else if (press && key_observation_.active()) {
+       key_observation_.Record(*press, key, trace, allowed, ::GetTickCount64());
+     }
+@@ -1341,7 +1358,23 @@
+                           {L"managed", GetPrivateContext(context) != nullptr},
+                           {L"open", DiagnosticImeOpen()}});
+     }
++    if (recovery_window_.active() && press) {
++      if (!trace) {
++        recovery_window_.Cancel();
++      } else if (*press == TipKeyObservation::kTest) {
++        recovery_window_.Test(reinterpret_cast<uintptr_t>(context), key);
++      } else {
++        recovery_window_.Press(reinterpret_cast<uintptr_t>(context), key);
++      }
++    }
+     const HRESULT result = handler(this, context, key, key_data, eaten);
++    if (recovery_window_.active() && press) {
++      if (CanTraceInputDiagnostic()) {
++        recovery_window_.Return();
++      } else {
++        recovery_window_.Cancel();
++      }
++    }
+     if (trace && CanTraceInputDiagnostic()) {
+       TraceTipDiagnostic(completion, {{L"key", static_cast<int64_t>(key)},
+                                       {L"hr", result},
+@@ -1510,13 +1543,13 @@
+     return S_OK;
+   }
+
+-  void EnsurePrivateContextExists(ITfContext* context) {
++  bool EnsurePrivateContextExists(ITfContext* context) {
+     if (context == nullptr) {
+       // Do not care about nullptr context.
+-      return;
++      return false;
+     }
+     if (private_context_map_.contains(context)) {
+-      return;
++      return false;
+     }
+
+     // If this |context| has not been registered, create our own private data
+@@ -1525,9 +1558,8 @@
+     if (!source) {
+       // In general this should not happen.
+       // Register private context without sink-cleanup callback.
+-      private_context_map_.emplace(
+-          context, std::make_unique<PrivateContextWrapper>([]() {}));
+-      return;
++      return private_context_map_.emplace(
++          context, std::make_unique<PrivateContextWrapper>([]() {})).second;
+     }
+
+     DWORD text_edit_sink_cookie = TF_INVALID_COOKIE;
+@@ -1546,7 +1578,7 @@
+     }
+
+     // Register private context with sink-cleanup callback.
+-    private_context_map_.emplace(
++    return private_context_map_.emplace(
+         context, std::make_unique<PrivateContextWrapper>(
+                      [=, source = std::move(source)]() {
+                        if (text_edit_sink_cookie != TF_INVALID_COOKIE) {
+@@ -1555,14 +1587,18 @@
+                        if (text_layout_sink_cookie != TF_INVALID_COOKIE) {
+                          source->UnadviseSink(text_layout_sink_cookie);
+                        }
+-                     }));
++                     })).second;
+   }
+
+   void RemovePrivateContextIfExists(ITfContext* context) {
++    recovery_window_.Cancel();
+     private_context_map_.erase(context);
+   }
+
+-  void UninitPrivateContexts() { private_context_map_.clear(); }
++  void UninitPrivateContexts() {
++    recovery_window_.Cancel();
++    private_context_map_.clear();
++  }
+
+   TipPrivateContext* GetFocusedPrivateContext() {
+     wil::com_ptr_nothrow<ITfDocumentMgr> focused_document;
+@@ -1916,6 +1952,11 @@
+     }
+
+     if (window_handle == self->task_window_handle_) {
++      static const UINT recovery_message = ::RegisterWindowMessageW(
++          L"Mozkey.472.FocusSnapshot.v3.{D6229DFA-F7EE-4D79-A935-73E69D63799B}");
++      if (recovery_message != 0 && message == recovery_message) {
++        return self->TraceFocusSnapshot(wparam, lparam, true) ? 0x473 : 0;
++      }
+       static const UINT snapshot_message = ::RegisterWindowMessageW(
+           L"Mozkey.472.FocusSnapshot.v2.{D6229DFA-F7EE-4D79-A935-73E69D63799B}");
+       if (snapshot_message != 0 && message == snapshot_message) {
+@@ -1939,11 +1980,19 @@
+     return ::DefWindowProcW(window_handle, message, wparam, lparam);
+   }
+
+-  bool TraceFocusSnapshot(WPARAM phase, LPARAM token) {
++  bool TraceFocusSnapshot(WPARAM phase, LPARAM token, bool recovery = false) {
+     // Phase zero is the original passive snapshot protocol.
+     constexpr WPARAM kBegin = 1;
+     constexpr WPARAM kEnd = 2;
++    if (recovery && phase == 0) {
++      recovery_window_.Cancel(token);
++      return false;
++    }
++    if (!recovery) {
++      recovery_window_.Cancel();
++    }
+     if (!CanTraceInputDiagnostic() || !thread_mgr_) {
++      recovery_window_.Cancel();
+       key_observation_.Cancel();
+       return false;
+     }
+@@ -1960,7 +2009,24 @@
+     // TSF calls can reenter the service. Check the input scope again.
+     if (!CanTraceInputDiagnostic()) {
+       key_observation_.Cancel();
++      recovery_window_.Cancel();
+       return false;
++    }
++    if (recovery) {
++      key_observation_.Cancel();
++      if (!has_context || (phase != kBegin && phase != kEnd)) {
++        recovery_window_.Cancel();
++        return false;
++      }
++      const auto target = reinterpret_cast<uintptr_t>(context.get());
++      if (phase == kBegin) {
++        return recovery_window_.Begin(token, target, ::GetTickCount64());
++      }
++      if (!recovery_window_.Finish(token, target, ::GetTickCount64())) {
++        return false;
++      }
++      TraceRecoveredToggle(static_cast<uint32_t>(token));
++      return true;
+     }
+     // Inspect the compiled interface without calling the mutating recovery method.
+     constexpr auto has_recovery = [](auto* service) {
+@@ -2191,6 +2257,7 @@
+                           std::unique_ptr<PrivateContextWrapper>,
+                           ComPtrHash<ITfContext>>;
+   TipKeyObservation key_observation_;
++  TipRecoveryWindow recovery_window_;
+   PrivateContextMap private_context_map_;
+   PreservedKeyMap preserved_key_map_;
+   std::unique_ptr<TipThreadContext> thread_context_;

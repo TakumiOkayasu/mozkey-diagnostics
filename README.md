@@ -4,6 +4,9 @@ Windows のロック解除後に「A」から「あ」に切り替わらない�
 IME ボタンが反応しないといった症状を調べます。
 [Mozkey #472](https://github.com/koyasi777/mozkey/issues/472)
 
+PowerShell を使わずに動作を試す場合は、[Windows 向け検証版の手順と制限](docs/native-diagnosis.md) を参照してください。
+以下は従来の配布版の手順です。
+
 ## EXE 1本で診断する (Windows x64)
 
 1. [Native helpers] で成功した実行を開き、`MozkeyDiagnostics-x64` をダウンロードします。
